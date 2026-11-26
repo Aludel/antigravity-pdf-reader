@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- page with folded corner (~10% margin, readable on light and dark themes) -->
+  <path d="M30 14h44l26 26v62a12 12 0 0 1-12 12H30a12 12 0 0 1-12-12V26a12 12 0 0 1 12-12Z" fill="#1E293B" stroke="#F43F5E" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M74 14v18a8 8 0 0 0 8 8h18" fill="none" stroke="#F43F5E" stroke-width="5" stroke-linejoin="round"/>
+  <!-- highlighted line + plain lines -->
+  <rect x="31" y="51" width="46" height="14" rx="3.5" fill="#FACC15"/>
+  <path d="M35 58h38" stroke="#1E293B" stroke-width="4" stroke-linecap="round"/>
+  <path d="M35 77h40" stroke="#94A3B8" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M35 93h28" stroke="#94A3B8" stroke-width="4.5" stroke-linecap="round"/>
+  <!-- question bubble -->
+  <path d="M88 68h22a8 8 0 0 1 8 8v15a8 8 0 0 1-8 8h-9l-8 8v-8h-5a8 8 0 0 1-8-8V76a8 8 0 0 1 8-8Z" fill="#3B82F6" stroke="#F8FAFC" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M94.8 79a4.6 4.6 0 1 1 6.5 4.2c-1.6.7-2.4 1.7-2.4 3.3" fill="none" stroke="#F8FAFC" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="98.9" cy="92.6" r="2" fill="#F8FAFC"/>
+</svg>

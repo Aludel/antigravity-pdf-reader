@@ -1,0 +1,21 @@
+{
+  "name": "pdf-reader",
+  "displayName": "PDF 阅读器",
+  "description": "在 Antigravity 右侧面板读本地 PDF：选中文字一键高亮、批注，或直接向 Antigravity 提问、解释、翻译，回答自动存回笔记；四色荧光笔、页面笔记和问答实时整理成 ~/Documents/PDF笔记/ 下的 Markdown，可用 Typora 打开。",
+  "logo": "assets/logo.svg",
+  "version": "1.0.0",
+  "author": {
+    "name": "Aludel",
+    "url": "https://github.com/Aludel"
+  },
+  "homepage": "https://github.com/Aludel/antigravity-pdf-reader",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aludel/antigravity-pdf-reader"
+  },
+  "suggestedPrompts": [
+    "用 PDF 阅读器打开 ~/Downloads 里最新的 PDF",
+    "我正在看的这一页讲了什么？帮我梳理要点",
+    "根据我的高亮和批注整理这份 PDF 的阅读笔记，并用 Typora 打开"
+  ]
+}

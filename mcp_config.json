@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "pdf_reader_mcp": {
+      "command": "bash",
+      "args": [
+        "${PLUGIN_ROOT}/bin/run-mcp-server.sh"
+      ]
+    }
+  }
+}

@@ -1,0 +1,2 @@
+pdf.js 5.4.624 (pdfjs-dist, Apache-2.0) — https://github.com/mozilla/pdf.js
+Only the browser build, viewer components, cmaps, standard fonts, wasm decoders and ICC profiles are vendored.

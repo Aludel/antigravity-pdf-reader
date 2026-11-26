@@ -1,0 +1,5 @@
+# runtime state written by the pane and the MCP server
+run/
+__pycache__/
+*.pyc
+.DS_Store
