@@ -1,10 +1,10 @@
 /**
- * PDF 阅读器 sidecar backend (`pdf-reader/reader`).
+ * PDF Reader sidecar backend (`pdf-reader/reader`).
  *
  * - Serves the reader UI and the vendored pdf.js build.
  * - Registers PDFs, serves their bytes, stores highlights / page notes / Q&A
  *   (lib/store.mjs, shared with server/mcp_server.py) and keeps the Markdown
- *   note of every PDF in sync under ~/Documents/PDF笔记/.
+ *   note of every PDF in sync under ~/Documents/PDF Notes/.
  * - Builds the <PDF_READER_REQUEST> messages the pane sends into the
  *   conversation, then copies the agent's answers back from the transcript.
  * - Mirrors what the user is looking at into run/state.json for the MCP tools.
@@ -88,7 +88,7 @@ function publicDoc(d) {
 
 function requireDoc(id) {
   const doc = store.getDoc(id);
-  if (!doc) throw new Error('书架里没有这份文档，请重新打开 PDF');
+  if (!doc) throw new Error('Document not found in library; please reopen the PDF');
   return doc;
 }
 
@@ -118,18 +118,18 @@ function buildAskMessage(doc, item) {
   const quote = clip(String(item.quote || '').replace(TAG_RE, '').trim(), 3000);
   const question = String(item.question || '').replace(TAG_RE, '').trim();
   const lines = [`<PDF_READER_REQUEST id="${item.id}" doc_id="${doc.id}" page="${item.page}">`];
-  lines.push(`文档：《${doc.name}》${doc.pages ? `（共 ${doc.pages} 页）` : ''}`);
-  lines.push(`路径：${doc.path}`);
-  lines.push(`位置：第 ${item.page} 页`);
+  lines.push(`Document: "${doc.name}"${doc.pages ? ` (${doc.pages} pages)` : ''}`);
+  lines.push(`Path: ${doc.path}`);
+  lines.push(`Location: Page ${item.page}`);
   const imgAbs = item.image ? store.captureAbsPath(item.image) : '';
   if (imgAbs && existsSync(imgAbs)) {
-    lines.push(`区域截图：${imgAbs}`);
+    lines.push(`Region capture: ${imgAbs}`);
   }
   if (quote) {
-    lines.push('选中的原文：');
+    lines.push('Selected text:');
     for (const l of quote.split(/\r?\n/)) lines.push(`> ${l}`);
   }
-  lines.push('', `问题：${question}`, '</PDF_READER_REQUEST>');
+  lines.push('', `Question: ${question}`, '</PDF_READER_REQUEST>');
   return lines.join('\n');
 }
 
@@ -259,7 +259,7 @@ api('/api/open', (d) => {
     doc = store.registerDoc(d.path);
   } else {
     doc = requireDoc(d.doc);
-    if (!existsSync(doc.path)) throw new Error(`原文件找不到了：${doc.path}`);
+    if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
     doc = store.updateDoc(doc.id, { opened_at: store.localISO() }) || doc;
   }
   return { ok: true, doc: publicDoc(doc) };
@@ -268,19 +268,19 @@ api('/api/open', (d) => {
 api('/api/pick', async () => {
   const res = await run('/usr/bin/osascript', [
     '-e', 'activate',
-    '-e', 'set f to choose file with prompt "选择要阅读的 PDF" of type {"com.adobe.pdf"}',
+    '-e', 'set f to choose file with prompt "Choose a PDF to read" of type {"com.adobe.pdf"}',
     '-e', 'POSIX path of f',
   ], 10 * 60 * 1000);
   if (!res.ok) {
-    if (/-128|User canceled|用户已取消/.test(res.stderr)) return { ok: false, cancelled: true };
-    throw new Error(res.stderr.trim() || '无法打开文件选择窗口');
+    if (/-128|User canceled/i.test(res.stderr)) return { ok: false, cancelled: true };
+    throw new Error(res.stderr.trim() || 'Could not open file chooser');
   }
   return { ok: true, doc: publicDoc(store.registerDoc(res.stdout.trim())) };
 });
 
 api('/api/upload', (d) => {
   const buf = Buffer.from(String(d.data || ''), 'base64');
-  if (buf.length < 16 || !buf.subarray(0, 1024).includes('%PDF-')) throw new Error('拖进来的不是 PDF 文件');
+  if (buf.length < 16 || !buf.subarray(0, 1024).includes('%PDF-')) throw new Error('Dropped file is not a valid PDF');
   let stem = store.sanitizeFileStem(basename(String(d.name || 'document.pdf')).replace(/\.pdf$/i, ''));
   mkdirSync(store.IMPORT_DIR, { recursive: true });
   let target = join(store.IMPORT_DIR, `${stem}.pdf`);
@@ -299,25 +299,25 @@ function jsonError(status, error) {
 
 api('/api/pdf', (d) => {
   const doc = store.getDoc(d.doc);
-  if (!doc || !existsSync(doc.path)) return jsonError(404, '找不到 PDF 文件');
+  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
   return new Response(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
 });
 
 // Large PDFs are loaded lazily by pdf.js through PDFDataRangeTransport.
 api('/api/pdf/info', (d) => {
   const doc = requireDoc(d.doc);
-  if (!existsSync(doc.path)) throw new Error(`原文件找不到了：${doc.path}`);
+  if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
   return { ok: true, size: statSync(doc.path).size };
 });
 
 const MAX_RANGE = 8 * 1024 * 1024;
 api('/api/pdf/range', (d) => {
   const doc = store.getDoc(d.doc);
-  if (!doc || !existsSync(doc.path)) return jsonError(404, '找不到 PDF 文件');
+  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
   const size = statSync(doc.path).size;
   const begin = Math.max(0, parseInt(d.begin, 10) || 0);
   const end = Math.min(size, parseInt(d.end, 10) || 0);
-  if (end <= begin || end - begin > MAX_RANGE) return jsonError(400, '无效的读取范围');
+  if (end <= begin || end - begin > MAX_RANGE) return jsonError(400, 'Invalid byte range');
   const buf = Buffer.alloc(end - begin);
   const fd = openSync(doc.path, 'r');
   try {
@@ -403,7 +403,7 @@ api('/api/annot/delete', (d) => {
 
 api('/api/capture', (d) => {
   const abs = store.captureAbsPath(d.image);
-  if (!abs || !existsSync(abs)) return jsonError(404, '找不到截图文件');
+  if (!abs || !existsSync(abs)) return jsonError(404, 'Capture file not found');
   return new Response(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
 });
 
@@ -433,10 +433,10 @@ api('/api/qa/create', (d) => {
 api('/api/export', async (d) => {
   const doc = requireDoc(d.doc);
   const md = store.writeMarkdown(doc.id);
-  if (!md) return { ok: false, error: '这份 PDF 还没有笔记，先画几处重点或问个问题吧' };
+  if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or ask a question first' };
   if (d.open === 'typora') {
     const res = TYPORA_APP ? await run('/usr/bin/open', ['-a', TYPORA_APP, md]) : await run('/usr/bin/open', [md]);
-    if (!res.ok) throw new Error(res.stderr.trim() || '打开失败');
+    if (!res.ok) throw new Error(res.stderr.trim() || 'Failed to open notes');
   } else if (d.open === 'finder') {
     await run('/usr/bin/open', ['-R', md]);
   }
@@ -450,7 +450,7 @@ api('/api/reveal', async (d) => {
     return { ok: true };
   }
   const doc = requireDoc(d.doc);
-  if (!existsSync(doc.path)) throw new Error('原文件找不到了');
+  if (!existsSync(doc.path)) throw new Error('PDF file not found on disk');
   const res = d.what === 'external' ? await run('/usr/bin/open', [doc.path]) : await run('/usr/bin/open', ['-R', doc.path]);
   return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() };
 });

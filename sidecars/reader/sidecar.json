@@ -2,19 +2,19 @@
   "command": "node",
   "args": ["main.mjs"],
   "restart_policy": "always",
-  "display_name": "PDF 阅读器",
-  "description": "在右侧面板阅读本地 PDF：选中文字可四色高亮、批注，或直接向 Antigravity 提问 / 解释 / 翻译（回答自动存回笔记）；笔记实时同步为 ~/Documents/PDF笔记/ 下的 Markdown。点开对话里的 PDF 文件也会在这里打开。",
+  "display_name": "PDF Reader",
+  "description": "Read local PDFs in the right-hand pane: select text for 4-color highlights, inline comments, or one-click Ask / Explain / Translate with Antigravity (answers auto-archive into your notes); syncs live to Markdown under ~/Documents/PDF Notes/. Clicking any .pdf link in chat opens it here.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": true
   },
   "ui_config": {
-    "display_name": "PDF 阅读器",
+    "display_name": "PDF Reader",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "PDF 阅读器",
+        "title": "PDF Reader",
         "file_extensions": [".pdf"]
       }
     ]

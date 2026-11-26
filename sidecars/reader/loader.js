@@ -49,12 +49,12 @@
     var card = document.createElement('div');
     card.className = 'empty-card';
     var h = document.createElement('h2');
-    h.textContent = 'PDF 阅读器没能加载';
+    h.textContent = 'PDF Reader failed to load';
     var p = document.createElement('p');
     p.textContent = msg;
     var b = document.createElement('button');
     b.className = 'primary-btn';
-    b.textContent = '重新加载';
+    b.textContent = 'Reload';
     b.onclick = function () { location.reload(); };
     card.appendChild(h);
     card.appendChild(p);

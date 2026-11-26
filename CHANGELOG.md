@@ -1,12 +1,12 @@
-# 更新日志
+# Changelog
 
 ## v1.0.0 - 2026-11-26
 
-首个公开版本。
+Initial public release.
 
-- 右侧「PDF 阅读器」面板（sidecar），基于 pdf.js 5.4.624：翻页、缩放、查找、目录、书架、记住上次阅读位置。
-- 四色高亮、批注、页面笔记、撤销/重做，荧光笔模式。
-- 选中文字一键提问 / 解释 / 翻译，支持截图和框选提问；回答自动存回这份 PDF 的问答笔记。
-- 笔记实时同步为 `~/Documents/PDF笔记/<PDF 文件名>.md`，可在 Typora 中打开。
-- MCP 服务 `pdf_reader_mcp`：`pdf_current`、`pdf_read`、`pdf_search`、`pdf_outline`、`pdf_page_image`、`pdf_open`、`pdf_notes`、`pdf_add_note`、`pdf_edit_note`、`pdf_export_notes`。
-- 配套技能 `pdf-reader` 和规则 `rules/AGENTS.md`。
+- **Right-hand PDF Reader sidecar** built on `pdf.js` 5.4.624: continuous reading with auto-hiding top bar, on-demand byte-range streaming for large textbooks, full-text find, bookmark outline, recent library, dark page mode, and per-PDF zoom & page memory.
+- **4-color semantic highlighter & page notes**: Key Point (yellow), Hard (red), Concept (green), and Question (blue) highlights, inline comments, Highlighter Pen mode (`H`), page notes (`N`), and `⌘Z` / `⌘⇧Z` undo/redo.
+- **Context-aware Ask Antigravity workflow**: one-click **Ask**, **Explain**, and **Translate** on selected text, plus viewport **Capture** and drag-to-**Crop** region screenshots; agent answers sync back into the PDF's Q&A notes automatically.
+- **Live Markdown sync**: atomic per-PDF Markdown notes in `~/Documents/PDF Notes/<Title>.md` (preserving user-written summaries between `My Notes` markers), one-click open in Typora.
+- **`pdf_reader_mcp` server**: `pdf_current`, `pdf_open`, `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, `pdf_notes`, `pdf_add_note`, `pdf_edit_note`, and `pdf_export_notes`.
+- **English-first UI, `pdf-reader` skill, and `rules/AGENTS.md`**, with bilingual repository documentation (`README.md` + `README.zh-CN.md`).

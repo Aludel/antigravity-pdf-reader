@@ -20,24 +20,24 @@ import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const HOME = homedir();
-export const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF笔记');
+export const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF Notes');
 export const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
 export const DOCS_DIR = join(DATA_DIR, 'docs');
 export const BACKUP_DIR = join(DATA_DIR, 'backups');
 export const CAPTURES_DIR = join(DATA_DIR, 'captures');
 export const LIBRARY_FILE = join(DATA_DIR, 'library.json');
-export const IMPORT_DIR = join(NOTES_ROOT, 'PDF原件');
+export const IMPORT_DIR = join(NOTES_ROOT, 'Imported PDFs');
 
 export const COLORS = ['yellow', 'red', 'green', 'blue'];
-export const COLOR_LABELS = { yellow: '重点', red: '难点', green: '概念', blue: '疑问' };
+export const COLOR_LABELS = { yellow: 'Key Point', red: 'Hard', green: 'Concept', blue: 'Question' };
 export const COLOR_EMOJI = { yellow: '🟨', red: '🟥', green: '🟩', blue: '🟦' };
 const KINDS = new Set(['highlight', 'note', 'qa']);
 const QA_STATUS = new Set(['pending', 'done', 'error', 'untracked']);
 
-export const USER_START = '<!-- 我的笔记:开始（这两行注释之间的内容不会被自动同步覆盖） -->';
-export const USER_END = '<!-- 我的笔记:结束 -->';
-const USER_START_KEY = '<!-- 我的笔记:开始';
-const USER_END_KEY = '<!-- 我的笔记:结束';
+export const USER_START = '<!-- My Notes:start (content between these two comment lines is preserved across syncs) -->';
+export const USER_END = '<!-- My Notes:end -->';
+const USER_START_KEY = '<!-- My Notes:start';
+const USER_END_KEY = '<!-- My Notes:end';
 
 // ---------------------------------------------------------------------------
 // small helpers
@@ -142,10 +142,10 @@ export function sanitizeFileStem(name) {
 
 export function normalizeInputPath(input) {
   let p = String(input ?? '').trim();
-  if (!p) throw new Error('缺少 PDF 路径');
+  if (!p) throw new Error('Missing PDF path');
   if (/^file:\/\//i.test(p)) p = fileURLToPath(p);
   if (p === '~' || p.startsWith('~/')) p = join(HOME, p.slice(1));
-  if (!isAbsolute(p)) throw new Error(`需要绝对路径：${p}`);
+  if (!isAbsolute(p)) throw new Error(`Absolute path required: ${p}`);
   return p;
 }
 
@@ -192,11 +192,11 @@ function uniqueMdName(lib, stem, id) {
 /** Register (or re-find) a PDF and return its library entry. */
 export function registerDoc(inputPath, { touch = true } = {}) {
   let p = normalizeInputPath(inputPath);
-  if (!existsSync(p)) throw new Error(`文件不存在：${p}`);
+  if (!existsSync(p)) throw new Error(`File not found: ${p}`);
   p = realpathSync(p);
   const st = statSync(p);
-  if (!st.isFile()) throw new Error(`不是文件：${p}`);
-  if (!looksLikePdf(p)) throw new Error(`不是 PDF 文件：${basename(p)}`);
+  if (!st.isFile()) throw new Error(`Not a file: ${p}`);
+  if (!looksLikePdf(p)) throw new Error(`Not a valid PDF file: ${basename(p)}`);
   const fp = fingerprint(p);
   return withLock(LIBRARY_FILE, () => {
     const lib = loadLibrary();
@@ -285,7 +285,7 @@ export function listDocs() {
 
 export function docFile(id) {
   const s = String(id || '');
-  if (!/^[a-f0-9]{6,40}$/.test(s)) throw new Error('无效的 doc id');
+  if (!/^[a-f0-9]{6,40}$/.test(s)) throw new Error('Invalid doc id');
   return join(DOCS_DIR, `${s}.json`);
 }
 
@@ -338,12 +338,12 @@ const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 export function saveCapturePng(itemId, dataUrlOrBase64) {
   if (!ITEM_ID_RE.test(String(itemId || '')) || !String(itemId).startsWith('qa_')) {
-    throw new Error('无效的问答截图 id');
+    throw new Error('Invalid Q&A capture id');
   }
   const raw = String(dataUrlOrBase64 || '').replace(/^data:image\/png;base64,/i, '').trim();
   const buf = Buffer.from(raw, 'base64');
-  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIG)) throw new Error('截图不是有效的 PNG 图片');
-  if (buf.length > 12 * 1024 * 1024) throw new Error('截图体积过大');
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIG)) throw new Error('Capture is not a valid PNG image');
+  if (buf.length > 12 * 1024 * 1024) throw new Error('Capture image exceeds 12 MB');
   mkdirSync(CAPTURES_DIR, { recursive: true });
   const rel = `.pdfnotes/captures/${itemId}.png`;
   const abs = join(NOTES_ROOT, rel);
@@ -394,9 +394,9 @@ export function sanitizeItem(patch, existing = null, { author = 'user' } = {}) {
 }
 
 function validateItem(item) {
-  if (item.kind === 'highlight' && !item.quote.trim() && !item.rects.length) throw new Error('高亮需要原文或位置');
-  if (item.kind === 'note' && !item.comment.trim()) throw new Error('页面笔记内容为空');
-  if (item.kind === 'qa' && !item.question.trim()) throw new Error('问题为空');
+  if (item.kind === 'highlight' && !item.quote.trim() && !item.rects.length) throw new Error('Highlight requires quote or region');
+  if (item.kind === 'note' && !item.comment.trim()) throw new Error('Page note is empty');
+  if (item.kind === 'qa' && !item.question.trim()) throw new Error('Question is empty');
 }
 
 function countItems(items) {
@@ -529,32 +529,32 @@ function renderItem(it) {
   const out = [];
   if (it.kind === 'note') {
     const [first, ...rest] = splitLines(it.comment);
-    out.push(`- 📝 **页面笔记**：${first.trim()}`);
+    out.push(`- 📝 **Page Note**: ${first.trim()}`);
     for (const l of rest) out.push(l.trim() ? `  ${l.trimEnd()}` : '');
     return out;
   }
   if (it.kind === 'qa') {
-    out.push(`- ❓ **问**：${oneLine(it.question)}`);
+    out.push(`- ❓ **Q**: ${oneLine(it.question)}`);
     const quote = oneLine(it.quote);
-    if (quote) out.push(`  > 引用：「${quote.length > 300 ? `${quote.slice(0, 300)}…` : quote}」`, '  >');
+    if (quote) out.push(`  > Quote: "${quote.length > 300 ? `${quote.slice(0, 300)}…` : quote}"`, '  >');
     const image = oneLine(it.image);
-    if (image) out.push(`  > ![提问截图](${image})`, '  >');
+    if (image) out.push(`  > ![Captured region](${image})`, '  >');
     const status = it.answer_status || 'pending';
     if (status === 'done' && String(it.answer || '').trim()) {
-      out.push('  > **答**：');
+      out.push('  > **A**:');
       for (const l of splitLines(it.answer)) out.push(l.trim() ? `  > ${l.trimEnd()}` : '  >');
     } else if (status === 'error') {
-      out.push('  > ⚠️ 没有取到回答，可回到对话里查看。');
+      out.push('  > ⚠️ Answer could not be synced; check the conversation.');
     } else if (status === 'untracked' || status === 'done') {
-      out.push('  > （回答见对话）');
+      out.push('  > (See conversation for answer)');
     } else {
-      out.push('  > ⏳ 等待回答…');
+      out.push('  > ⏳ Waiting for answer…');
     }
     return out;
   }
   const color = COLORS.includes(it.color) ? it.color : 'yellow';
   const quote = oneLine(it.quote);
-  out.push(`- ${COLOR_EMOJI[color]} **${COLOR_LABELS[color]}**：${quote ? `==${quote}==` : '（区域标记）'}`);
+  out.push(`- ${COLOR_EMOJI[color]} **${COLOR_LABELS[color]}**: ${quote ? `==${quote}==` : '(Region highlight)'}`);
   if (String(it.comment || '').trim()) {
     const [first, ...rest] = splitLines(it.comment);
     out.push(`  - 💬 ${first.trim()}`);
@@ -563,7 +563,7 @@ function renderItem(it) {
   return out;
 }
 
-/** Text between the "我的笔记" markers; null when the markers are missing. */
+/** Text between the "My Notes" markers; null when the markers are missing. */
 export function extractUserSection(text) {
   const s = String(text ?? '');
   const a = s.indexOf(USER_START_KEY);
@@ -579,7 +579,7 @@ export function renderMarkdown(doc, items, userSection = '', now = new Date()) {
   const stamp = localStamp(now);
   const title = doc.title || stemOf(doc.name) || doc.id;
   const c = countItems(items);
-  const pagesPart = Number(doc.pages) > 0 ? `共 ${Number(doc.pages)} 页 · ` : '';
+  const pagesPart = Number(doc.pages) > 0 ? `${Number(doc.pages)} pages · ` : '';
   const lines = [
     '---',
     `title: ${yamlStr(title)}`,
@@ -593,10 +593,10 @@ export function renderMarkdown(doc, items, userSection = '', now = new Date()) {
     'note_type: pdf_reading_notes',
     '---',
     '',
-    `# 📄 ${title} · 阅读笔记`,
+    `# 📄 ${title} · Reading Notes`,
     '',
-    `> 原文：[${linkText(doc.name || title)}](${fileUrl(doc.path)}) · ${pagesPart}${c.highlights} 处标记 · ${c.notes} 条页面笔记 · ${c.questions} 条问答 · 更新于 ${stamp}`,
-    '> 本文件由 Antigravity「PDF 阅读器」插件自动生成并实时同步；自己的总结写在下面「我的笔记」两行注释之间，同步时会原样保留。',
+    `> Source: [${linkText(doc.name || title)}](${fileUrl(doc.path)}) · ${pagesPart}${c.highlights} highlights · ${c.notes} page notes · ${c.questions} Q&A · Updated ${stamp}`,
+    '> Auto-generated and synced live by the Antigravity PDF Reader plugin. Write your own summary between the `My Notes` markers below; it is preserved on every sync.',
     '',
     USER_START,
     String(userSection ?? '').replace(/^\n+|\s+$/g, ''),
@@ -606,7 +606,7 @@ export function renderMarkdown(doc, items, userSection = '', now = new Date()) {
   for (const it of sortItems(items)) {
     if (it.page !== curPage) {
       curPage = it.page;
-      lines.push('', `## 第 ${it.page} 页`, '');
+      lines.push('', `## Page ${it.page}`, '');
     }
     lines.push(...renderItem(it));
   }

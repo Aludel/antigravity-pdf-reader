@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>PDF 阅读器</title>
+  <title>PDF Reader</title>
   <link rel="icon" href="data:,">
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/vendor/pdfjs/web/pdf_viewer.css">
@@ -19,46 +19,46 @@
 
       <!-- ===== top bar (auto-hides while reading) ===== -->
       <header id="topbar" class="topbar">
-        <button id="btn-library" type="button" class="doc-btn" title="书架：最近阅读 / 打开 PDF">
+        <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
-          <span id="doc-title" class="doc-title">打开 PDF</span>
+          <span id="doc-title" class="doc-title">Open PDF</span>
           <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
 
         <div class="tb-group nav-group" id="nav-group">
-          <button id="btn-prev" type="button" class="icon-btn" title="上一页 (←)" aria-label="上一页">
+          <button id="btn-prev" type="button" class="icon-btn" title="Previous page (←)" aria-label="Previous page">
             <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
           </button>
-          <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="页码">
+          <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="Page number">
           <span class="page-total">/ <span id="page-count">–</span></span>
-          <button id="btn-next" type="button" class="icon-btn" title="下一页 (→)" aria-label="下一页">
+          <button id="btn-next" type="button" class="icon-btn" title="Next page (→)" aria-label="Next page">
             <svg class="ico" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
           </button>
         </div>
 
         <div class="tb-group zoom-group" id="zoom-group">
-          <button id="btn-zoom-out" type="button" class="icon-btn" title="缩小 (⌘-)" aria-label="缩小">
+          <button id="btn-zoom-out" type="button" class="icon-btn" title="Zoom out (⌘-)" aria-label="Zoom out">
             <svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
           </button>
-          <button id="btn-zoom-mode" type="button" class="zoom-label" title="切换：适合宽度 / 整页 (⌘0)">适宽</button>
-          <button id="btn-zoom-in" type="button" class="icon-btn" title="放大 (⌘+)" aria-label="放大">
+          <button id="btn-zoom-mode" type="button" class="zoom-label" title="Toggle Fit Width / Fit Page (⌘0)">Width</button>
+          <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
             <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
           </button>
         </div>
 
         <div class="tb-group">
-          <button id="btn-pen" type="button" class="icon-btn pen-btn" title="荧光笔：开启后拖选文字直接高亮 (H，⌘E 关闭)" aria-label="荧光笔">
+          <button id="btn-pen" type="button" class="icon-btn pen-btn" title="Highlighter Pen: drag-select text to highlight (H, ⌘E to exit)" aria-label="Highlighter">
             <svg class="ico" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
             <span class="pen-dot"></span>
           </button>
-          <button id="btn-find" type="button" class="icon-btn" title="在文档中查找 (⌘F)" aria-label="查找">
+          <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           </button>
-          <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="目录 / 笔记 / 问答" aria-label="笔记面板">
+          <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="Contents / Notes / Q&A" aria-label="Notes drawer">
             <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
             <span id="badge-count" class="badge hidden">0</span>
           </button>
-          <button id="btn-more" type="button" class="icon-btn" title="更多" aria-label="更多">
+          <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
             <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
           </button>
         </div>
@@ -66,11 +66,11 @@
 
       <!-- ===== find bar ===== -->
       <div id="findbar" class="floating findbar hidden">
-        <input id="find-input" type="text" placeholder="在文档中查找…（Enter 下一个，Shift+Enter 上一个）" autocomplete="off">
+        <input id="find-input" type="text" placeholder="Find in document… (Enter next, Shift+Enter previous)" autocomplete="off">
         <span id="find-count" class="find-count"></span>
-        <button id="find-prev" type="button" class="icon-btn" title="上一个" aria-label="上一个"><svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button>
-        <button id="find-next" type="button" class="icon-btn" title="下一个" aria-label="下一个"><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
-        <button id="find-close" type="button" class="icon-btn" title="关闭 (Esc)" aria-label="关闭"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        <button id="find-prev" type="button" class="icon-btn" title="Previous match" aria-label="Previous match"><svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button>
+        <button id="find-next" type="button" class="icon-btn" title="Next match" aria-label="Next match"><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        <button id="find-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
       </div>
 
       <section id="empty" class="empty-state hidden">
@@ -78,161 +78,161 @@
           <div class="empty-icon">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
           </div>
-          <h2>在 Antigravity 里读 PDF</h2>
-          <p>选中文字即可高亮、批注或直接提问；回答和标记会自动整理成 Markdown 笔记。</p>
-          <button id="btn-empty-open" type="button" class="primary-btn">打开本地 PDF…</button>
-          <p class="hint">也可以把 PDF 拖进来，点开对话里的 PDF 文件，或者在对话里说「用 PDF 阅读器打开 ~/Downloads/xxx.pdf」。</p>
+          <h2 id="empty-title">Read PDFs in Antigravity</h2>
+          <p id="empty-desc">Select text to highlight, annotate, or ask questions directly — answers and highlights sync live into Markdown notes.</p>
+          <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
+          <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask "Open ~/Downloads/paper.pdf with PDF Reader".</p>
           <div id="empty-recent" class="empty-recent"></div>
         </div>
       </section>
 
-      <div id="loading" class="loading hidden"><div class="spinner"></div><span id="loading-text">正在打开…</span></div>
+      <div id="loading" class="loading hidden"><div class="spinner"></div><span id="loading-text">Opening…</span></div>
 
       <!-- notes drawer -->
-      <aside id="drawer" class="drawer hidden" aria-label="目录 / 笔记 / 问答">
+      <aside id="drawer" class="drawer hidden" aria-label="Contents / Notes / Q&A">
         <div class="drawer-head">
           <div class="tabs" role="tablist">
-            <button type="button" class="tab" data-tab="toc">目录</button>
-            <button type="button" class="tab active" data-tab="notes">笔记 <span id="tab-notes-count" class="tab-count"></span></button>
-            <button type="button" class="tab" data-tab="qa">问答 <span id="tab-qa-count" class="tab-count"></span></button>
+            <button type="button" class="tab" data-tab="toc"><span id="tab-toc-label">Contents</span></button>
+            <button type="button" class="tab active" data-tab="notes"><span id="tab-notes-label">Notes</span> <span id="tab-notes-count" class="tab-count"></span></button>
+            <button type="button" class="tab" data-tab="qa"><span id="tab-qa-label">Q&amp;A</span> <span id="tab-qa-count" class="tab-count"></span></button>
           </div>
-          <button id="drawer-close" type="button" class="icon-btn" title="收起 (Esc)" aria-label="收起"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          <button id="drawer-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
         <div id="notes-filter" class="filter-row">
-          <button type="button" class="fchip active" data-filter="all">全部</button>
-          <button type="button" class="fchip" data-filter="yellow"><i class="dot dot-yellow"></i>重点</button>
-          <button type="button" class="fchip" data-filter="red"><i class="dot dot-red"></i>难点</button>
-          <button type="button" class="fchip" data-filter="green"><i class="dot dot-green"></i>概念</button>
-          <button type="button" class="fchip" data-filter="blue"><i class="dot dot-blue"></i>疑问</button>
-          <button type="button" class="fchip" data-filter="note">📝 页面笔记</button>
-          <button id="drawer-add-note" type="button" class="fchip add-chip" title="给当前页写一条笔记 (N)">＋ 本页笔记</button>
+          <button type="button" class="fchip active" data-filter="all" id="fchip-all">All</button>
+          <button type="button" class="fchip" data-filter="yellow"><i class="dot dot-yellow"></i><span id="fchip-yellow">Key</span></button>
+          <button type="button" class="fchip" data-filter="red"><i class="dot dot-red"></i><span id="fchip-red">Hard</span></button>
+          <button type="button" class="fchip" data-filter="green"><i class="dot dot-green"></i><span id="fchip-green">Concept</span></button>
+          <button type="button" class="fchip" data-filter="blue"><i class="dot dot-blue"></i><span id="fchip-blue">Question</span></button>
+          <button type="button" class="fchip" data-filter="note" id="fchip-note">📝 Page Notes</button>
+          <button id="drawer-add-note" type="button" class="fchip add-chip" title="Add a note to the current page (N)">＋ Page Note</button>
         </div>
         <div id="drawer-body" class="drawer-body"></div>
         <div class="drawer-foot">
-          <button id="btn-export" type="button" class="primary-btn small">在 Typora 中打开笔记</button>
-          <button id="btn-export-finder" type="button" class="ghost-btn small">在 Finder 中显示</button>
+          <button id="btn-export" type="button" class="primary-btn small">Open Notes in Typora</button>
+          <button id="btn-export-finder" type="button" class="ghost-btn small">Show in Finder</button>
         </div>
       </aside>
 
       <!-- floating selection toolbar -->
-      <div id="sel-toolbar" class="floating sel-toolbar hidden" role="toolbar" aria-label="选中文字操作">
+      <div id="sel-toolbar" class="floating sel-toolbar hidden" role="toolbar" aria-label="Selection actions">
         <div class="swatches">
-          <button type="button" class="swatch sw-yellow" data-color="yellow" title="高亮：重点"></button>
-          <button type="button" class="swatch sw-red" data-color="red" title="高亮：难点"></button>
-          <button type="button" class="swatch sw-green" data-color="green" title="高亮：概念"></button>
-          <button type="button" class="swatch sw-blue" data-color="blue" title="高亮：疑问"></button>
+          <button type="button" class="swatch sw-yellow" data-color="yellow" title="Highlight: Key Point"></button>
+          <button type="button" class="swatch sw-red" data-color="red" title="Highlight: Hard"></button>
+          <button type="button" class="swatch sw-green" data-color="green" title="Highlight: Concept"></button>
+          <button type="button" class="swatch sw-blue" data-color="blue" title="Highlight: Question"></button>
         </div>
         <span class="sep"></span>
-        <button type="button" class="tbtn" data-act="comment" title="高亮并写批注">批注</button>
-        <button type="button" class="tbtn strong" data-act="ask" title="引用到提问框">提问</button>
-        <button type="button" class="tbtn" data-act="explain" title="直接请 Antigravity 解释这段">解释</button>
-        <button type="button" class="tbtn" data-act="translate" title="直接翻译这段">翻译</button>
-        <button type="button" class="tbtn" data-act="copy" title="复制">复制</button>
+        <button type="button" class="tbtn" data-act="comment" title="Highlight and add comment" id="sel-comment">Note</button>
+        <button type="button" class="tbtn strong" data-act="ask" title="Quote in composer" id="sel-ask">Ask</button>
+        <button type="button" class="tbtn" data-act="explain" title="Ask Antigravity to explain this" id="sel-explain">Explain</button>
+        <button type="button" class="tbtn" data-act="translate" title="Translate this passage" id="sel-translate">Translate</button>
+        <button type="button" class="tbtn" data-act="copy" title="Copy text" id="sel-copy">Copy</button>
       </div>
 
       <!-- popover for an existing highlight -->
-      <div id="hl-popover" class="floating popover hidden" role="dialog" aria-label="编辑高亮">
+      <div id="hl-popover" class="floating popover hidden" role="dialog" aria-label="Edit highlight">
         <div class="pop-row">
           <div class="swatches">
-            <button type="button" class="swatch sw-yellow" data-color="yellow" title="重点"></button>
-            <button type="button" class="swatch sw-red" data-color="red" title="难点"></button>
-            <button type="button" class="swatch sw-green" data-color="green" title="概念"></button>
-            <button type="button" class="swatch sw-blue" data-color="blue" title="疑问"></button>
+            <button type="button" class="swatch sw-yellow" data-color="yellow" title="Key Point"></button>
+            <button type="button" class="swatch sw-red" data-color="red" title="Hard"></button>
+            <button type="button" class="swatch sw-green" data-color="green" title="Concept"></button>
+            <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
           </div>
-          <button id="pop-ask" type="button" class="tbtn strong" title="引用这段到提问框追问">追问</button>
-          <button id="pop-copy" type="button" class="tbtn" title="复制原文">复制</button>
-          <button id="pop-delete" type="button" class="icon-btn danger" title="删除高亮" aria-label="删除">
+          <button id="pop-ask" type="button" class="tbtn strong" title="Quote this highlight to ask a follow-up">Ask</button>
+          <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text">Copy</button>
+          <button id="pop-delete" type="button" class="icon-btn danger" title="Delete highlight" aria-label="Delete">
             <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
           </button>
         </div>
-        <textarea id="pop-comment" class="pop-comment" rows="2" placeholder="写批注…（⌘Enter 保存，Esc 关闭）"></textarea>
+        <textarea id="pop-comment" class="pop-comment" rows="2" placeholder="Add a comment… (⌘Enter to save, Esc to close)"></textarea>
       </div>
 
       <!-- page note editor -->
-      <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="本页笔记">
-        <div class="pn-head">📝 第 <span id="pn-page">1</span> 页笔记</div>
-        <textarea id="pn-text" class="pop-comment" rows="4" placeholder="写下对这一页的理解、总结或待查问题…（⌘Enter 保存）"></textarea>
+      <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="Page note">
+        <div class="pn-head" id="pn-head-label">📝 Page <span id="pn-page">1</span> Note</div>
+        <textarea id="pn-text" class="pop-comment" rows="4" placeholder="Write takeaways, summary, or open questions for this page… (⌘Enter to save)"></textarea>
         <div class="pn-actions">
-          <button id="pn-cancel" type="button" class="ghost-btn small">取消</button>
-          <button id="pn-save" type="button" class="primary-btn small">保存</button>
+          <button id="pn-cancel" type="button" class="ghost-btn small">Cancel</button>
+          <button id="pn-save" type="button" class="primary-btn small">Save</button>
         </div>
       </div>
 
       <!-- menus -->
       <div id="library-menu" class="floating menu library-menu hidden" role="menu">
-        <div class="menu-head">最近阅读</div>
+        <div class="menu-head" id="lib-menu-head">Recent PDFs</div>
         <div id="library-list" class="menu-list"></div>
         <div class="menu-sep"></div>
-        <button id="btn-pick" type="button" class="menu-item">打开本地 PDF…</button>
-        <button id="btn-open-notes-root" type="button" class="menu-item">打开笔记文件夹</button>
+        <button id="btn-pick" type="button" class="menu-item">Open Local PDF…</button>
+        <button id="btn-open-notes-root" type="button" class="menu-item">Open Notes Folder</button>
       </div>
 
       <div id="more-menu" class="floating menu more-menu hidden" role="menu">
-        <button type="button" class="menu-item" data-act="page-note">写本页笔记（N）</button>
-        <button type="button" class="menu-item" data-act="pin-bar">顶栏常驻（不自动隐藏）</button>
-        <button type="button" class="menu-item" data-act="night">夜间页面</button>
+        <button type="button" class="menu-item" data-act="page-note">Add Page Note (N)</button>
+        <button type="button" class="menu-item" data-act="pin-bar">Pin Top Bar (Don't Auto-Hide)</button>
+        <button type="button" class="menu-item" data-act="night">Dark Pages</button>
         <div class="menu-sep"></div>
-        <button type="button" class="menu-item" data-act="export">导出笔记到 Typora</button>
-        <button type="button" class="menu-item" data-act="reveal">在 Finder 中显示 PDF</button>
-        <button type="button" class="menu-item" data-act="external">用默认应用打开 PDF</button>
+        <button type="button" class="menu-item" data-act="export">Open Notes in Typora</button>
+        <button type="button" class="menu-item" data-act="reveal">Show PDF in Finder</button>
+        <button type="button" class="menu-item" data-act="external">Open PDF in Default App</button>
         <div class="menu-sep"></div>
-        <div class="menu-tip">/ 提问 · H 荧光笔 · N 本页笔记 · ⌘F 查找 · ⌘Z 撤销 · ←/→ 翻页</div>
+        <div class="menu-tip">/ Ask · H Pen · N Page Note · ⌘F Find · ⌘Z Undo · ←/→ Page</div>
       </div>
 
       <!-- pen mode palette (only while the highlighter is on) -->
-      <div id="pen-palette" class="pen-float hidden" role="toolbar" aria-label="荧光笔颜色（按 Esc 关闭）">
+      <div id="pen-palette" class="pen-float hidden" role="toolbar" aria-label="Highlighter colors (Esc to close)">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
         <div class="swatches palette">
-          <button type="button" class="swatch sw-yellow active" data-color="yellow" title="重点（黄）"></button>
-          <button type="button" class="swatch sw-red" data-color="red" title="难点（红）"></button>
-          <button type="button" class="swatch sw-green" data-color="green" title="概念（绿）"></button>
-          <button type="button" class="swatch sw-blue" data-color="blue" title="疑问（蓝）"></button>
+          <button type="button" class="swatch sw-yellow active" data-color="yellow" title="Key Point (Yellow)"></button>
+          <button type="button" class="swatch sw-red" data-color="red" title="Hard (Red)"></button>
+          <button type="button" class="swatch sw-green" data-color="green" title="Concept (Green)"></button>
+          <button type="button" class="swatch sw-blue" data-color="blue" title="Question (Blue)"></button>
         </div>
       </div>
 
       <!-- ask: a small button that opens a floating composer -->
-      <button id="ask-fab" type="button" class="fab" title="就这份 PDF 提问 (/)" aria-label="提问">
+      <button id="ask-fab" type="button" class="fab" title="Ask about this PDF (/)" aria-label="Ask">
         <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.6M12 16.5h.01"/></svg>
         <span id="fab-badge" class="fab-badge hidden"></span>
       </button>
 
-      <div id="composer" class="composer-float hidden" role="dialog" aria-label="就这份 PDF 提问">
+      <div id="composer" class="composer-float hidden" role="dialog" aria-label="Ask about this PDF">
         <div id="quote-bar" class="quote-bar hidden">
           <span id="quote-preview" class="quote-preview"></span>
-          <button id="quote-clear" type="button" class="quote-clear" title="取消引用" aria-label="取消引用">×</button>
+          <button id="quote-clear" type="button" class="quote-clear" title="Clear quote" aria-label="Clear quote">×</button>
         </div>
         <div id="shot-bar" class="shot-bar hidden">
-          <img id="shot-thumb" class="shot-thumb" alt="当前区域截图">
+          <img id="shot-thumb" class="shot-thumb" alt="Captured region">
           <span id="shot-meta" class="shot-meta"></span>
-          <button id="shot-crop" type="button" class="tbtn shot-act" title="在页面上拖拽框选局部区域">框选</button>
-          <button id="shot-clear" type="button" class="quote-clear" title="移除截图" aria-label="移除截图">×</button>
+          <button id="shot-crop" type="button" class="tbtn shot-act" title="Drag on the page to crop a specific area">Crop</button>
+          <button id="shot-clear" type="button" class="quote-clear" title="Remove capture" aria-label="Remove capture">×</button>
         </div>
         <div class="composer-row">
-          <textarea id="chat-input" class="chat-input" rows="1" placeholder="就这份 PDF 提问…（Enter 发送，Shift+Enter 换行，Esc 收起）"></textarea>
-          <button id="btn-capture" type="button" class="cap-btn" title="截取当前区域加入提问" aria-label="截取当前区域">
+          <textarea id="chat-input" class="chat-input" rows="1" placeholder="Ask about this PDF… (Enter to send, Shift+Enter newline, Esc close)"></textarea>
+          <button id="btn-capture" type="button" class="cap-btn" title="Capture visible region into prompt" aria-label="Capture visible region">
             <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
-            <span>截图</span>
+            <span id="btn-capture-label">Capture</span>
           </button>
-          <button id="chat-send" type="button" class="send-btn" disabled title="发送到当前对话 (Enter)" aria-label="发送">
+          <button id="chat-send" type="button" class="send-btn" disabled title="Send to conversation (Enter)" aria-label="Send">
             <svg class="ico" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
           </button>
         </div>
       </div>
 
-      <div id="crop-overlay" class="crop-overlay hidden" role="application" aria-label="拖拽框选区域截图">
-        <div class="crop-hint">拖拽框选要提问的区域（Esc 取消）</div>
+      <div id="crop-overlay" class="crop-overlay hidden" role="application" aria-label="Drag to crop region">
+        <div class="crop-hint" id="crop-hint">Drag to select the region to ask about (Esc to cancel)</div>
         <div id="crop-box" class="crop-box hidden"></div>
       </div>
 
-      <div id="drop-overlay" class="drop-overlay hidden"><div>松开即可打开 PDF</div></div>
+      <div id="drop-overlay" class="drop-overlay hidden"><div id="drop-label">Drop PDF to Open</div></div>
 
       <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
         <div class="modal-card">
           <div id="modal-title" class="modal-title"></div>
           <input id="modal-input" type="password" class="modal-input" autocomplete="off">
           <div class="pn-actions">
-            <button id="modal-cancel" type="button" class="ghost-btn small">取消</button>
-            <button id="modal-ok" type="button" class="primary-btn small">确定</button>
+            <button id="modal-cancel" type="button" class="ghost-btn small">Cancel</button>
+            <button id="modal-ok" type="button" class="primary-btn small">OK</button>
           </div>
         </div>
       </div>

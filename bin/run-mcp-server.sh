@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Start the pdf-reader MCP server with a Python 3 that has `mcp` and, preferably, PyMuPDF.
+# Start the pdf-reader MCP server with a Python 3 interpreter that has `mcp`
+# and preferably `pymupdf` (falls back to `pypdf`).
 # Set PDF_READER_PYTHON to force a specific interpreter.
 set -euo pipefail
 
@@ -33,5 +34,5 @@ if [[ -n "${fallback}" ]]; then
   exec "${fallback}" "${SERVER}" "$@"
 fi
 
-echo "pdf-reader: 没找到装有 mcp 和 PyMuPDF/pypdf 的 Python 3（pip install mcp pymupdf）" >&2
+echo "pdf-reader: No Python 3 with 'mcp' and 'pymupdf' (or 'pypdf') found. Install with: pip install mcp pymupdf" >&2
 exit 1

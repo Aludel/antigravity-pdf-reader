@@ -3,5 +3,5 @@
   "version": "1.0.0",
   "type": "module",
   "private": true,
-  "description": "PDF reader sidecar for Antigravity: pdf.js viewer, highlights, page notes and ask-the-agent Q&A synced to Markdown notes"
+  "description": "PDF Reader sidecar for Antigravity: pdf.js viewer, 4-color highlights, page notes, and ask-the-agent Q&A synced live to Markdown"
 }

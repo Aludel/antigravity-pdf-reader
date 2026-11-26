@@ -1,5 +1,5 @@
 /**
- * PDF 阅读器 front-end: pdf.js viewer + highlighter + notes drawer + "ask the agent" composer.
+ * PDF Reader front-end: pdf.js viewer + highlighter + notes drawer + "ask the agent" composer.
  * Talks only to its own sidecar backend (main.mjs) and to the host through window.sidecar.
  *
  * Loaded by loader.js from a blob: URL (no network imports here — see loader.js for why);
@@ -31,7 +31,7 @@ const DOC_OPTIONS = {
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const COLORS = ['yellow', 'red', 'green', 'blue'];
-const COLOR_LABELS = { yellow: '重点', red: '难点', green: '概念', blue: '疑问' };
+const COLOR_LABELS = { yellow: 'Key Point', red: 'Hard', green: 'Concept', blue: 'Question' };
 const SWATCH = { yellow: '#facc15', red: '#fb7185', green: '#34d399', blue: '#60a5fa' };
 const PEN_SELECT = {
   yellow: 'rgba(255, 221, 40, 0.5)',
@@ -40,8 +40,8 @@ const PEN_SELECT = {
   blue: 'rgba(96, 160, 255, 0.4)',
 };
 const QUICK = {
-  explain: '请解释这段内容：它在说什么、为什么这么说；涉及的术语或公式顺带讲清楚。',
-  translate: '把这段翻译成中文（如果原文就是中文，翻译成英文），术语保留原文并括注。',
+  explain: 'Please explain this passage clearly: what it says, why it matters, and walk through any key terms or equations.',
+  translate: 'Translate this passage into English (or into Simplified Chinese if the original is already in English), keeping technical terms in parentheses.',
 };
 
 const S = {
@@ -117,10 +117,10 @@ function relTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const s = (Date.now() - d.getTime()) / 1000;
-  if (s < 60) return '刚刚';
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
@@ -159,10 +159,10 @@ function savePrefs() {
   } catch {}
 }
 
-/** Book title without the download-site / author clutter: "书名 (Author) (z-library.sk, …).pdf" -> "书名". */
+/** Book title without the download-site / author clutter: "Title (Author) (z-library.sk, …).pdf" -> "Title". */
 function cleanTitle(name) {
   const full = String(name || '').replace(/\.pdf$/i, '').trim();
-  let t = full.replace(/\s*[(（][^()（）]*(?:z-?lib|1lib|libgen|anna'?s[ -]archive)[^()（）]*[)）]/gi, '').trim();
+  let t = full.replace(/\s*[(\uff08][^()\uff08\uff09]*(?:z-?lib|1lib|libgen|anna'?s[ -]archive)[^()\uff08\uff09]*[)\uff09]/gi, '').trim();
   const m = /^(.+?)\s*\(([^()]*[A-Za-z][^()]*)\)\s*$/.exec(t);
   if (m && m[1].trim().length >= 4) t = m[1].trim();
   return t || full;
@@ -189,7 +189,7 @@ async function copyText(text) {
     document.execCommand('copy');
     ta.remove();
   }
-  toast('已复制');
+  toast('Copied');
 }
 
 // ---------------------------------------------------------------------------
@@ -208,7 +208,7 @@ async function api(path, payload) {
     data = await res.json();
   } catch {}
   if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-  if (data && data.ok === false && !data.cancelled) throw new Error(data.error || '操作失败');
+  if (data && data.ok === false && !data.cancelled) throw new Error(data.error || 'Operation failed');
   return data || {};
 }
 
@@ -269,7 +269,7 @@ linkService.setViewer(pdfViewer);
 
 // pdf.js' goToDestination() also focuses the target page's text layer the next time it
 // renders. When that page is already rendered the listener lingers and later yanks the
-// view back to it (e.g. after a 目录 jump, the next page jump bounces back). Same
+// view back to it (e.g. after a TOC jump, the next page jump bounces back). Same
 // navigation, without the deferred focus; keeps the user's zoom mode.
 linkService.goToDestination = async (dest) => {
   const pdf = S.pdf;
@@ -354,8 +354,8 @@ function updatePageUI() {
 
 function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.currentScaleValue) {
   const label = $('btn-zoom-mode');
-  if (preset === 'page-width') label.textContent = '适宽';
-  else if (preset === 'page-fit') label.textContent = '整页';
+  if (preset === 'page-width') label.textContent = 'Width';
+  else if (preset === 'page-fit') label.textContent = 'Page';
   else label.textContent = `${Math.round((scale || 1) * 100)}%`;
 }
 
@@ -431,7 +431,7 @@ container.addEventListener('scroll', () => {
 }, { passive: true });
 
 // Only the user's own scrolling (wheel / trackpad) tucks the chrome; jumps made by the
-// reader itself (resume position, 目录, search) leave it alone.
+// reader itself (resume position, TOC, search) leave it alone.
 container.addEventListener('wheel', (e) => {
   if (e.ctrlKey || e.metaKey) return; // pinch zoom
   if (e.deltaY > 2) tuckBar();
@@ -467,7 +467,7 @@ function showEmpty() {
   list.replaceChildren();
   const recent = S.library.filter((d) => !d.missing).slice(0, 6);
   if (recent.length) {
-    list.append(el('div', 'menu-head', '最近阅读'));
+    list.append(el('div', 'menu-head', 'Recent PDFs'));
     for (const d of recent) list.append(libraryButton(d));
   }
   $('empty').classList.remove('hidden');
@@ -477,8 +477,8 @@ function hideEmpty() {
 }
 
 function updateDocUI() {
-  $('doc-title').textContent = S.doc ? cleanTitle(S.doc.name) : '打开 PDF';
-  $('btn-library').title = S.doc ? `${S.doc.name}\n${S.doc.path}\n点击切换文档` : '书架：最近阅读 / 打开 PDF';
+  $('doc-title').textContent = S.doc ? cleanTitle(S.doc.name) : 'Open PDF';
+  $('btn-library').title = S.doc ? `${S.doc.name}\n${S.doc.path}\nClick to switch PDF` : 'Library: Recent PDFs / Open PDF';
   updatePageUI();
   updateCounts();
   updateComposer();
@@ -488,7 +488,7 @@ function askPassword(retry) {
   return new Promise((resolve) => {
     const modal = $('modal');
     const input = $('modal-input');
-    $('modal-title').textContent = retry ? '密码不对，请重新输入' : '这份 PDF 设置了密码';
+    $('modal-title').textContent = retry ? 'Incorrect password, please try again' : 'This PDF is password-protected';
     input.value = '';
     modal.classList.remove('hidden');
     input.focus();
@@ -590,7 +590,7 @@ async function openDoc(doc, { page = 0 } = {}) {
   }
   const token = ++S.loadToken;
   closeFloating();
-  showLoading(`正在打开 ${cleanTitle(doc.name)}…`);
+  showLoading(`Opening ${cleanTitle(doc.name)}…`);
   let source;
   try {
     source = await pdfSource(doc, token);
@@ -598,7 +598,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     globalThis.__pdfReaderReport?.('error', `open ${doc.name}: ${err.message}`, err.stack);
     if (token === S.loadToken) {
       hideLoading();
-      toast(`打不开：${err.message}`);
+      toast(`Cannot open: ${err.message}`);
       if (!S.pdf) showEmpty();
     }
     return;
@@ -618,7 +618,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     globalThis.__pdfReaderReport?.('error', `parse ${doc.name}: ${err?.message || err}`, err?.stack);
     if (token === S.loadToken) {
       hideLoading();
-      if (!/destroyed|cancel/i.test(String(err?.message))) toast(`PDF 解析失败：${err?.message || err}`);
+      if (!/destroyed|cancel/i.test(String(err?.message))) toast(`Failed to parse PDF: ${err?.message || err}`);
       if (!S.pdf) showEmpty();
     }
     return;
@@ -665,7 +665,7 @@ async function openDoc(doc, { page = 0 } = {}) {
   try {
     await refreshItems();
   } catch (err) {
-    toast(`读取笔记失败：${err.message}`);
+    toast(`Failed to load notes: ${err.message}`);
   }
   api('/api/doc/meta', { doc: doc.id, pages: pdf.numPages }).catch(() => {});
   pdf.getMetadata().then(({ info }) => {
@@ -698,7 +698,7 @@ async function pickAndOpen() {
     if (r.cancelled) return;
     await openDoc(r.doc);
   } catch (err) {
-    toast(`打开失败：${err.message}`);
+    toast(`Failed to open: ${err.message}`);
   }
 }
 
@@ -706,7 +706,7 @@ async function loadLibrary() {
   const r = await api('/api/library');
   S.library = r.docs || [];
   S.typora = Boolean(r.typora);
-  $('btn-export').textContent = S.typora ? '在 Typora 中打开笔记' : '打开 Markdown 笔记';
+  $('btn-export').textContent = S.typora ? 'Open Notes in Typora' : 'Open Markdown Notes';
 }
 
 function goToPage(n) {
@@ -766,16 +766,16 @@ function updateQaStatus() {
   badge.textContent = n ? String(n) : '';
   badge.classList.toggle('hidden', n === 0);
   $('ask-fab').classList.toggle('busy', n > 0);
-  $('ask-fab').title = n ? `${n} 个问题等待回答（回答完成后自动存进「问答」）· 提问 (/)` : '就这份 PDF 提问 (/)';
+  $('ask-fab').title = n ? `${n} pending question(s) (answers auto-save to Q&A) · Ask (/)` : 'Ask about this PDF (/)';
 }
 
 function updateComposer() {
   const input = $('chat-input');
   input.placeholder = !S.doc
-    ? '先打开一份 PDF，再就内容提问…'
+    ? 'Open a PDF first to ask questions…'
     : S.cid
-      ? '就这份 PDF 提问…（Enter 发送，Shift+Enter 换行，Esc 收起）'
-      : '就这份 PDF 提问…（新建对话提问，Esc 收起）';
+      ? 'Ask about this PDF… (Enter to send, Shift+Enter newline, Esc close)'
+      : 'Ask about this PDF… (starts a new chat, Esc close)';
   $('chat-send').disabled = !S.doc || (!input.value.trim() && !S.capture);
 }
 
@@ -1101,7 +1101,7 @@ async function applyHistory(entry, direction) {
       await saveItem(clone(forward ? entry.after : entry.before));
     }
   } catch (err) {
-    toast(`撤销失败：${err.message}`);
+    toast(`Undo failed: ${err.message}`);
   }
   closePopover(false);
   afterItemsChanged();
@@ -1109,18 +1109,18 @@ async function applyHistory(entry, direction) {
 
 async function undo() {
   const e = undoStack.pop();
-  if (!e) return toast('没有可撤销的操作');
+  if (!e) return toast('Nothing to undo');
   await applyHistory(e, 'undo');
   redoStack.push(e);
-  toast('已撤销');
+  toast('Undone');
 }
 
 async function redo() {
   const e = redoStack.pop();
-  if (!e) return toast('没有可重做的操作');
+  if (!e) return toast('Nothing to redo');
   await applyHistory(e, 'redo');
   undoStack.push(e);
-  toast('已重做');
+  toast('Redone');
 }
 
 async function createFromSelection(color, { withComment = false } = {}) {
@@ -1134,7 +1134,7 @@ async function createFromSelection(color, { withComment = false } = {}) {
     try {
       created.push(await saveItem({ kind: 'highlight', color, ...p }));
     } catch (err) {
-      toast(`保存失败：${err.message}`);
+      toast(`Save failed: ${err.message}`);
     }
   }
   if (!created.length) return;
@@ -1153,7 +1153,7 @@ async function updateItem(id, patch) {
     afterItemsChanged();
     return after;
   } catch (err) {
-    toast(`保存失败：${err.message}`);
+    toast(`Save failed: ${err.message}`);
     return null;
   }
 }
@@ -1167,13 +1167,13 @@ async function deleteItems(ids) {
       await removeItem(id);
       gone.push(clone(it));
     } catch (err) {
-      toast(`删除失败：${err.message}`);
+      toast(`Delete failed: ${err.message}`);
     }
   }
   if (gone.length) {
     pushHistory({ type: 'delete', items: gone });
     afterItemsChanged();
-    toast('已删除（⌘Z 可撤销）');
+    toast('Deleted (⌘Z to undo)');
   }
 }
 
@@ -1199,9 +1199,9 @@ function setColor(c) {
 }
 
 function togglePen() {
-  if (!S.doc) return toast('先打开一份 PDF');
+  if (!S.doc) return toast('Open a PDF first');
   setPen(!S.pen);
-  toast(S.pen ? '荧光笔开启' : '荧光笔关闭');
+  toast(S.pen ? 'Highlighter pen ON' : 'Highlighter pen OFF');
 }
 
 $('btn-pen').addEventListener('click', togglePen);
@@ -1386,7 +1386,7 @@ function mergeParts(parts) {
 
 // page note
 function openPageNote() {
-  if (!S.doc) return toast('先打开一份 PDF');
+  if (!S.doc) return toast('Open a PDF first');
   closeFloating();
   $('pn-page').textContent = String(S.page);
   $('pn-text').value = '';
@@ -1407,10 +1407,10 @@ async function savePageNote() {
     const it = await saveItem({ kind: 'note', page, comment: text });
     pushHistory({ type: 'create', items: [clone(it)] });
     afterItemsChanged();
-    toast(`已记到第 ${page} 页`);
+    toast(`Saved note to page ${page}`);
     closePageNote();
   } catch (err) {
-    toast(`保存失败：${err.message}`);
+    toast(`Save failed: ${err.message}`);
   }
 }
 
@@ -1440,16 +1440,16 @@ function libraryButton(d) {
   const c = d.counts || {};
   const n = (c.highlights || 0) + (c.notes || 0) + (c.questions || 0);
   const meta = [
-    d.pages ? `${d.pages} 页` : '',
-    d.last_page > 1 ? `读到第 ${d.last_page} 页` : '',
-    n ? `${n} 条笔记` : '',
-    d.missing ? '文件已移走' : relTime(d.opened_at),
+    d.pages ? `${d.pages} pp` : '',
+    d.last_page > 1 ? `p. ${d.last_page}` : '',
+    n ? `${n} notes` : '',
+    d.missing ? 'File moved' : relTime(d.opened_at),
   ].filter(Boolean).join(' · ');
   b.append(el('span', 'mi-title', cleanTitle(d.name)), el('span', 'mi-meta', meta));
   b.addEventListener('click', () => {
     closeFloating();
-    if (d.missing) return toast('原文件找不到了（被移动或删除），请重新打开');
-    openDocById(d.id).catch((err) => toast(`打开失败：${err.message}`));
+    if (d.missing) return toast('Original PDF file was moved or deleted; please reopen it');
+    openDocById(d.id).catch((err) => toast(`Failed to open: ${err.message}`));
   });
   return b;
 }
@@ -1463,7 +1463,7 @@ async function toggleLibraryMenu() {
   } catch {}
   const list = $('library-list');
   list.replaceChildren();
-  if (!S.library.length) list.append(el('div', 'menu-empty', '还没有读过的 PDF'));
+  if (!S.library.length) list.append(el('div', 'menu-empty', 'No recent PDFs yet'));
   for (const d of S.library.slice(0, 50)) list.append(libraryButton(d));
   menu.classList.remove('hidden');
   const btn = $('btn-library').getBoundingClientRect();
@@ -1515,11 +1515,11 @@ $('more-menu').addEventListener('click', async (e) => {
     S.barPinned = !S.barPinned;
     savePrefs();
     showBar();
-    toast(S.barPinned ? '顶栏常驻，不再自动隐藏' : '阅读时顶栏会自动隐藏，鼠标移到顶部即可唤出');
+    toast(S.barPinned ? 'Top bar pinned' : 'Top bar auto-hides while reading; hover top edge to show');
     return;
   }
   if (act === 'page-note') return openPageNote();
-  if (!S.doc) return toast('先打开一份 PDF');
+  if (!S.doc) return toast('Open a PDF first');
   try {
     if (act === 'export') await exportNotes('typora');
     else if (act === 'reveal') await api('/api/reveal', { doc: S.doc.id, what: 'pdf' });
@@ -1689,37 +1689,37 @@ function noteCard(it) {
   card.dataset.id = it.id;
   const head = el('div', 'card-head');
   if (it.kind === 'note') {
-    head.append(el('span', 'label', '📝 页面笔记'));
+    head.append(el('span', 'label', '📝 Page Note'));
   } else {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
     head.append(el('i', `dot dot-${color}`), el('span', 'label', COLOR_LABELS[color]));
   }
-  if (it.author === 'agent') head.append(el('span', '', '· Antigravity 添加'));
+  if (it.author === 'agent') head.append(el('span', '', '· by Antigravity'));
   head.append(el('span', 'grow'), el('span', '', hm(it.created_at)));
   card.append(head);
 
   if (it.kind === 'highlight') {
-    const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '（区域标记）');
-    q.title = '跳到原文';
+    const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '(Region highlight)');
+    q.title = 'Jump to passage';
     q.addEventListener('click', () => goToItem(it));
     card.append(q);
-    if (!it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', '⚠️ 页面上没找到这段原文，只保存在笔记里'));
+    if (!it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', '⚠️ Quote could not be anchored on page; saved in notes only'));
   }
   const commentText = it.comment || '';
-  const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}`, commentText || (it.kind === 'note' ? '' : '添加批注…'));
-  cm.title = '点击编辑';
+  const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}`, commentText || (it.kind === 'note' ? '' : 'Add comment…'));
+  cm.title = 'Click to edit';
   cm.addEventListener('click', () => {
-    const ta = inlineEditor(card, it, 'comment', it.kind === 'note' ? '页面笔记…' : '写批注…（⌘Enter 保存）');
+    const ta = inlineEditor(card, it, 'comment', it.kind === 'note' ? 'Page note…' : 'Add comment… (⌘Enter to save)');
     cm.replaceWith(ta);
     ta.focus();
   });
   card.append(cm);
 
   const actions = el('div', 'card-actions');
-  actions.append(actionBtn('跳转', () => goToItem(it)));
-  if (it.kind === 'highlight') actions.append(actionBtn('追问', () => quoteItem(it), '引用到输入框提问'));
-  actions.append(actionBtn('复制', () => copyText(it.kind === 'note' ? it.comment : it.quote)));
-  actions.append(actionBtn('删除', () => deleteItems([it.id])));
+  actions.append(actionBtn('Jump', () => goToItem(it)));
+  if (it.kind === 'highlight') actions.append(actionBtn('Ask', () => quoteItem(it), 'Quote in composer'));
+  actions.append(actionBtn('Copy', () => copyText(it.kind === 'note' ? it.comment : it.quote)));
+  actions.append(actionBtn('Delete', () => deleteItems([it.id])));
   card.append(actions);
   return card;
 }
@@ -1860,20 +1860,20 @@ function qaCard(it) {
   const card = el('div', `card${it.id === S.activeId ? ' active' : ''}`);
   card.dataset.id = it.id;
   const head = el('div', 'card-head');
-  head.append(el('span', 'label', '❓ 问答'), el('span', '', `· 第 ${it.page} 页`), el('span', 'grow'), el('span', '', hm(it.created_at)));
+  head.append(el('span', 'label', '❓ Q&A'), el('span', '', `· Page ${it.page}`), el('span', 'grow'), el('span', '', hm(it.created_at)));
   card.append(head);
   card.append(el('div', 'qa-question', it.question || ''));
   if (it.image) {
     const shot = el('img', 'qa-shot');
-    shot.alt = '提问截图';
-    shot.title = '跳到截图所在页';
+    shot.alt = 'Captured region';
+    shot.title = 'Jump to page';
     shot.addEventListener('click', () => goToItem(it));
     loadCaptureThumb(shot, it.image);
     card.append(shot);
   }
   if (it.quote) {
     const q = el('div', 'card-quote c-blue muted', it.quote);
-    q.title = '跳到原文';
+    q.title = 'Jump to passage';
     q.addEventListener('click', () => goToItem(it));
     card.append(q);
   }
@@ -1884,43 +1884,43 @@ function qaCard(it) {
     card.append(ans);
     if (it.answer.length > 700) {
       ans.classList.add('collapsed');
-      const more = actionBtn('展开全部', () => {
+      const more = actionBtn('Show more', () => {
         ans.classList.toggle('collapsed');
-        more.textContent = ans.classList.contains('collapsed') ? '展开全部' : '收起';
+        more.textContent = ans.classList.contains('collapsed') ? 'Show more' : 'Show less';
       });
       card.append(more);
     }
   } else if (status === 'error') {
-    card.append(el('div', 'qa-wait', '⚠️ 没有取到回答，可回到对话里查看'));
+    card.append(el('div', 'qa-wait', '⚠️ Could not sync answer; check conversation'));
   } else if (status === 'untracked') {
-    card.append(el('div', 'qa-wait', '回答在对话里'));
+    card.append(el('div', 'qa-wait', 'See conversation for answer'));
   } else {
-    card.append(el('div', 'qa-wait', '⏳ 等待 Antigravity 回答…（回答完成后自动存到这里）'));
+    card.append(el('div', 'qa-wait', '⏳ Waiting for Antigravity… (answer auto-saves here)'));
   }
   const actions = el('div', 'card-actions');
-  actions.append(actionBtn('跳转', () => goToItem(it)));
-  if (it.answer) actions.append(actionBtn('复制回答', () => copyText(it.answer)));
-  actions.append(actionBtn('追问', () => {
+  actions.append(actionBtn('Jump', () => goToItem(it)));
+  if (it.answer) actions.append(actionBtn('Copy Answer', () => copyText(it.answer)));
+  actions.append(actionBtn('Follow up', () => {
     setQuote({ page: it.page, quote: it.quote || it.question, prefix: '', suffix: '', rects: it.rects || [] });
     openComposer();
   }));
-  actions.append(actionBtn('删除', () => deleteItems([it.id])));
+  actions.append(actionBtn('Delete', () => deleteItems([it.id])));
   card.append(actions);
   return card;
 }
 
 function renderToc(body) {
   if (S.outline === null) {
-    body.append(el('div', 'drawer-empty', '正在读取目录…'));
+    body.append(el('div', 'drawer-empty', 'Loading table of contents…'));
     return;
   }
   if (!S.outline.length) {
-    body.append(el('div', 'drawer-empty', '这份 PDF 没有内置目录'));
+    body.append(el('div', 'drawer-empty', 'No built-in table of contents in this PDF'));
     return;
   }
   const walk = (items, level) => {
     for (const item of items) {
-      const b = el('button', `toc-item lv${Math.min(level, 2)}`, item.title || '（无标题）');
+      const b = el('button', `toc-item lv${Math.min(level, 2)}`, item.title || '(Untitled)');
       b.type = 'button';
       b.style.paddingLeft = `${6 + level * 14}px`;
       b.title = item.title || '';
@@ -1945,14 +1945,14 @@ function renderDrawer(focusId = null) {
   if (body.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return; // don't clobber an edit
   body.replaceChildren();
   if (!S.doc) {
-    body.append(el('div', 'drawer-empty', '还没有打开 PDF'));
+    body.append(el('div', 'drawer-empty', 'No PDF open yet'));
     return;
   }
   if (S.drawerTab === 'toc') {
     renderToc(body);
   } else if (S.drawerTab === 'qa') {
     const qa = S.items.filter((x) => x.kind === 'qa').sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    if (!qa.length) body.append(el('div', 'drawer-empty', '还没有问答。选中文字点「提问」，或点右下角提问按钮（/）提问；回答会自动存到这里。'));
+    if (!qa.length) body.append(el('div', 'drawer-empty', 'No Q&A yet. Select text and click "Ask", or press / to open the prompt composer — answers save here automatically.'));
     for (const it of qa) body.append(qaCard(it));
   } else {
     const list = S.items.filter((x) => x.kind !== 'qa' && (
@@ -1963,14 +1963,14 @@ function renderDrawer(focusId = null) {
     list.sort((a, b) => a.page - b.page || top(a) - top(b) || String(a.created_at).localeCompare(String(b.created_at)));
     if (!list.length) {
       body.append(el('div', 'drawer-empty', S.filter === 'all'
-        ? '还没有笔记。选中文字点颜色即可高亮，或点顶栏「荧光笔」（H）后直接拖选。'
-        : '这个分类下还没有笔记'));
+        ? 'No notes yet. Select text and pick a color, or press H for Highlighter Pen mode.'
+        : 'No notes in this category'));
     }
     let page = null;
     for (const it of list) {
       if (it.page !== page) {
         page = it.page;
-        const t = el('div', 'page-group-title', `第 ${page} 页`);
+        const t = el('div', 'page-group-title', `Page ${page}`);
         const p = page;
         t.addEventListener('click', () => goToPage(p));
         body.append(t);
@@ -1993,7 +1993,7 @@ async function exportNotes(open) {
   if (!S.doc) return;
   try {
     const r = await api('/api/export', { doc: S.doc.id, open });
-    if (open === 'typora') toast(r.typora ? '已在 Typora 中打开笔记' : '没找到 Typora，已用默认应用打开笔记');
+    if (open === 'typora') toast(r.typora ? 'Opened notes in Typora' : 'Typora not found; opened in default app');
   } catch (err) {
     toast(err.message);
   }
@@ -2018,7 +2018,7 @@ function setQuote(q) {
   S.quote = q && String(q.quote || '').trim() ? q : null;
   const bar = $('quote-bar');
   if (S.quote) {
-    $('quote-preview').textContent = `第 ${S.quote.page} 页：「${S.quote.quote}」`;
+    $('quote-preview').textContent = `Page ${S.quote.page}: "${S.quote.quote}"`;
     bar.classList.remove('hidden');
   } else {
     $('quote-preview').textContent = '';
@@ -2033,16 +2033,16 @@ function setCapture(cap) {
   const btn = $('btn-capture');
   if (S.capture) {
     $('shot-thumb').src = S.capture.dataUrl;
-    $('shot-meta').textContent = S.capture.label || `当前区域截图 · 第 ${S.capture.page} 页`;
+    $('shot-meta').textContent = S.capture.label || `Visible region · Page ${S.capture.page}`;
     bar.classList.remove('hidden');
     btn.classList.add('active');
-    btn.title = '重新截取当前可见区域';
+    btn.title = 'Recapture visible region';
   } else {
     $('shot-thumb').removeAttribute('src');
     $('shot-meta').textContent = '';
     bar.classList.add('hidden');
     btn.classList.remove('active');
-    btn.title = '截取当前区域加入提问';
+    btn.title = 'Capture visible region into prompt';
   }
   autoresize();
 }
@@ -2126,7 +2126,7 @@ async function capturePdfRegion(cropRect = null) {
 
   const main = [...hits].sort((a, b) => b.area - a.area)[0];
   const pages = [...new Set(hits.map((h) => h.page))].sort((a, b) => a - b);
-  const pageText = pages.length > 1 ? `第 ${pages[0]}–${pages[pages.length - 1]} 页` : `第 ${main.page} 页`;
+  const pageText = pages.length > 1 ? `Pages ${pages[0]}–${pages[pages.length - 1]}` : `Page ${main.page}`;
   const rects = cropRect ? [[
     Math.round(clamp((main.ix0 - main.pr.left) / main.pr.width, 0, 1) * 10000) / 10000,
     Math.round(clamp((main.iy0 - main.pr.top) / main.pr.height, 0, 1) * 10000) / 10000,
@@ -2136,7 +2136,7 @@ async function capturePdfRegion(cropRect = null) {
   return {
     page: main.page,
     rects,
-    label: `${cropRect ? '框选区域截图' : '当前区域截图'} · ${pageText}`,
+    label: `${cropRect ? 'Cropped region' : 'Visible region'} · ${pageText}`,
     dataUrl: out.toDataURL('image/png'),
   };
 }
@@ -2187,14 +2187,14 @@ cropOverlay.addEventListener('pointerup', async (e) => {
   if (rect.right - rect.left >= 12 && rect.bottom - rect.top >= 12) {
     const cap = await capturePdfRegion(rect);
     if (cap) setCapture(cap);
-    else toast('所选区域不在页面内');
+    else toast('Selected area is outside the page');
   }
   openComposer();
 });
 
 async function ask(question, quote, capture = null) {
   if (!S.doc) {
-    toast('先打开一份 PDF');
+    toast('Open a PDF first');
     return false;
   }
   const q = quote || null;
@@ -2212,7 +2212,7 @@ async function ask(question, quote, capture = null) {
       cid: S.cid,
     });
   } catch (err) {
-    toast(`没能记录问题：${err.message}`);
+    toast(`Failed to record question: ${err.message}`);
     return false;
   }
   upsertLocal(r.item);
@@ -2222,19 +2222,19 @@ async function ask(question, quote, capture = null) {
     if (S.cid && window.sidecar?.agent?.sendMessage) {
       await window.sidecar.agent.sendMessage(r.message, S.cid);
     } else if (window.sidecar?.agent?.startConversation) {
-      await window.sidecar.agent.startConversation(r.message, `PDF：${S.doc.name}`);
+      await window.sidecar.agent.startConversation(r.message, `PDF: ${S.doc.name}`);
     } else {
-      throw new Error('需要在 Antigravity 里使用');
+      throw new Error('Requires Antigravity host');
     }
   } catch (err) {
     try {
       await removeItem(r.item.id);
     } catch {}
     afterItemsChanged();
-    toast(`发送失败：${err.message}`);
+    toast(`Send failed: ${err.message}`);
     return false;
   }
-  toast(S.cid ? '已发到对话，回答完成后会自动存进「问答」' : '已新建对话提问');
+  toast(S.cid ? 'Sent to chat — answer will auto-save to Q&A' : 'Started new conversation');
   return true;
 }
 
@@ -2244,7 +2244,7 @@ function composerOpen() {
 
 function openComposer() {
   if (!S.doc) {
-    toast('先打开一份 PDF');
+    toast('Open a PDF first');
     return;
   }
   hideSelToolbar();
@@ -2266,7 +2266,7 @@ function closeComposer() {
 async function submitComposer() {
   const rawText = chatInput.value.trim();
   if ((!rawText && !S.capture) || !S.doc) return;
-  const text = rawText || '请解释这张截图中的内容。';
+  const text = rawText || 'Please explain what is shown in this captured region.';
   const quote = S.quote;
   const capture = S.capture;
   chatInput.value = '';
@@ -2294,9 +2294,9 @@ chatInput.addEventListener('keydown', (e) => {
 });
 $('chat-send').addEventListener('click', submitComposer);
 $('btn-capture').addEventListener('click', async () => {
-  if (!S.doc) return toast('先打开一份 PDF');
+  if (!S.doc) return toast('Open a PDF first');
   const cap = await capturePdfRegion(null);
-  if (!cap) return toast('当前没有可截取的页面画面');
+  if (!cap) return toast('No rendered PDF page in view');
   setCapture(cap);
   chatInput.focus();
 });
@@ -2395,7 +2395,7 @@ $('find-next').addEventListener('click', () => dispatchFind('again', false));
 $('find-close').addEventListener('click', closeFind);
 eventBus.on('updatefindmatchescount', ({ matchesCount }) => showFindCount(matchesCount));
 eventBus.on('updatefindcontrolstate', ({ state, matchesCount }) => {
-  if (state === pdfjsViewer.FindState.NOT_FOUND) $('find-count').textContent = '无结果';
+  if (state === pdfjsViewer.FindState.NOT_FOUND) $('find-count').textContent = '0 results';
   else showFindCount(matchesCount);
 });
 
@@ -2436,7 +2436,7 @@ function closeTopmost() {
   }
   if (S.pen) {
     setPen(false);
-    toast('荧光笔已关闭');
+    toast('Highlighter pen OFF');
     return true;
   }
   return false;
@@ -2455,7 +2455,7 @@ window.addEventListener('keydown', (e) => {
     stop();
     if (S.pen) {
       setPen(false);
-      toast('荧光笔已关闭');
+      toast('Highlighter pen OFF');
     }
     return;
   }
@@ -2543,9 +2543,9 @@ stage.addEventListener('drop', async (e) => {
       return;
     }
     const f = [...(e.dataTransfer.files || [])].find((x) => /\.pdf$/i.test(x.name) || x.type === 'application/pdf');
-    if (!f) return toast('只支持 PDF 文件');
-    if (f.size > 300 * 1024 * 1024) return toast('文件太大（超过 300MB）');
-    showLoading(`正在导入 ${f.name}…`);
+    if (!f) return toast('Only PDF files are supported');
+    if (f.size > 300 * 1024 * 1024) return toast('File too large (over 300 MB)');
+    showLoading(`Importing ${f.name}…`);
     const data = await new Promise((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
@@ -2554,11 +2554,11 @@ stage.addEventListener('drop', async (e) => {
     });
     const r = await api('/api/upload', { name: f.name, data });
     hideLoading();
-    toast(`已保存一份到「PDF笔记/PDF原件」`);
+    toast('Saved a copy to Imported PDFs');
     await openDoc(r.doc);
   } catch (err) {
     hideLoading();
-    toast(`打开失败：${err.message}`);
+    toast(`Failed to open: ${err.message}`);
   }
 });
 
@@ -2596,7 +2596,7 @@ function reportState() {
 
 async function handleOpenRequest(req) {
   if (!req?.doc) return;
-  if (req.doc.missing) return toast(`找不到文件：${req.doc.path}`);
+  if (req.doc.missing) return toast(`File not found: ${req.doc.path}`);
   if (S.doc?.id === req.doc.id && S.pdf) {
     if (req.page) goToPage(req.page);
   } else {
@@ -2628,7 +2628,7 @@ async function poll() {
       S.sig = r.sig;
       afterItemsChanged();
       const answered = S.items.filter((x) => wasPending.has(x.id) && x.answer_status === 'done');
-      if (answered.length) toast(`回答已存进「问答」：${answered[0].question.slice(0, 24)}`);
+      if (answered.length) toast(`Saved answer to Q&A: ${answered[0].question.slice(0, 28)}`);
     }
   } catch {
     // backend restarting — try again next tick
@@ -2663,7 +2663,7 @@ async function boot() {
     if (!S.doc && file) await openPath(file, pageParam);
     else if (!S.doc && docParam) await openDocById(docParam, pageParam);
   } catch (err) {
-    toast(`打开失败：${err.message}`);
+    toast(`Failed to open: ${err.message}`);
   }
   if (!S.doc) {
     const last = S.library.find((d) => !d.missing);
@@ -2683,6 +2683,6 @@ async function boot() {
 boot().catch((err) => {
   globalThis.__pdfReaderReport?.('error', `boot: ${err?.message || err}`, err?.stack);
   hideLoading();
-  toast(`启动出错：${err?.message || err}`, 6000);
+  toast(`Startup error: ${err?.message || err}`, 6000);
   if (!S.doc) showEmpty();
 });

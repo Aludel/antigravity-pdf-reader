@@ -1,117 +1,157 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="PDF 阅读器 logo"></p>
+<p align="center">
+  <img src="assets/logo.svg" width="92" alt="PDF Reader logo">
+</p>
 
-# PDF 阅读器（pdf-reader）
+<h1 align="center">PDF Reader for Antigravity</h1>
 
-[![Release](https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader)](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Antigravity plugin](https://img.shields.io/badge/Antigravity-plugin-4285F4)
+<p align="center">
+  <strong>Read local PDFs side-by-side with Antigravity — highlight, crop equations, ask questions, and sync everything live to Markdown.</strong>
+</p>
 
-在 Antigravity 右侧面板读本地 PDF。选中文字就能高亮、批注，或直接向 Antigravity 提问；回答和标记会实时整理成 Markdown 笔记，可以用 Typora 打开。
+<p align="center">
+  <a href="https://github.com/Aludel/antigravity-pdf-reader/releases/latest"><img src="https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader?style=flat-square&color=2563eb" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0ea5e9?style=flat-square" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Antigravity-Plugin-6366f1?style=flat-square" alt="Antigravity Plugin">
+  <img src="https://img.shields.io/badge/MCP%20%2B%20Sidecar-pdf.js%205.4-10b981?style=flat-square" alt="MCP + Sidecar">
+</p>
 
-> An [Antigravity](https://antigravity.google) plugin: a pdf.js reader pane with highlights, page notes and ask-the-agent Q&A, synced to Markdown notes, plus an MCP server that lets the agent read, search and annotate the PDF you are looking at. UI and docs are in Simplified Chinese.
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 安装
+<p align="center">
+  <img src="assets/demo.svg" width="100%" alt="Antigravity PDF Reader interactive workflow demo">
+</p>
 
-### 环境要求
+---
 
-- Antigravity（App 或 IDE）
-- Node.js（运行右侧面板 sidecar，无需 `npm install`，没有第三方依赖）
-- Python 3，装好 `mcp` 和 PyMuPDF：`pip install -r requirements.txt`（装不上 PyMuPDF 时可用 `pypdf` 代替，但 `pdf_page_image` 页面截图不可用）
+## ✨ Highlights
 
-### 方式一：用 agy 命令行从 GitHub 安装
+- **Immersive Right-Hand Reader (`pdf.js` 5.4)**: Smooth continuous reading with an auto-hiding frosted top bar, smart range-streaming for multi-hundred-MB textbooks, dark page mode, per-book zoom memory, and automatic resume at your last-read page.
+- **4-Color Semantic Highlighter & Page Notes**: Tag passages as 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question**, attach inline comments, or press `H` for **Highlighter Pen Mode** (drag-select to highlight immediately, with full `⌘Z` / `⌘⇧Z` undo & redo).
+- **One-Click Ask, Explain, Translate & Region Crop**: Select any passage or drag a **Crop** box around dense equations, figures, or tables to ask Antigravity in your active chat. Once Antigravity finishes replying, its answer is **automatically archived** back into that PDF's **Q&A** tab.
+- **Real-Time Markdown Sync (Typora / Obsidian Ready)**: Every highlight, comment, page note, and Q&A pair syncs atomically into `~/Documents/PDF Notes/<Title>.md`, grouped by page while preserving your own handwritten summary block.
+- **10-Tool MCP Server (`pdf_reader_mcp`)**: Gives Antigravity live awareness of which PDF, page, and text selection you are looking at — plus tools to search, read pages, render high-DPI page screenshots, and draw highlights directly onto your PDF.
+
+---
+
+## 🚀 Installation
+
+### Prerequisites
+
+- **Antigravity** (App or IDE)
+- **Node.js** (runs the right-hand reader sidecar — zero `npm install` needed, no external npm dependencies)
+- **Python 3** with `mcp` and `pymupdf`:
+  ```bash
+  pip install -r requirements.txt
+  ```
+  *(Falls back to `pypdf` if `pymupdf` is unavailable, though `pdf_page_image` rendering requires `pymupdf`.)*
+
+### Option 1: Install via `agy` CLI
 
 ```bash
 agy plugin install https://github.com/Aludel/antigravity-pdf-reader
 ```
 
-### 方式二：下载 Release 手动安装
+### Option 2: Download Release `.zip`
 
-1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 `pdf-reader-v1.0.0.zip`。
-2. 解压到 `~/.gemini/config/plugins/`，得到 `~/.gemini/config/plugins/pdf-reader/plugin.json`：
-
+1. Download `pdf-reader-v1.0.0.zip` from [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest).
+2. Extract it into `~/.gemini/config/plugins/` so `plugin.json` sits at `~/.gemini/config/plugins/pdf-reader/plugin.json`:
    ```bash
+   mkdir -p ~/.gemini/config/plugins
    unzip pdf-reader-v1.0.0.zip -d ~/.gemini/config/plugins/
    ```
+3. Confirm **PDF Reader** is enabled under **Customizations** in Antigravity.
 
-3. 插件会被自动发现，在 Antigravity 的 Customizations 里确认「PDF 阅读器」已启用，右侧面板即可打开。
-
-### 方式三：克隆仓库
+### Option 3: Clone directly
 
 ```bash
 git clone https://github.com/Aludel/antigravity-pdf-reader ~/.gemini/config/plugins/pdf-reader
 ```
 
-## 目录结构
+---
+
+## ⌨️ Reading, Annotating & Asking
+
+### Opening a PDF
+
+- Click **Open PDF** in the top-left corner of the pane, or **drag & drop** any `.pdf` onto the pane.
+- Click any `.pdf` file link inside an Antigravity conversation.
+- Ask in chat: *"Open `~/Downloads/paper.pdf` with PDF Reader"* — Antigravity returns a one-click `sidecar://` pill that opens the file at the target page.
+
+### Controls & Shortcuts
+
+| Action | Shortcut / Gesture |
+| :--- | :--- |
+| Previous / Next page, Jump to page | Scroll, `←` / `→`, or type a page number in the top bar and press `Enter` |
+| Zoom & Fit mode | `⌘+` / `⌘-`, trackpad pinch, `⌘0` or click **Width / Page** (saved per document) |
+| Find in document | `⌘F` (`Enter` next match, `Shift+Enter` previous, `Esc` close) |
+| Table of Contents / Notes / Q&A | Top-right `☰` drawer |
+| Highlight selected text | Select text → click 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** |
+| Highlighter Pen Mode | Click the pen icon or press `H` (drag-select highlights immediately; `Esc` or `⌘E` exits) |
+| Edit / Recolor / Delete / Follow up | Click any existing highlight on the page to open its popover |
+| Add a page note | Press `N`, or click **＋ Page Note** inside the Notes drawer |
+| Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |
+| Ask / Explain / Translate selection | Select text → **Ask**, **Explain**, or **Translate** |
+| Ask with viewport or cropped screenshot | Press `/` (or click the bottom-right `?` button) → **Capture** (or **Crop** to drag a box) → `Enter` |
+| Pin top bar / Dark pages / Open in Typora | Top-right `⋯` menu |
+
+---
+
+## 📝 Where Your Notes Live
+
+By default, notes are stored in `~/Documents/PDF Notes/`:
+
+- `~/Documents/PDF Notes/<PDF Name>.md` — One clean Markdown file per PDF, grouped by page with highlights, inline comments, page notes, and synced Q&A answers. Anything you write between `<!-- My Notes:start ... -->` and `<!-- My Notes:end -->` at the top is preserved untouched across syncs.
+- `~/Documents/PDF Notes/Imported PDFs/` — Copies of PDFs opened via drag-and-drop (PDFs opened by file picker or path are read in place without copying).
+- `~/Documents/PDF Notes/.pdfnotes/` — Internal library index, JSON annotations, and Q&A region captures (managed atomically by the sidecar and MCP server; do not edit manually).
+
+**Customizing paths & Python:**
+- Set `PDF_READER_NOTES_DIR` in both `sidecars/reader/sidecar.json` and `mcp_config.json` to relocate the notes folder.
+- Set `PDF_READER_PYTHON` in `mcp_config.json` to pin a specific Python interpreter.
+
+---
+
+## 🛠️ MCP Tools (`pdf_reader_mcp`)
+
+| Tool | Description |
+| :--- | :--- |
+| `pdf_current` | Returns the active PDF, current/visible pages, active text selection, and recent library items |
+| `pdf_open` | Registers and opens a local PDF in the reader pane at a specific page |
+| `pdf_read` | Extracts text for a page spec (`"3"`, `"3-5"`, `"1,4,7-9"`, `"current"`, `"all"`) |
+| `pdf_search` | Whitespace- and hyphen-tolerant full-text search with context snippets |
+| `pdf_outline` | Reads PDF metadata and built-in bookmark hierarchy |
+| `pdf_page_image` | Renders any page to PNG for equations, figures, tables, or scanned PDFs |
+| `pdf_notes` | Lists highlights, comments, page notes, and Q&A items (filterable by page or kind) |
+| `pdf_add_note` | Adds a page note or draws a colored highlight directly onto the PDF |
+| `pdf_edit_note` | Updates a note's comment/color or deletes it |
+| `pdf_export_notes` | Syncs the Markdown note file and opens it in Typora or Finder |
+
+---
+
+## 📂 Repository Layout
 
 ```text
-plugin.json               插件清单
-mcp_config.json           MCP 服务 pdf_reader_mcp
-bin/run-mcp-server.sh     自动寻找带 mcp + PyMuPDF 的 Python 并启动服务
-server/mcp_server.py      MCP 服务实现
-sidecars/reader/          右侧面板（Node sidecar + pdf.js 前端）
-skills/pdf-reader/        配套技能
-rules/AGENTS.md           处理 <PDF_READER_REQUEST> 的规则
-assets/logo.svg           图标
+plugin.json               Plugin manifest
+mcp_config.json           MCP server entry (pdf_reader_mcp)
+bin/run-mcp-server.sh     Auto-discovers Python 3 with mcp + pymupdf/pypdf
+server/mcp_server.py      FastMCP server & shared atomic Markdown store
+sidecars/reader/          Right-hand reader sidecar (Node HTTP + vendored pdf.js 5.4.624)
+skills/pdf-reader/        Agent skill instructions (SKILL.md)
+rules/AGENTS.md           Always-on rule for handling <PDF_READER_REQUEST> prompts
+assets/                   Plugin logo (logo.svg) & animated showcase (demo.svg)
 ```
 
-运行时状态写在插件目录下的 `run/`（已在 `.gitignore` 中忽略），笔记写在 `~/Documents/PDF笔记/`。
+---
 
-## 打开 PDF
+## 🔧 Troubleshooting
 
-- 面板左上角「打开 PDF」→ 选择文件（系统文件选择框），或者直接把 PDF 拖进面板。
-- 点开对话里的任意 `.pdf` 文件链接，会直接用这个阅读器打开。
-- 在对话里说「用 PDF 阅读器打开 ~/Downloads/xxx.pdf」，回复里会出现一个可点击的入口。
-- 再次打开面板时，自动回到上次读的文档和页码。左上角的书架列出最近读过的文档。
+- **Blank reader pane**: Confirm **PDF Reader** is enabled under **Customizations** in Antigravity. Sidecars reload automatically when plugin files change.
+- **Q&A stays on "Waiting for Antigravity…"**: Answers sync within ~3 seconds after the agent finishes its turn. If a turn was interrupted, starting the next turn finalizes any partial response.
+- **Password-protected PDFs**: The reader prompts for the password to display encrypted PDFs, while MCP text-extraction tools require an unlocked copy.
 
-## 阅读与提问
+---
 
-顶栏悬浮在页面上方，向下滚动阅读时会自动收起（鼠标移到顶部边缘或向上滚动即可唤出；也可以在右上角 ⋯ 里开启「顶栏常驻」）。书架与顶栏会自动去掉文件名里的下载站后缀与冗长括号，鼠标悬停可看完整路径。
+## 📄 License
 
-| 操作 | 方式 |
-| :--- | :--- |
-| 翻页 / 跳页 | 滚动，`←` `→`，或在顶栏页码框输入页码后回车 |
-| 缩放 | `⌘+` / `⌘-`，触控板双指捏合；`⌘0` 或点「适宽 / 整页」切换（每本书的自定义缩放会自动记住） |
-| 查找 | `⌘F`（Enter 下一个，Shift+Enter 上一个） |
-| 目录 | 右上角 ☰ →「目录」 |
-| 就选中内容提问 | 选中文字 →「提问」把它引用到提问框，写下问题后回车 |
-| 一键解释 / 翻译 | 选中文字 →「解释」或「翻译」 |
-| 直接提问 / 截图提问 | 点右下角提问按钮或按 `/` 展开提问框，可点「截图」把当前阅读区域（或再点「框选」拉框局部）加入提问（Enter 发送，Shift+Enter 换行，Esc 收起） |
-
-回答显示在左侧对话里，完成后会自动存进这份 PDF 的「问答」笔记（☰ →「问答」）。
-
-## 做笔记（和 note 插件一样）
-
-| 操作 | 方式 |
-| :--- | :--- |
-| 高亮 | 选中文字 → 点颜色：🟨 重点、🟥 难点、🟩 概念、🟦 疑问 |
-| 荧光笔模式 | 点顶栏荧光笔图标或按 `H` 开启（左下角会浮出四色圆点），之后拖选文字即直接高亮；`Esc`（或 `⌘E`）关闭 |
-| 批注 / 改色 / 删除 / 追问 | 点一下已有高亮，在弹出框里操作 |
-| 页面笔记 | 按 `N`，或在 ☰ →「笔记」筛选栏点「＋ 本页笔记」（也可从右上角 ⋯ →「写本页笔记」打开） |
-| 撤销 / 重做 | `⌘Z` / `⌘⇧Z`（光标不在输入框时） |
-| 浏览全部笔记 | 右上角 ☰ →「笔记」，可按颜色筛选，点击原文跳回 PDF 对应位置 |
-| 用 Typora 打开 | ☰ →「在 Typora 中打开笔记」 |
-| 顶栏常驻 / 夜间页面 | 右上角 ⋯ →「顶栏常驻」/「夜间页面」 |
-
-## 笔记存在哪里
-
-- `~/Documents/PDF笔记/<PDF 文件名>.md`：每份 PDF 一个文件，按页分组列出高亮、批注、页面笔记和问答，实时自动更新。自己写的总结放在文件开头「我的笔记」两行注释之间，同步时会原样保留。注释以外的部分每次同步都会重新生成。
-- `~/Documents/PDF笔记/PDF原件/`：拖进面板的 PDF 会复制一份到这里。用文件选择框或路径打开的 PDF 不会复制。
-- `~/Documents/PDF笔记/.pdfnotes/`：书架和笔记的原始数据，请不要手改。
-
-想换存放位置，可以在 `sidecars/reader/sidecar.json` 和 `mcp_config.json` 里加环境变量 `PDF_READER_NOTES_DIR`，两处要设成同一个目录。
-
-## 给 Antigravity 用的工具（MCP：`pdf_reader_mcp`）
-
-`pdf_current`（你正在看什么）、`pdf_read`（按页读原文）、`pdf_search`（全文搜索）、`pdf_outline`（目录）、`pdf_page_image`（页面截图，用于图表和公式）、`pdf_open`（在面板打开）、`pdf_notes` / `pdf_add_note` / `pdf_edit_note`（读写笔记，Antigravity 也能直接在 PDF 上画高亮）、`pdf_export_notes`（生成笔记并用 Typora 打开）。
-
-MCP server 需要一个装了 `mcp` 和 PyMuPDF（或 pypdf）的 Python 3，启动脚本会自动寻找；也可以用环境变量 `PDF_READER_PYTHON` 指定解释器。
-
-## 排查
-
-- 面板空白：在 Antigravity 的 Customizations 里确认插件已启用。sidecar 由 Antigravity 托管，修改插件文件后面板会自动刷新。
-- 提问后「问答」一直显示「等待回答」：回答完成后最多几秒就会同步过来。如果对话被中断，下一轮对话开始时会以已有内容收尾。
-- PDF 有密码：打开时会要求输入密码。agent 的读取工具不支持带密码的 PDF。
-
-## 许可证
-
-插件自身代码使用 [MIT](LICENSE) 许可证。内置的 pdf.js 5.4.624 保持其 Apache-2.0 许可证，见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。更新记录见 [CHANGELOG.md](CHANGELOG.md)。
+Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).
