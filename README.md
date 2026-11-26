@@ -2,17 +2,19 @@
   <img src="assets/logo.svg" width="92" alt="PDF Reader logo">
 </p>
 
-<h1 align="center">PDF Reader for Antigravity</h1>
+<h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Read local PDFs side-by-side with Antigravity — highlight, crop equations, ask questions, and sync everything live to Markdown.</strong>
+  <strong>Read local PDFs side-by-side with <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — highlight, switch to Night Mode, crop equations to ask your agent, and sync live to Typora / Markdown.</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Aludel/antigravity-pdf-reader/releases/latest"><img src="https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader?style=flat-square&color=2563eb" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0ea5e9?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Antigravity-Plugin-6366f1?style=flat-square" alt="Antigravity Plugin">
-  <img src="https://img.shields.io/badge/MCP%20%2B%20Sidecar-pdf.js%205.4-10b981?style=flat-square" alt="MCP + Sidecar">
+  <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
+  <img src="https://img.shields.io/badge/Claude_Desktop-.mcpb-D97757?style=flat-square" alt="Claude Desktop">
+  <img src="https://img.shields.io/badge/DeepSeek_Harness-dsh%20%2F%20Cordis-4F46E5?style=flat-square" alt="DeepSeek Harness">
+  <img src="https://img.shields.io/badge/Typora-Live%20Sync-10b981?style=flat-square" alt="Typora Live Sync">
 </p>
 
 <p align="center">
@@ -20,95 +22,111 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="Antigravity PDF Reader interactive workflow demo">
+  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Crop & Ask, and Typora Live Sync">
 </p>
 
 ---
 
-## ✨ Highlights
+## 🌐 Works Natively Across Three Agent Ecosystems
 
-- **Immersive Right-Hand Reader (`pdf.js` 5.4)**: Smooth continuous reading with an auto-hiding frosted top bar, smart range-streaming for multi-hundred-MB textbooks, dark page mode, per-book zoom memory, and automatic resume at your last-read page.
-- **4-Color Semantic Highlighter & Page Notes**: Tag passages as 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question**, attach inline comments, or press `H` for **Highlighter Pen Mode** (drag-select to highlight immediately, with full `⌘Z` / `⌘⇧Z` undo & redo).
-- **One-Click Ask, Explain, Translate & Region Crop**: Select any passage or drag a **Crop** box around dense equations, figures, or tables to ask Antigravity in your active chat. Once Antigravity finishes replying, its answer is **automatically archived** back into that PDF's **Q&A** tab.
-- **Real-Time Markdown Sync (Typora / Obsidian Ready)**: Every highlight, comment, page note, and Q&A pair syncs atomically into `~/Documents/PDF Notes/<Title>.md`, grouped by page while preserving your own handwritten summary block.
-- **10-Tool MCP Server (`pdf_reader_mcp`)**: Gives Antigravity live awareness of which PDF, page, and text selection you are looking at — plus tools to search, read pages, render high-DPI page screenshots, and draw highlights directly onto your PDF.
+| Host | Visual Reader Experience | MCP & Skill Integration | One-Step Install |
+| :--- | :--- | :--- | :--- |
+| **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` or unzip `pdf-reader-v1.1.0.zip` |
+| **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` bundle (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v1.1.0.mcpb` or `bash bin/install.sh --target claude-desktop` |
+| **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | Cordis plugin (`package.json`) + `@deepseek-ai/dsh-mcp-client` (`cordis.patch.yml`) + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
+
+---
+
+## ✨ Key Features
+
+- **Immersive `pdf.js` 5.4 Reader + Night Mode (`Dark Pages`)**: Smooth continuous reading with an auto-hiding frosted top bar, byte-range streaming for multi-hundred-MB textbooks, one-click **Dark Pages (Night Mode)** (`🌙`), per-book zoom memory, and automatic resume at your last-read page.
+- **4-Color Semantic Highlighter & Page Notes**: Mark passages as 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question**, attach inline comments, or press `H` for **Highlighter Pen Mode** (drag-select to highlight immediately, with full `⌘Z` / `⌘⇧Z` undo & redo).
+- **One-Click Ask, Explain, Translate & Formula Crop**:
+  - Select text or drag a **Crop** box around dense equations, figures, or tables.
+  - **In Antigravity**: Sends directly into the active chat pane and auto-syncs the agent's reply from the session transcript.
+  - **In Claude Desktop & DeepSeek Harness**: Queues the question + cropped PNG in `pdf_current().pending_qa` and copies the structured prompt to your clipboard (`⌘V`) — when the agent calls `pdf_save_answer`, its reply appears live in the Reader's **Q&A** tab and Markdown notes!
+- **Live Markdown & Typora Sync**: Every highlight, comment, page note, and Q&A pair syncs atomically into `~/Documents/PDF Notes/<Title>.md`, grouped by page while preserving your own handwritten summary block (`<!-- My Notes:start ... -->`). Click **Open in Typora** (`☰` or `⋯`) anytime.
+- **11-Tool MCP Server (`pdf_reader_mcp`)**: Gives any MCP-capable agent live awareness of your open PDF, current page, active text selection, high-DPI page renders (`pdf_page_image`), full-text search, and direct PDF highlighting.
 
 ---
 
 ## 🚀 Installation
 
-### Prerequisites
+### Prerequisites (All Hosts)
 
-- **Antigravity** (App or IDE)
-- **Node.js** (runs the right-hand reader sidecar — zero `npm install` needed, no external npm dependencies)
-- **Python 3** with `mcp` and `pymupdf`:
+- **Node.js** >= 18 (zero `npm install` needed — uses built-in Node APIs only)
+- **Python 3** with `mcp` and `pymupdf` (or `uv` installed — the launcher auto-detects conda, Homebrew, system Python, or `uv run`):
   ```bash
   pip install -r requirements.txt
   ```
-  *(Falls back to `pypdf` if `pymupdf` is unavailable, though `pdf_page_image` rendering requires `pymupdf`.)*
 
-### Option 1: Install via `agy` CLI
+---
 
-```bash
-agy plugin install https://github.com/Aludel/antigravity-pdf-reader
-```
+### Quick Install (Any or All Hosts)
 
-### Option 2: Download Release `.zip`
-
-1. Download `pdf-reader-v1.0.0.zip` from [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest).
-2. Extract it into `~/.gemini/config/plugins/` so `plugin.json` sits at `~/.gemini/config/plugins/pdf-reader/plugin.json`:
-   ```bash
-   mkdir -p ~/.gemini/config/plugins
-   unzip pdf-reader-v1.0.0.zip -d ~/.gemini/config/plugins/
-   ```
-3. Confirm **PDF Reader** is enabled under **Customizations** in Antigravity.
-
-### Option 3: Clone directly
+Clone the repository anywhere and run the unified installer (automatically backs up existing configs before merging):
 
 ```bash
-git clone https://github.com/Aludel/antigravity-pdf-reader ~/.gemini/config/plugins/pdf-reader
+git clone https://github.com/Aludel/antigravity-pdf-reader
+cd antigravity-pdf-reader
+pip install -r requirements.txt
+
+# Install for all three hosts at once:
+bash bin/install.sh --target all
+
+# Or target a single host:
+bash bin/install.sh --target antigravity
+bash bin/install.sh --target claude-desktop
+bash bin/install.sh --target deepseek-harness
 ```
 
 ---
 
-## ⌨️ Reading, Annotating & Asking
+### Host-Specific Setup Details
 
-### Opening a PDF
+#### 1. Claude Desktop (One-Click `.mcpb` Extension)
 
-- Click **Open PDF** in the top-left corner of the pane, or **drag & drop** any `.pdf` onto the pane.
-- Click any `.pdf` file link inside an Antigravity conversation.
-- Ask in chat: *"Open `~/Downloads/paper.pdf` with PDF Reader"* — Antigravity returns a one-click `sidecar://` pill that opens the file at the target page.
+1. Download **`pdf-reader-v1.1.0.mcpb`** from [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest).
+2. Double-click `pdf-reader-v1.1.0.mcpb` — or open **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** and select the `.mcpb` file.
+3. Ask Claude: *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* — your browser opens the interactive reader side-by-side with Claude Desktop!
 
-### Controls & Shortcuts
+*(Manual `claude_desktop_config.json` template is also provided in [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json).)*
+
+#### 2. DeepSeek Harness (`dsh`)
+
+`bash bin/install.sh --target deepseek-harness` sets up everything automatically:
+- Copies `SKILL.md` into `~/.dsh/skills/pdf-reader/SKILL.md` and `~/.agents/skills/pdf-reader/SKILL.md` (and `.agents/skills/pdf-reader/SKILL.md` is bundled in-repo for workspace auto-discovery).
+- Registers `pdf_reader_mcp` via `@deepseek-ai/dsh-mcp-client` in `~/.dsh/cordis.patch.yml` ( exposing `mcp__pdf_reader_mcp__pdf_open`, `mcp__pdf_reader_mcp__pdf_current`, etc.) and writes `~/.dsh/mcp.json`.
+- Also exports a native Cordis plugin entry (`integrations/deepseek-harness/index.mjs` via root `package.json`). See [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml) for manual profile patching (`~/.dsh/profiles/web/cordis.patch.yml`).
+
+#### 3. Google Antigravity
+
+```bash
+# Option A: agy CLI
+agy plugin install https://github.com/Aludel/antigravity-pdf-reader
+
+# Option B: Release zip
+mkdir -p ~/.gemini/config/plugins
+unzip pdf-reader-v1.1.0.zip -d ~/.gemini/config/plugins/
+```
+
+---
+
+## ⌨️ Controls & Shortcuts
 
 | Action | Shortcut / Gesture |
 | :--- | :--- |
 | Previous / Next page, Jump to page | Scroll, `←` / `→`, or type a page number in the top bar and press `Enter` |
 | Zoom & Fit mode | `⌘+` / `⌘-`, trackpad pinch, `⌘0` or click **Width / Page** (saved per document) |
-| Find in document | `⌘F` (`Enter` next match, `Shift+Enter` previous, `Esc` close) |
-| Table of Contents / Notes / Q&A | Top-right `☰` drawer |
+| Night Mode (`Dark Pages`) | Top-right `⋯` → **Dark Pages** |
 | Highlight selected text | Select text → click 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** |
 | Highlighter Pen Mode | Click the pen icon or press `H` (drag-select highlights immediately; `Esc` or `⌘E` exits) |
 | Edit / Recolor / Delete / Follow up | Click any existing highlight on the page to open its popover |
-| Add a page note | Press `N`, or click **＋ Page Note** inside the Notes drawer |
+| Add a page note | Press `N`, or click **＋ Page Note** inside the `☰` Notes drawer |
 | Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |
 | Ask / Explain / Translate selection | Select text → **Ask**, **Explain**, or **Translate** |
-| Ask with viewport or cropped screenshot | Press `/` (or click the bottom-right `?` button) → **Capture** (or **Crop** to drag a box) → `Enter` |
-| Pin top bar / Dark pages / Open in Typora | Top-right `⋯` menu |
-
----
-
-## 📝 Where Your Notes Live
-
-By default, notes are stored in `~/Documents/PDF Notes/`:
-
-- `~/Documents/PDF Notes/<PDF Name>.md` — One clean Markdown file per PDF, grouped by page with highlights, inline comments, page notes, and synced Q&A answers. Anything you write between `<!-- My Notes:start ... -->` and `<!-- My Notes:end -->` at the top is preserved untouched across syncs.
-- `~/Documents/PDF Notes/Imported PDFs/` — Copies of PDFs opened via drag-and-drop (PDFs opened by file picker or path are read in place without copying).
-- `~/Documents/PDF Notes/.pdfnotes/` — Internal library index, JSON annotations, and Q&A region captures (managed atomically by the sidecar and MCP server; do not edit manually).
-
-**Customizing paths & Python:**
-- Set `PDF_READER_NOTES_DIR` in both `sidecars/reader/sidecar.json` and `mcp_config.json` to relocate the notes folder.
-- Set `PDF_READER_PYTHON` in `mcp_config.json` to pin a specific Python interpreter.
+| Crop equation / figure & ask | Press `/` (or click `?`) → **Capture** → **Crop** → drag box → `Enter` |
+| Open synced notes in Typora | `☰` drawer → **Open Notes in Typora** (or `⋯` → **Open Notes in Typora**) |
 
 ---
 
@@ -116,39 +134,39 @@ By default, notes are stored in `~/Documents/PDF Notes/`:
 
 | Tool | Description |
 | :--- | :--- |
-| `pdf_current` | Returns the active PDF, current/visible pages, active text selection, and recent library items |
-| `pdf_open` | Registers and opens a local PDF in the reader pane at a specific page |
+| `pdf_current` | Returns active PDF, current/visible pages, text selection, `host_mode`, and any queued `pending_qa` |
+| `pdf_open` | Opens a local PDF in Antigravity's sidecar pane or launches the standalone `pdf.js` web reader |
 | `pdf_read` | Extracts text for a page spec (`"3"`, `"3-5"`, `"1,4,7-9"`, `"current"`, `"all"`) |
 | `pdf_search` | Whitespace- and hyphen-tolerant full-text search with context snippets |
 | `pdf_outline` | Reads PDF metadata and built-in bookmark hierarchy |
-| `pdf_page_image` | Renders any page to PNG for equations, figures, tables, or scanned PDFs |
-| `pdf_notes` | Lists highlights, comments, page notes, and Q&A items (filterable by page or kind) |
+| `pdf_page_image` | Renders any page to PNG (returned as an MCP `Image`) for equations, figures, tables, or scans |
+| `pdf_notes` | Lists highlights, comments, page notes, and Q&A items |
 | `pdf_add_note` | Adds a page note or draws a colored highlight directly onto the PDF |
 | `pdf_edit_note` | Updates a note's comment/color or deletes it |
-| `pdf_export_notes` | Syncs the Markdown note file and opens it in Typora or Finder |
+| `pdf_save_answer` | Archives the agent's answer into the PDF's Q&A tab and synced Markdown file |
+| `pdf_export_notes` | Syncs the Markdown note file (`~/Documents/PDF Notes/<Title>.md`) and opens it in Typora or Finder |
 
 ---
 
 ## 📂 Repository Layout
 
 ```text
-plugin.json               Plugin manifest
-mcp_config.json           MCP server entry (pdf_reader_mcp)
-bin/run-mcp-server.sh     Auto-discovers Python 3 with mcp + pymupdf/pypdf
-server/mcp_server.py      FastMCP server & shared atomic Markdown store
-sidecars/reader/          Right-hand reader sidecar (Node HTTP + vendored pdf.js 5.4.624)
-skills/pdf-reader/        Agent skill instructions (SKILL.md)
-rules/AGENTS.md           Always-on rule for handling <PDF_READER_REQUEST> prompts
-assets/                   Plugin logo (logo.svg) & animated showcase (demo.svg)
+plugin.json                     Antigravity plugin manifest
+manifest.json                   Claude Desktop .mcpb extension manifest
+package.json                    DeepSeek Harness (dsh) / Cordis package manifest
+.claude-plugin/plugin.json      Claude Code plugin manifest
+.agents/skills/pdf-reader/      DeepSeek Harness workspace auto-discovered skill
+mcp_config.json                 Antigravity MCP server config
+bin/mcp-launcher.mjs            Cross-platform Python/uv auto-discovery stdio launcher
+bin/run-mcp-server.sh           POSIX shell launcher & CLI tool runner
+bin/install.sh                  Safe multi-host installer (--target antigravity|claude-desktop|deepseek-harness|all)
+server/mcp_server.py            FastMCP server + standalone reader supervisor + Markdown store
+sidecars/reader/                Dual-mode pdf.js reader (Antigravity sidecar + standalone HTTP server)
+integrations/                   Ready-to-use configs for Claude Desktop & DeepSeek Harness (cordis.patch.yml)
+skills/pdf-reader/SKILL.md      Cross-host agent skill instructions
+rules/AGENTS.md                 Always-on rule for <PDF_READER_REQUEST> prompts
+assets/                         Logo (logo.svg, icon.png) & 5-act camera-tracked showcase (demo.svg)
 ```
-
----
-
-## 🔧 Troubleshooting
-
-- **Blank reader pane**: Confirm **PDF Reader** is enabled under **Customizations** in Antigravity. Sidecars reload automatically when plugin files change.
-- **Q&A stays on "Waiting for Antigravity…"**: Answers sync within ~3 seconds after the agent finishes its turn. If a turn was interrupted, starting the next turn finalizes any partial response.
-- **Password-protected PDFs**: The reader prompts for the password to display encrypted PDFs, while MCP text-extraction tools require an unlocked copy.
 
 ---
 

@@ -1,24 +1,22 @@
 /**
- * PDF Reader sidecar backend (`pdf-reader/reader`).
+ * PDF Reader backend (`pdf-reader/reader`) — Dual-Mode:
  *
- * - Serves the reader UI and the vendored pdf.js build.
- * - Registers PDFs, serves their bytes, stores highlights / page notes / Q&A
- *   (lib/store.mjs, shared with server/mcp_server.py) and keeps the Markdown
- *   note of every PDF in sync under ~/Documents/PDF Notes/.
- * - Builds the <PDF_READER_REQUEST> messages the pane sends into the
- *   conversation, then copies the agent's answers back from the transcript.
- * - Mirrors what the user is looking at into run/state.json for the MCP tools.
- *
- * Every /api/* route is POST, so it needs the per-pane sidecar token.
+ * 1. Antigravity Sidecar Mode: uses `sidecar_sdk` when launched by Antigravity.
+ * 2. Standalone Local HTTP Mode (`--standalone` or when `sidecar_sdk` is absent):
+ *    serves the exact same pdf.js UI + APIs over `node:http` on `127.0.0.1` so
+ *    Claude Desktop, DeepSeek Harness (`dsh`), and CLI users get the full
+ *    interactive reader, Night Mode, region crop, and live Typora sync.
  */
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, writeFileSync,
+  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
+  statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import http from 'node:http';
 import { basename, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SidecarApp, Response } from 'sidecar_sdk';
 import * as store from './lib/store.mjs';
 import { findAnswer } from './lib/transcript.mjs';
 
@@ -27,7 +25,39 @@ const PLUGIN_ROOT = join(__dirname, '..', '..');
 const RUN_DIR = process.env.PDF_READER_RUN_DIR || join(PLUGIN_ROOT, 'run');
 const STATE_FILE = join(RUN_DIR, 'state.json');
 const OPEN_REQUEST_FILE = join(RUN_DIR, 'open_request.json');
-const TYPORA_APP = ['/Applications/Typora.app', join(store.HOME, 'Applications', 'Typora.app')].find((p) => existsSync(p)) || '';
+const STANDALONE_FILE = join(RUN_DIR, 'standalone.json');
+const IS_MAC = process.platform === 'darwin';
+const IS_WIN = process.platform === 'win32';
+const TYPORA_APP = IS_MAC
+  ? (['/Applications/Typora.app', join(store.HOME, 'Applications', 'Typora.app')].find((p) => existsSync(p)) || '')
+  : '';
+
+const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
+
+// Dynamic sidecar_sdk detection: native inside Antigravity, HTTP fallback everywhere else.
+let SidecarApp = null;
+let SdkResponse = null;
+if (!FORCE_STANDALONE) {
+  try {
+    const sdk = await import('sidecar_sdk');
+    SidecarApp = sdk.SidecarApp;
+    SdkResponse = sdk.Response;
+  } catch {
+    SidecarApp = null;
+  }
+}
+const IS_STANDALONE = !SidecarApp;
+const STANDALONE_TOKEN = randomBytes(16).toString('hex');
+
+class LocalResponse {
+  constructor(body, init = {}) {
+    this.body = body;
+    this.status = init.status || 200;
+    this.contentType = init.contentType || 'application/octet-stream';
+    this.headers = init.headers || {};
+  }
+}
+const ResponseClass = SdkResponse || LocalResponse;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -47,15 +77,17 @@ const SERVER_FILES = ['main.mjs', 'lib/store.mjs', 'lib/transcript.mjs'];
 
 mkdirSync(RUN_DIR, { recursive: true });
 
-// When the plugin is updated, exit so Antigravity (restart_policy "always") starts the new backend.
-const serverSig = () => SERVER_FILES.map((f) => store.statSig(join(__dirname, f))).join('|');
-const bootSig = serverSig();
-setInterval(() => {
-  if (serverSig() !== bootSig) {
-    console.log('[pdf-reader] backend files changed, restarting');
-    process.exit(0);
-  }
-}, 2000).unref();
+// In Antigravity sidecar mode (restart_policy "always"), exit on backend code update so host restarts it.
+if (!IS_STANDALONE) {
+  const serverSig = () => SERVER_FILES.map((f) => store.statSig(join(__dirname, f))).join('|');
+  const bootSig = serverSig();
+  setInterval(() => {
+    if (serverSig() !== bootSig) {
+      console.log('[pdf-reader] backend files changed, restarting');
+      process.exit(0);
+    }
+  }, 2000).unref();
+}
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -100,6 +132,19 @@ function run(file, args, timeout = 15000) {
   });
 }
 
+async function openPathDefault(targetPath, { reveal = false, app = '' } = {}) {
+  if (IS_MAC) {
+    if (reveal) return run('/usr/bin/open', ['-R', targetPath]);
+    if (app) return run('/usr/bin/open', ['-a', app, targetPath]);
+    return run('/usr/bin/open', [targetPath]);
+  }
+  if (IS_WIN) {
+    const args = reveal ? ['/select,', targetPath] : [targetPath];
+    return run('explorer.exe', args);
+  }
+  return run('xdg-open', [reveal ? dirname(targetPath) : targetPath]);
+}
+
 function readOpenRequest() {
   const raw = store.readJson(OPEN_REQUEST_FILE, null);
   if (!raw || !raw.seq || !raw.doc_id) return null;
@@ -114,7 +159,7 @@ function readOpenRequest() {
 
 const TAG_RE = /<\/?\s*PDF_READER_REQUEST[^>]*>/gi;
 
-function buildAskMessage(doc, item) {
+function buildAskMessage(doc, item, { standalone = false } = {}) {
   const quote = clip(String(item.quote || '').replace(TAG_RE, '').trim(), 3000);
   const question = String(item.question || '').replace(TAG_RE, '').trim();
   const lines = [`<PDF_READER_REQUEST id="${item.id}" doc_id="${doc.id}" page="${item.page}">`];
@@ -129,7 +174,11 @@ function buildAskMessage(doc, item) {
     lines.push('Selected text:');
     for (const l of quote.split(/\r?\n/)) lines.push(`> ${l}`);
   }
-  lines.push('', `Question: ${question}`, '</PDF_READER_REQUEST>');
+  lines.push('', `Question: ${question}`);
+  if (standalone) {
+    lines.push('', `(Note for MCP agent: after answering, call pdf_save_answer with qa_id="${item.id}" to archive your reply into this PDF's Q&A & Markdown notes.)`);
+  }
+  lines.push('</PDF_READER_REQUEST>');
   return lines.join('\n');
 }
 
@@ -180,7 +229,7 @@ function syncPending(onlyDoc = '') {
 }
 
 rebuildPending();
-setInterval(() => syncPending(), 3000);
+setInterval(() => syncPending(), 3000).unref();
 
 function pendingCount(docId) {
   let n = 0;
@@ -189,21 +238,51 @@ function pendingCount(docId) {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP
+// Route registration (shared between SidecarApp and Standalone HTTP server)
 // ---------------------------------------------------------------------------
 
-const app = new SidecarApp();
+const pages = new Map();
+const apis = new Map();
+
+const app = SidecarApp ? new SidecarApp() : {
+  page(urlPath, fn) { pages.set(urlPath, fn); },
+  api(urlPath, fn) { apis.set(urlPath, fn); },
+  run() { startStandaloneServer(); },
+};
 
 app.page('/', () => {
   const v = encodeURIComponent(uiVersion());
   const html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
     .replace('href="/styles.css"', `href="/styles.css?v=${v}"`)
     .replace('src="/loader.js"', `src="/loader.js?v=${v}"`);
-  return new Response(html, { contentType: MIME['.html'], headers: NO_CACHE });
+  return new ResponseClass(html, { contentType: MIME['.html'], headers: NO_CACHE });
 });
 
+// In standalone mode (Claude Desktop / DeepSeek Harness), Antigravity's gateway isn't injecting
+// /preload.js, so serve a lightweight shim that syncs OS dark/light theme and adds the local token.
+if (IS_STANDALONE) {
+  const preloadJs = `(function () {
+  window.__PDF_READER_STANDALONE__ = true;
+  const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+  const apply = () => {
+    const dark = mq ? mq.matches : true;
+    document.documentElement.style.setProperty('--background', dark ? '#141416' : '#ffffff');
+  };
+  apply();
+  if (mq && mq.addEventListener) mq.addEventListener('change', apply);
+  window.sidecar = {
+    conversationId: '',
+    fetch: (url, opts = {}) => fetch(url, {
+      ...opts,
+      headers: { 'Content-Type': 'application/json', 'x-pdf-reader-token': '${STANDALONE_TOKEN}', ...(opts.headers || {}) },
+    }),
+  };
+})();\n`;
+  app.page('/preload.js', () => new ResponseClass(preloadJs, { contentType: MIME['.js'], headers: NO_CACHE }));
+}
+
 for (const f of ['loader.js', 'app.js', 'styles.css']) {
-  app.page(`/${f}`, () => new Response(readFileSync(join(__dirname, f)), {
+  app.page(`/${f}`, () => new ResponseClass(readFileSync(join(__dirname, f)), {
     contentType: MIME[extname(f)],
     headers: NO_CACHE,
   }));
@@ -218,7 +297,7 @@ function registerStaticTree(urlPrefix, dir) {
       continue;
     }
     const type = MIME[extname(entry.name).toLowerCase()] || 'application/octet-stream';
-    app.page(url, () => new Response(readFileSync(abs), {
+    app.page(url, () => new ResponseClass(readFileSync(abs), {
       contentType: type,
       headers: { 'Cache-Control': 'public, max-age=604800' },
     }));
@@ -226,8 +305,8 @@ function registerStaticTree(urlPrefix, dir) {
 }
 registerStaticTree('/vendor', join(__dirname, 'vendor'));
 
-function api(path, handler) {
-  app.api(path, async (data) => {
+function api(urlPath, handler) {
+  app.api(urlPath, async (data) => {
     try {
       return await handler(data || {});
     } catch (err) {
@@ -236,7 +315,8 @@ function api(path, handler) {
   }, 'POST');
 }
 
-// Front-end errors end up in ~/.gemini/antigravity/sidecar_data/pdf-reader/reader/logs/sidecar.log
+api('/api/health', () => ({ ok: true, mode: IS_STANDALONE ? 'standalone' : 'sidecar', pid: process.pid }));
+
 api('/api/client-log', (d) => {
   const level = ['error', 'warn', 'info'].includes(d.level) ? d.level : 'info';
   const line = `[pdf-reader][client ${level}] ${clip(String(d.message || '').replace(/\s+/g, ' '), 600)}`;
@@ -251,6 +331,7 @@ api('/api/library', () => ({
   docs: store.listDocs().slice(0, 200).map(publicDoc),
   notesRoot: store.NOTES_ROOT,
   typora: Boolean(TYPORA_APP),
+  standalone: IS_STANDALONE,
 }));
 
 api('/api/open', (d) => {
@@ -266,6 +347,9 @@ api('/api/open', (d) => {
 });
 
 api('/api/pick', async () => {
+  if (!IS_MAC) {
+    throw new Error('Native file picker is macOS-only; drag & drop a PDF onto the reader or use pdf_open(path) in chat');
+  }
   const res = await run('/usr/bin/osascript', [
     '-e', 'activate',
     '-e', 'set f to choose file with prompt "Choose a PDF to read" of type {"com.adobe.pdf"}',
@@ -285,7 +369,7 @@ api('/api/upload', (d) => {
   mkdirSync(store.IMPORT_DIR, { recursive: true });
   let target = join(store.IMPORT_DIR, `${stem}.pdf`);
   for (let i = 2; existsSync(target); i += 1) {
-    if (readFileSync(target).equals(buf)) break; // same file dropped again
+    if (readFileSync(target).equals(buf)) break;
     target = join(store.IMPORT_DIR, `${stem} (${i}).pdf`);
   }
   if (!existsSync(target)) writeFileSync(target, buf);
@@ -294,16 +378,15 @@ api('/api/upload', (d) => {
 });
 
 function jsonError(status, error) {
-  return new Response(JSON.stringify({ ok: false, error }), { status, contentType: MIME['.json'] });
+  return new ResponseClass(JSON.stringify({ ok: false, error }), { status, contentType: MIME['.json'] });
 }
 
 api('/api/pdf', (d) => {
   const doc = store.getDoc(d.doc);
   if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
-  return new Response(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
+  return new ResponseClass(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
 });
 
-// Large PDFs are loaded lazily by pdf.js through PDFDataRangeTransport.
 api('/api/pdf/info', (d) => {
   const doc = requireDoc(d.doc);
   if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
@@ -325,7 +408,7 @@ api('/api/pdf/range', (d) => {
   } finally {
     closeSync(fd);
   }
-  return new Response(buf, { contentType: 'application/octet-stream', headers: NO_CACHE });
+  return new ResponseClass(buf, { contentType: 'application/octet-stream', headers: NO_CACHE });
 });
 
 api('/api/doc', (d) => {
@@ -366,12 +449,14 @@ api('/api/poll', (d) => {
 });
 
 api('/api/state', (d) => {
+  const prev = store.readJson(STATE_FILE, {}) || {};
   const doc = d.doc ? store.getDoc(d.doc) : null;
   const sel = d.selection && typeof d.selection === 'object' && String(d.selection.text || '').trim()
     ? { page: parseInt(d.selection.page, 10) || 0, text: clip(d.selection.text, 4000), at: String(d.selection.at || store.localISO()) }
     : null;
   const state = {
     updated_at: store.localISO(),
+    mode: IS_STANDALONE ? 'standalone' : 'sidecar',
     conversation_id: String(d.cid || ''),
     doc_id: doc?.id || '',
     name: doc?.name || '',
@@ -383,6 +468,7 @@ api('/api/state', (d) => {
     pending_quote: d.quote && String(d.quote.text || '').trim()
       ? { page: parseInt(d.quote.page, 10) || 0, text: clip(d.quote.text, 4000) }
       : null,
+    pending_qa: prev.pending_qa || null,
   };
   store.writeJsonAtomic(STATE_FILE, state);
   return { ok: true };
@@ -404,12 +490,13 @@ api('/api/annot/delete', (d) => {
 api('/api/capture', (d) => {
   const abs = store.captureAbsPath(d.image);
   if (!abs || !existsSync(abs)) return jsonError(404, 'Capture file not found');
-  return new Response(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
+  return new ResponseClass(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
 });
 
 api('/api/qa/create', (d) => {
   const doc = requireDoc(d.doc);
   const cid = String(d.cid || '');
+  const standaloneAsk = IS_STANDALONE || Boolean(d.standalone);
   const id = store.newItemId('qa');
   const image = d.image ? store.saveCapturePng(id, d.image) : '';
   const item = store.upsertItem(doc.id, {
@@ -423,11 +510,35 @@ api('/api/qa/create', (d) => {
     image,
     question: String(d.question || '').trim(),
     conversation_id: cid,
-    answer_status: cid ? 'pending' : 'untracked',
+    answer_status: (cid || standaloneAsk) ? 'pending' : 'untracked',
     color: 'blue',
   });
-  trackPending(doc.id, item);
-  return { ok: true, item, message: buildAskMessage(doc, item), sig: store.itemsSig(doc.id) };
+  if (cid) trackPending(doc.id, item);
+
+  // Expose the latest unanswered question in state.json so Claude Desktop & DeepSeek Harness
+  // can see and answer it via `pdf_current` + `pdf_save_answer` even without pasting!
+  if (standaloneAsk) {
+    const prev = store.readJson(STATE_FILE, {}) || {};
+    const imgAbs = image ? store.captureAbsPath(image) : '';
+    prev.pending_qa = {
+      qa_id: item.id,
+      doc_id: doc.id,
+      doc_name: doc.name,
+      page: item.page,
+      question: item.question,
+      quote: item.quote || '',
+      capture_image: imgAbs && existsSync(imgAbs) ? imgAbs : null,
+      created_at: item.created_at,
+    };
+    store.writeJsonAtomic(STATE_FILE, prev);
+  }
+  return {
+    ok: true,
+    item,
+    message: buildAskMessage(doc, item, { standalone: standaloneAsk }),
+    standalone: standaloneAsk,
+    sig: store.itemsSig(doc.id),
+  };
 });
 
 api('/api/export', async (d) => {
@@ -435,10 +546,10 @@ api('/api/export', async (d) => {
   const md = store.writeMarkdown(doc.id);
   if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or ask a question first' };
   if (d.open === 'typora') {
-    const res = TYPORA_APP ? await run('/usr/bin/open', ['-a', TYPORA_APP, md]) : await run('/usr/bin/open', [md]);
+    const res = await openPathDefault(md, { app: TYPORA_APP });
     if (!res.ok) throw new Error(res.stderr.trim() || 'Failed to open notes');
   } else if (d.open === 'finder') {
-    await run('/usr/bin/open', ['-R', md]);
+    await openPathDefault(md, { reveal: true });
   }
   return { ok: true, path: md, typora: Boolean(TYPORA_APP) };
 });
@@ -446,13 +557,128 @@ api('/api/export', async (d) => {
 api('/api/reveal', async (d) => {
   if (d.what === 'notes-root') {
     mkdirSync(store.NOTES_ROOT, { recursive: true });
-    await run('/usr/bin/open', [store.NOTES_ROOT]);
+    await openPathDefault(store.NOTES_ROOT);
     return { ok: true };
   }
   const doc = requireDoc(d.doc);
   if (!existsSync(doc.path)) throw new Error('PDF file not found on disk');
-  const res = d.what === 'external' ? await run('/usr/bin/open', [doc.path]) : await run('/usr/bin/open', ['-R', doc.path]);
+  const res = d.what === 'external'
+    ? await openPathDefault(doc.path)
+    : await openPathDefault(doc.path, { reveal: true });
   return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() };
 });
+
+// ---------------------------------------------------------------------------
+// Standalone Local HTTP Server (for Claude Desktop, DeepSeek Harness, CLI)
+// ---------------------------------------------------------------------------
+
+function sendHttp(res, out) {
+  if (out instanceof LocalResponse) {
+    res.writeHead(out.status, { 'Content-Type': out.contentType, ...out.headers });
+    res.end(out.body);
+    return;
+  }
+  const json = Buffer.from(JSON.stringify(out ?? {}), 'utf-8');
+  res.writeHead(200, { 'Content-Type': MIME['.json'], ...NO_CACHE });
+  res.end(json);
+}
+
+function startStandaloneServer() {
+  const basePort = parseInt(process.env.PDF_READER_PORT || '18765', 10) || 18765;
+  const server = http.createServer(async (req, res) => {
+    try {
+      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      if (req.method === 'GET' && u.pathname === '/healthz') {
+        res.writeHead(200, { 'Content-Type': MIME['.json'] });
+        res.end(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid }));
+        return;
+      }
+      if (req.method === 'GET') {
+        const handler = pages.get(u.pathname);
+        if (!handler) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Not Found');
+          return;
+        }
+        sendHttp(res, await handler());
+        return;
+      }
+      if (req.method === 'POST') {
+        const tok = req.headers['x-pdf-reader-token'];
+        if (tok !== STANDALONE_TOKEN) {
+          res.writeHead(403, { 'Content-Type': MIME['.json'] });
+          res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
+          return;
+        }
+        const handler = apis.get(u.pathname);
+        if (!handler) {
+          res.writeHead(404, { 'Content-Type': MIME['.json'] });
+          res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
+          return;
+        }
+        const chunks = [];
+        let total = 0;
+        for await (const ch of req) {
+          total += ch.length;
+          if (total > 450 * 1024 * 1024) {
+            res.writeHead(413, { 'Content-Type': MIME['.json'] });
+            res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
+            return;
+          }
+          chunks.push(ch);
+        }
+        const raw = Buffer.concat(chunks).toString('utf-8');
+        const payload = raw ? JSON.parse(raw) : {};
+        sendHttp(res, await handler(payload));
+        return;
+      }
+      res.writeHead(405).end();
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': MIME['.json'] });
+      res.end(JSON.stringify({ ok: false, error: err?.message || String(err) }));
+    }
+  });
+
+  const tryListen = (port, attemptsLeft) => {
+    server.once('error', (err) => {
+      if (err.code === 'EADDRINUSE' && attemptsLeft > 0) {
+        tryListen(port + 1, attemptsLeft - 1);
+      } else {
+        console.error('[pdf-reader] standalone server failed:', err.message);
+        process.exit(1);
+      }
+    });
+    server.listen(port, '127.0.0.1', () => {
+      const addr = server.address();
+      const actualPort = typeof addr === 'object' && addr ? addr.port : port;
+      const url = `http://127.0.0.1:${actualPort}`;
+      store.writeJsonAtomic(STANDALONE_FILE, {
+        pid: process.pid,
+        port: actualPort,
+        url,
+        started_at: store.localISO(),
+      });
+      console.log(`[pdf-reader] standalone reader listening on ${url}`);
+      if (process.argv.includes('--self-test')) {
+        setTimeout(() => {
+          try { unlinkSync(STANDALONE_FILE); } catch {}
+          process.exit(0);
+        }, 150);
+      }
+    });
+  };
+
+  const cleanup = () => {
+    try {
+      const cur = store.readJson(STANDALONE_FILE, null);
+      if (cur && cur.pid === process.pid) unlinkSync(STANDALONE_FILE);
+    } catch {}
+    process.exit(0);
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+
+  tryListen(basePort, 20);
+}
 
 app.run();

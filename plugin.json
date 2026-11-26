@@ -1,9 +1,9 @@
 {
   "name": "pdf-reader",
   "displayName": "PDF Reader",
-  "description": "Read local PDFs in Antigravity's right-hand pane: select text to highlight, annotate, or ask, explain, and translate with answers automatically saved back to your notes. Syncs 4-color highlights, page notes, and Q&A live to Markdown (Typora-ready).",
+  "description": "Read local PDFs side-by-side with Antigravity, Claude Desktop, and DeepSeek Harness: 4-color highlights, Night Mode, formula crop Q&A, and live Markdown / Typora sync.",
   "logo": "assets/logo.svg",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": {
     "name": "Aludel",
     "url": "https://github.com/Aludel"

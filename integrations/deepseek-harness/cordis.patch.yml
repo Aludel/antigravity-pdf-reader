@@ -1,0 +1,19 @@
+# DeepSeek Harness (`dsh`) profile patch for PDF Reader (`pdf_reader_mcp`)
+# Place or merge into:
+#   ~/.dsh/profiles/web/cordis.patch.yml   (Web / Desktop profile)
+#   or ~/.dsh/cordis.patch.yml             (Global profile)
+#
+# Tip: Run `bash bin/install.sh --target deepseek-harness` to install automatically
+# with your exact local path filled in and the skill copied to ~/.dsh/skills/pdf-reader/.
+
+- insert:
+    - id: pdf-reader-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: pdf_reader_mcp
+        transport: stdio
+        command: node
+        args:
+          - /ABSOLUTE/PATH/TO/antigravity-pdf-reader/bin/mcp-launcher.mjs
+        env:
+          PDF_READER_HOST: deepseek-harness

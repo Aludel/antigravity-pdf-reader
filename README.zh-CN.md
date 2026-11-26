@@ -2,17 +2,19 @@
   <img src="assets/logo.svg" width="92" alt="PDF Reader logo">
 </p>
 
-<h1 align="center">PDF Reader for Antigravity</h1>
+<h1 align="center">PDF Reader — 跨平台智能体 PDF 阅读与笔记插件</h1>
 
 <p align="center">
-  <strong>在 Antigravity 右侧面板沉浸式读本地 PDF —— 划重点、框选公式截图提问、回答自动归档并实时同步为 Markdown 笔记。</strong>
+  <strong>同时原生支持 <em>Google Antigravity</em>、<em>Claude Desktop</em> 与 <em>DeepSeek Harness (`dsh`)</em> —— 四色高亮、夜间护眼模式、框选公式提问、回答自动归档并实时同步至 Typora / Markdown。</strong>
 </p>
 
 <p align="center">
   <a href="https://github.com/Aludel/antigravity-pdf-reader/releases/latest"><img src="https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader?style=flat-square&color=2563eb" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0ea5e9?style=flat-square" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Antigravity-Plugin-6366f1?style=flat-square" alt="Antigravity Plugin">
-  <img src="https://img.shields.io/badge/MCP%20%2B%20Sidecar-pdf.js%205.4-10b981?style=flat-square" alt="MCP + Sidecar">
+  <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
+  <img src="https://img.shields.io/badge/Claude_Desktop-.mcpb-D97757?style=flat-square" alt="Claude Desktop">
+  <img src="https://img.shields.io/badge/DeepSeek_Harness-dsh%20%2F%20Cordis-4F46E5?style=flat-square" alt="DeepSeek Harness">
+  <img src="https://img.shields.io/badge/Typora-Live%20Sync-10b981?style=flat-square" alt="Typora Live Sync">
 </p>
 
 <p align="center">
@@ -20,101 +22,85 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="Antigravity PDF Reader 交互工作流演示动画">
+  <img src="assets/demo.svg" width="100%" alt="PDF Reader 5 幕镜头追踪演示动画：划重点、夜间模式、框选提问、AI 解答与 Typora 实时同步">
 </p>
 
 ---
 
-## ✨ 核心特性
+## 🌐 一套代码，三大宿主原生适配
 
-- **右侧沉浸式阅读面板（`pdf.js` 5.4）**：顶栏随向下滚动自动收起、移至顶部唤出；支持上百 MB 教材按需分块流式加载、夜间页面模式、每本书独立记忆缩放比例与上次阅读页码。
-- **四色语义高亮与页面笔记**：支持 🟨 **Key Point（重点）**、🟥 **Hard（难点）**、🟩 **Concept（概念）**、🟦 **Question（疑问）** 四色标记与行内批注；按 `H` 开启**荧光笔模式**后拖选即高亮，完整支持 `⌘Z` / `⌘⇧Z` 撤销重做。
-- **一键提问 / 解释 / 翻译与框选公式截图**：选中文字即可一键发送给 Antigravity，或按 `/` 展开提问框点 **Capture / Crop** 框选复杂公式、图表附在提问中；Antigravity 回答完毕后，答案会**自动归档**回该 PDF 的 **Q&A** 面板。
-- **实时同步 Markdown（直连 Typora / Obsidian）**：所有高亮、批注、页面笔记与问答按页分组实时同步到 `~/Documents/PDF Notes/<文件名>.md`，文件顶部 `My Notes` 注释区内的手写总结每次同步都会原样保留。
-- **10 个配套 MCP 工具（`pdf_reader_mcp`）**：让 Antigravity 实时感知你正在看哪份 PDF、哪一页、选中了哪段话，并支持全文搜索、高分辨率页面渲染（看公式/图表）以及直接在 PDF 页面上画高亮。
+| 宿主平台 | 可视化阅读器体验 | MCP 与 Skill 集成方式 | 一键安装方式 |
+| :--- | :--- | :--- | :--- |
+| **Google Antigravity** | 右侧内嵌原生面板（`sidecar://pdf-reader/reader/`） | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` 或解压 `pdf-reader-v1.1.0.zip` |
+| **Claude Desktop** *(及 Claude Code)* | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 原生 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击安装 `pdf-reader-v1.1.0.mcpb` 或运行 `bash bin/install.sh --target claude-desktop` |
+| **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client`（`cordis.patch.yml`）+ `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 
 ---
 
-## 🚀 安装方式
+## ✨ 核心亮点
 
-### 环境要求
+- **沉浸式 `pdf.js` 5.4 阅读器 + 夜间护眼模式（`Dark Pages`）**：顶栏随向下滚动自动收起、移至顶部唤出；支持上百 MB 教材按需分块加载、一键开启 **Dark Pages** 夜间模式、独立记忆每本书缩放比例与上次阅读页码。
+- **四色语义高亮与页面笔记**：支持 🟨 **Key Point（重点）**、🟥 **Hard（难点）**、🟩 **Concept（概念）**、🟦 **Question（疑问）** 四色标记与批注；按 `H` 开启**荧光笔模式**拖选即高亮，支持 `⌘Z` / `⌘⇧Z` 撤销重做。
+- **框选公式提问 + 跨宿主回答归档闭环**：
+  - 选中文字或点 **Capture → Crop** 框选复杂公式与图表提问。
+  - **在 Antigravity 中**：问题直接发入左侧对话，回答完毕后自动写回阅读器 **Q&A** 面板。
+  - **在 Claude Desktop 与 DeepSeek Harness 中**：问题与截图自动排入 `pdf_current().pending_qa` 并复制到剪贴板（`⌘V` 粘贴即可提问，也可直接说「回答我在阅读器里提的问题」）；智能体调用 `pdf_save_answer` 后，答案立即同步回阅读器 **Q&A** 面板与 Markdown 笔记！
+- **实时同步 Markdown 与一键连接 Typora**：所有高亮、批注、页面笔记和问答按页实时同步至 `~/Documents/PDF Notes/<文件名>.md`，保留顶部 `My Notes` 手写总结区，随时点击 **Open Notes in Typora** 在 Typora 中打开。
+- **11 个配套 MCP 工具（`pdf_reader_mcp`）**：涵盖当前页与选区感知、打开文档、按页读原文、全文搜索、目录提取、高分辨率页面渲染（`pdf_page_image`）、画高亮改笔记、跨宿主归档回答（`pdf_save_answer`）与导出 Typora。
 
-- **Antigravity**（App 或 IDE）
-- **Node.js**（运行右侧面板 sidecar，零第三方 npm 依赖，无需 `npm install`）
-- **Python 3**，安装 `mcp` 与 `pymupdf`：
+---
+
+## 🚀 安装指南
+
+### 通用前置依赖
+
+- **Node.js** >= 18（零第三方 npm 依赖，无需 `npm install`）
+- **Python 3**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
   ```bash
   pip install -r requirements.txt
   ```
-  *（若无法安装 `pymupdf`，可退回使用 `pypdf`，但 `pdf_page_image` 页面渲染截图需要 `pymupdf`。）*
 
-### 方式一：通过 `agy` 命令行安装
+---
+
+### 方式一：统一脚本一键安装（自动备份原配置）
+
+```bash
+git clone https://github.com/Aludel/antigravity-pdf-reader
+cd antigravity-pdf-reader
+pip install -r requirements.txt
+
+# 一次性同时配置三大平台：
+bash bin/install.sh --target all
+
+# 或单独安装到指定宿主：
+bash bin/install.sh --target antigravity
+bash bin/install.sh --target claude-desktop
+bash bin/install.sh --target deepseek-harness
+```
+
+---
+
+### 方式二：按各宿主原生包安装
+
+#### 1. Claude Desktop（一键 `.mcpb` 桌面扩展包）
+
+1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 **`pdf-reader-v1.1.0.mcpb`**。
+2. 直接双击打开该文件，或在 **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** 中选中安装。
+3. 在对话中对 Claude 说：*"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"*，即可自动弹出本地交互式 PDF 阅读器与 Claude 并排联动。
+
+#### 2. DeepSeek Harness (`dsh`)
+
+运行 `bash bin/install.sh --target deepseek-harness` 会自动完成：
+- 将技能安装到 `~/.dsh/skills/pdf-reader/SKILL.md` 与 `~/.agents/skills/pdf-reader/SKILL.md`（仓库内同时自带 `.agents/skills/pdf-reader/SKILL.md` 供工作区自动发现）。
+- 在 `~/.dsh/cordis.patch.yml` 中注入 `@deepseek-ai/dsh-mcp-client` 实例（工具自动挂载为 `mcp__pdf_reader_mcp__*`），并生成 `~/.dsh/mcp.json`。
+- 若需手动合并到特定 profile（如 `~/.dsh/profiles/web/cordis.patch.yml`），可直接参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
+
+#### 3. Google Antigravity
 
 ```bash
 agy plugin install https://github.com/Aludel/antigravity-pdf-reader
+# 或下载 Release 中的 pdf-reader-v1.1.0.zip 解压至 ~/.gemini/config/plugins/
 ```
-
-### 方式二：下载 Release `.zip` 手动安装
-
-1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 `pdf-reader-v1.0.0.zip`。
-2. 解压到 `~/.gemini/config/plugins/`，使清单位于 `~/.gemini/config/plugins/pdf-reader/plugin.json`：
-   ```bash
-   mkdir -p ~/.gemini/config/plugins
-   unzip pdf-reader-v1.0.0.zip -d ~/.gemini/config/plugins/
-   ```
-3. 在 Antigravity 的 **Customizations** 页面确认 **PDF Reader** 已启用。
-
-### 方式三：直接克隆仓库
-
-```bash
-git clone https://github.com/Aludel/antigravity-pdf-reader ~/.gemini/config/plugins/pdf-reader
-```
-
----
-
-## ⌨️ 阅读、批注与提问操作
-
-### 打开 PDF
-
-- 点击面板左上角 **Open PDF** 选择本地文件，或直接将 `.pdf` 拖入面板。
-- 点击对话中的任意 `.pdf` 文件链接，会自动在右侧阅读器中打开。
-- 在对话里说：「Open `~/Downloads/paper.pdf` with PDF Reader」，点击返回的链接即可跳转至目标页。
-
-### 快捷键与交互一览
-
-| 操作 | 方式 / 快捷键 |
-| :--- | :--- |
-| 翻页 / 跳页 | 滚动、`←` / `→`，或在顶栏页码框输入页码后回车 |
-| 缩放与适宽切换 | `⌘+` / `⌘-`、触控板双指捏合、`⌘0` 或点击 **Width / Page**（每本书独立记忆） |
-| 全文查找 | `⌘F`（`Enter` 下一个，`Shift+Enter` 上一个，`Esc` 关闭） |
-| 目录 / 笔记 / 问答抽屉 | 右上角 `☰` 按钮 |
-| 四色高亮 | 选中文字 → 点击 🟨 / 🟥 / 🟩 / 🟦 色块 |
-| 荧光笔模式 | 点击顶栏荧光笔图标或按 `H` 开启，拖选文字直接高亮；`Esc` 或 `⌘E` 关闭 |
-| 批注 / 改色 / 删除 / 追问 | 点击页面上已有的高亮块，在弹出面板中操作 |
-| 写本页笔记 | 按 `N`，或在 `☰ → Notes` 栏点击 **＋ Page Note** |
-| 撤销 / 重做 | `⌘Z` / `⌘⇧Z` |
-| 就选中文字提问 / 解释 / 翻译 | 选中文字 → 点击 **Ask**、**Explain** 或 **Translate** |
-| 局部截图提问 | 按 `/`（或点右下角 `?`）→ 点击 **Capture**（或点 **Crop** 拖拽框选局部公式/图表）→ `Enter` 发送 |
-| 顶栏常驻 / 夜间页面 / Typora 导出 | 右上角 `⋯` 菜单 |
-
----
-
-## 📝 笔记存储位置
-
-默认存放在 `~/Documents/PDF Notes/`：
-
-- `~/Documents/PDF Notes/<PDF 文件名>.md`：每份 PDF 对应一份按页分组的 Markdown 笔记，实时自动更新。写在顶部 `<!-- My Notes:start ... -->` 与 `<!-- My Notes:end -->` 之间的个人总结在每次同步时原样保留。
-- `~/Documents/PDF Notes/Imported PDFs/`：通过拖拽导入的 PDF 副本（通过文件选择框或路径打开的 PDF 原地读取，不会重复拷贝）。
-- `~/Documents/PDF Notes/.pdfnotes/`：书架索引、标注原始 JSON 与提问截图缓存（由插件原子读写维护，请勿手改）。
-
-如需自定义目录或指定 Python 环境：
-- 在 `sidecars/reader/sidecar.json` 与 `mcp_config.json` 中同时设置相同的 `PDF_READER_NOTES_DIR` 环境变量。
-- 在 `mcp_config.json` 中可通过 `PDF_READER_PYTHON` 指定解释器路径。
-
----
-
-## 🛠️ MCP 工具列表（`pdf_reader_mcp`）
-
-`pdf_current`（当前阅读状态与选区）、`pdf_open`（在面板打开并跳页）、`pdf_read`（按页抽取原文）、`pdf_search`（忽略换行与连字符的全文搜索）、`pdf_outline`（元数据与书签目录）、`pdf_page_image`（高分辨率页面渲染看图/看公式）、`pdf_notes` / `pdf_add_note` / `pdf_edit_note`（读写笔记并在 PDF 上直接画高亮）、`pdf_export_notes`（导出并用 Typora 打开）。
 
 ---
 

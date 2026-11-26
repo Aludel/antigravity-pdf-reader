@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "pdf_reader_mcp": {
+      "command": "node",
+      "args": [
+        "/ABSOLUTE/PATH/TO/antigravity-pdf-reader/bin/mcp-launcher.mjs"
+      ],
+      "env": {
+        "PDF_READER_HOST": "deepseek-harness"
+      }
+    }
+  }
+}

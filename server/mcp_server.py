@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
-"""MCP server of the pdf-reader plugin.
+"""Multi-host MCP server of the pdf-reader plugin (`pdf_reader_mcp`).
 
-Lets the agent see what the user is reading in the "PDF Reader" pane, read and
-search PDF text, inspect rendered page images, and manage reading notes.
+Supports:
+  - Google Antigravity (native right-hand sidecar pane + MCP)
+  - Claude Desktop (.mcpb Desktop Extension / claude_desktop_config.json + standalone web reader)
+  - DeepSeek Harness (`dsh` via @deepseek-ai/dsh-mcp-client / .dsh/mcp.json + standalone web reader)
 
-Storage is shared with the reader sidecar (sidecars/reader/lib/store.mjs):
+Storage is shared with the reader backend (sidecars/reader/lib/store.mjs):
 
   <NOTES_ROOT>/<md_name>                  one Markdown note per PDF (Typora-friendly)
   <NOTES_ROOT>/.pdfnotes/library.json     registered PDFs
   <NOTES_ROOT>/.pdfnotes/docs/<id>.json   highlights / page notes / Q&A of one PDF
-  <plugin>/run/state.json                 what the pane shows right now (written by the pane)
-  <plugin>/run/open_request.json          "open this PDF" requests for the pane
+  <plugin>/run/state.json                 what the reader shows right now
+  <plugin>/run/open_request.json          "open this PDF" requests for the reader
+  <plugin>/run/standalone.json            active standalone HTTP reader {pid, port, url}
 
 Ids, locking and the Markdown format must stay identical to store.mjs.
-
-CLI (testing / fallback when MCP tools are not loaded):
-  python3 mcp_server.py --call pdf_current
-  python3 mcp_server.py --call pdf_read --args '{"pages": "1-2"}'
 """
 
 from __future__ import annotations
@@ -27,11 +26,13 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
 import unicodedata
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -54,8 +55,10 @@ LIBRARY_FILE = DATA_DIR / "library.json"
 RUN_DIR = Path(os.environ.get("PDF_READER_RUN_DIR") or (PLUGIN_ROOT / "run"))
 STATE_FILE = RUN_DIR / "state.json"
 OPEN_REQUEST_FILE = RUN_DIR / "open_request.json"
+STANDALONE_FILE = RUN_DIR / "standalone.json"
 RENDER_DIR = RUN_DIR / "renders"
 SIDECAR_LINK = "sidecar://pdf-reader/reader/"
+READER_ENTRY = PLUGIN_ROOT / "sidecars" / "reader" / "main.mjs"
 TYPORA_APPS = [Path("/Applications/Typora.app"), HOME / "Applications" / "Typora.app"]
 
 COLORS = ["yellow", "red", "green", "blue"]
@@ -169,6 +172,117 @@ def sanitize_file_stem(name: str) -> str:
 def clip(s: str, n: int) -> str:
     s = str(s or "")
     return s[:n] + "…" if len(s) > n else s
+
+
+# ---------------------------------------------------------------------------
+# host detection & standalone web reader launcher
+# ---------------------------------------------------------------------------
+
+
+def _is_antigravity_host() -> bool:
+    host = os.environ.get("PDF_READER_HOST", "").strip().lower()
+    if host in ("claude", "claude-desktop", "deepseek", "deepseek-harness", "dsh", "standalone"):
+        return False
+    if host == "antigravity":
+        return True
+    if os.environ.get("ANTIGRAVITY_LS_ADDRESS") or os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+        return True
+    st = read_json(STATE_FILE, {})
+    if isinstance(st, dict) and st.get("mode") == "sidecar":
+        d = parse_iso(st.get("updated_at", ""))
+        if d and (local_now() - d).total_seconds() < 300:
+            return True
+    return False
+
+
+def _find_node() -> str | None:
+    candidates = [
+        os.environ.get("PDF_READER_NODE") or "",
+        shutil.which("node") or "",
+        "/opt/homebrew/bin/node",
+        "/usr/local/bin/node",
+        "/usr/bin/node",
+    ]
+    nvm_dir = HOME / ".nvm" / "versions" / "node"
+    if nvm_dir.is_dir():
+        for v in sorted(nvm_dir.iterdir(), reverse=True):
+            candidates.append(str(v / "bin" / "node"))
+    for c in candidates:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def _ping_standalone(url: str) -> bool:
+    try:
+        req = urllib.request.Request(f"{url.rstrip('/')}/healthz")
+        with urllib.request.urlopen(req, timeout=0.6) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            return bool(data.get("ok"))
+    except Exception:
+        return False
+
+
+def ensure_standalone_reader() -> str | None:
+    """Ensure the local standalone HTTP reader is running; returns its base URL (e.g. http://127.0.0.1:18765)."""
+    cur = read_json(STANDALONE_FILE, None)
+    if isinstance(cur, dict) and cur.get("url") and _ping_standalone(str(cur["url"])):
+        return str(cur["url"]).rstrip("/")
+
+    node = _find_node()
+    if not node or not READER_ENTRY.is_file():
+        return None
+
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    log_file = RUN_DIR / "standalone.log"
+    env = {
+        **os.environ,
+        "PDF_READER_NOTES_DIR": str(NOTES_ROOT),
+        "PDF_READER_RUN_DIR": str(RUN_DIR),
+        "PDF_READER_STANDALONE": "1",
+    }
+    try:
+        with open(log_file, "ab") as lf:
+            subprocess.Popen(
+                [node, str(READER_ENTRY), "--standalone"],
+                stdin=subprocess.DEVNULL,
+                stdout=lf,
+                stderr=lf,
+                env=env,
+                start_new_session=True,
+            )
+    except Exception:
+        return None
+
+    deadline = time.time() + 3.5
+    while time.time() < deadline:
+        time.sleep(0.12)
+        cur = read_json(STANDALONE_FILE, None)
+        if isinstance(cur, dict) and cur.get("url") and _ping_standalone(str(cur["url"])):
+            return str(cur["url"]).rstrip("/")
+    return None
+
+
+def _open_target(target: str, reveal: bool = False, app: str = "") -> bool:
+    try:
+        if sys.platform == "darwin":
+            cmd = ["/usr/bin/open"]
+            if reveal:
+                cmd += ["-R", target]
+            elif app:
+                cmd += ["-a", app, target]
+            else:
+                cmd += [target]
+            return subprocess.run(cmd, capture_output=True, timeout=15).returncode == 0
+        if sys.platform == "win32":
+            if reveal:
+                return subprocess.run(["explorer.exe", "/select,", target], capture_output=True, timeout=15).returncode == 0
+            os.startfile(target)  # type: ignore[attr-defined]
+            return True
+        dest = os.path.dirname(target) if reveal else target
+        return subprocess.run(["xdg-open", dest], capture_output=True, timeout=15).returncode == 0
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -775,7 +889,7 @@ def resolve_doc(ref: str = "") -> dict:
             return dict(docs[did])
         if docs:
             return dict(max(docs.values(), key=lambda d: str(d.get("opened_at") or "")))
-        raise PdfError("No PDF is open in PDF Reader yet. Ask the user to open one in the right-hand pane, or call pdf_open(path).")
+        raise PdfError("No PDF is open in PDF Reader yet. Ask the user to open one in the reader, or call pdf_open(path).")
     if ref in docs:
         return dict(docs[ref])
     if ref.startswith(("/", "~", "file://")):
@@ -797,12 +911,13 @@ def doc_brief(doc: dict) -> dict:
     }
 
 
-def pane_link(doc: dict | None = None, page: int = 0) -> str:
+def pane_link(doc: dict | None = None, page: int = 0, base_url: str = "") -> str:
+    target = (base_url.rstrip("/") + "/") if base_url else SIDECAR_LINK
     if not doc:
-        return f"[PDF Reader]({SIDECAR_LINK})"
+        return f"[PDF Reader]({target})"
     q = f"?doc={doc['id']}" + (f"&page={page}" if page else "")
     label = f"📄 {link_text(doc.get('name') or doc['id'])}" + (f" (p. {page})" if page else "")
-    return f"[{label}]({SIDECAR_LINK}{q})"
+    return f"[{label}]({target}{q})"
 
 
 def _page_count(doc: dict) -> int:
@@ -838,10 +953,9 @@ def tool(fn):
 
 @tool
 def pdf_current():
-    """Inspect what the user is currently viewing in the "PDF Reader" pane: active document (doc_id, filename, path,
-    page count), current page, visible pages, selected text (with page and age in seconds), quoted text in the composer,
-    and recently opened PDFs. Call this first when the user says "this page / this paragraph / this formula / this figure"
-    without providing an explicit quote."""
+    """Inspect what the user is currently viewing in PDF Reader: active document (doc_id, filename, path, page count),
+    current page, visible pages, selected text, any pending question queued from the standalone reader (`pending_qa`),
+    and recently opened PDFs. Call this first when the user says "this page / this paragraph / this formula / answer my PDF question"."""
     st = reader_state()
     docs = load_library()["docs"]
     doc = docs.get(st.get("doc_id") or "")
@@ -849,17 +963,30 @@ def pdf_current():
     sel = st.get("selection") if isinstance(st.get("selection"), dict) else None
     if sel:
         sel = {**sel, "seconds_ago": seconds_since(sel.get("at", ""))}
+    pending_qa = st.get("pending_qa") if isinstance(st.get("pending_qa"), dict) else None
+    if pending_qa:
+        q_doc_id = str(pending_qa.get("doc_id") or "")
+        if q_doc_id and DOC_ID_RE.match(q_doc_id):
+            match = next((x for x in load_items(q_doc_id) if x.get("id") == pending_qa.get("qa_id")), None)
+            if not match or match.get("answer_status") == "done":
+                pending_qa = None
+    standalone_info = read_json(STANDALONE_FILE, None)
+    standalone_url = standalone_info.get("url") if isinstance(standalone_info, dict) and _ping_standalone(str(standalone_info.get("url", ""))) else ""
+    base = "" if _is_antigravity_host() else (standalone_url or "")
     recent = sorted(docs.values(), key=lambda d: str(d.get("opened_at") or ""), reverse=True)[:8]
     md = markdown_path(doc) if doc else None
     return {
+        "host_mode": "antigravity" if _is_antigravity_host() else "standalone",
+        "reader_url": standalone_url or None,
         "reader_state_age_seconds": age,
         "doc": doc_brief(doc) if doc else None,
         "page": st.get("page") or None,
         "visible_pages": st.get("visible_pages") or [],
         "selection": sel,
         "quote_in_composer": st.get("pending_quote"),
+        "pending_qa": pending_qa,
         "notes_markdown": str(md) if md and md.exists() else None,
-        "pane_link": pane_link(doc, st.get("page") or 0) if doc else pane_link(),
+        "pane_link": pane_link(doc, st.get("page") or 0, base_url=base) if doc else pane_link(base_url=base),
         "recent_docs": [
             {
                 "doc_id": d["id"],
@@ -871,7 +998,7 @@ def pdf_current():
             }
             for d in recent
         ],
-        "hint": None if doc else "No document is open in the pane yet. Call pdf_open(path) or share pane_link with the user.",
+        "hint": None if doc else "No document is open in PDF Reader yet. Call pdf_open(path) to launch and open one.",
     }
 
 
@@ -879,18 +1006,36 @@ def pdf_current():
 def pdf_open(
     path: Annotated[str, Field(description="Absolute path to the PDF (supports ~/ and file:// URLs)")],
     page: Annotated[int, Field(description="1-based page number to jump to upon opening")] = 1,
+    launch_browser: Annotated[bool | None, Field(description="In standalone hosts (Claude Desktop / DeepSeek Harness), open the local web reader in browser automatically (default: auto)")] = None,
 ):
-    """Open a local PDF in the "PDF Reader" pane (registering it in the library) and jump to `page`.
-    If the pane is already open it switches automatically; include the returned clickable `link` verbatim in your reply."""
+    """Open a local PDF in PDF Reader and jump to `page`.
+    - In Antigravity: switches the right-hand sidecar pane and returns a clickable `sidecar://` `link` (paste it verbatim in your reply).
+    - In Claude Desktop / DeepSeek Harness: automatically starts the local `pdf.js` web reader server, opens it in the browser, and returns `reader_url` + `link`."""
     doc = register_doc(path)
     pages = _page_count(doc)
     page = max(1, min(int(page or 1), pages or 1))
     write_json_atomic(OPEN_REQUEST_FILE, {"seq": int(time.time() * 1000), "doc_id": doc["id"], "page": page, "at": local_iso()})
+
+    is_ag = _is_antigravity_host()
+    reader_url = None
+    browser_opened = False
+    if not is_ag or launch_browser is True:
+        base = ensure_standalone_reader()
+        if base:
+            reader_url = f"{base}/?doc={doc['id']}&page={page}"
+            should_open = (not is_ag) if launch_browser is None else bool(launch_browser)
+            if should_open:
+                browser_opened = _open_target(reader_url)
+
+    link = pane_link(doc, page, base_url="" if is_ag else (reader_url.split("?")[0] if reader_url else ""))
     return {
         **doc_brief(doc),
         "pages": pages,
         "page": page,
-        "link": pane_link(doc, page),
+        "host_mode": "antigravity" if is_ag else "standalone",
+        "reader_url": reader_url,
+        "browser_opened": browser_opened,
+        "link": link,
         "notes": sum((doc.get("counts") or {}).values()),
     }
 
@@ -898,7 +1043,7 @@ def pdf_open(
 @tool
 def pdf_read(
     pages: Annotated[str, Field(description='Page spec: "3", "3-5", "1,4,7-9", "current" (default), or "all" (subject to max_chars)')] = "current",
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     max_chars: Annotated[int, Field(description="Maximum characters to return", ge=1000, le=200000)] = 24000,
 ):
     """Read extracted PDF text by page (delimited by `=== Page N ===`). Use when answering questions about the PDF,
@@ -935,7 +1080,7 @@ def pdf_read(
 @tool
 def pdf_search(
     query: Annotated[str, Field(description="Word or phrase to search (case-, whitespace-, and line-break-insensitive)")],
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     max_results: Annotated[int, Field(ge=1, le=100, description="Maximum matches to return")] = 20,
 ):
     """Full-text search across a PDF, returning matching page numbers and context snippets (matches wrapped in `[[...]]`).
@@ -971,7 +1116,7 @@ def pdf_search(
 
 @tool
 def pdf_outline(
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
 ):
     """Return PDF metadata (title, author, subject, page count) and built-in table of contents (bookmark hierarchy + pages)."""
     d = resolve_doc(doc)
@@ -1022,7 +1167,7 @@ def pdf_outline(
 @tool
 def pdf_page_image(
     page: Annotated[int, Field(description="1-based page number; 0 = current page in reader")] = 0,
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     dpi: Annotated[int, Field(ge=50, le=220, description="Render resolution; use 150-200 for dense math or small text")] = 120,
 ):
     """Render a PDF page to a PNG image (and save a copy on disk). Use for figures, charts, equations, tables,
@@ -1072,7 +1217,7 @@ def _item_view(it: dict) -> dict:
 
 @tool
 def pdf_notes(
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     page: Annotated[int, Field(description="Filter to a specific page; 0 = all pages")] = 0,
     kind: Annotated[str, Field(description="highlight / note / qa; empty = all kinds")] = "",
 ):
@@ -1117,7 +1262,7 @@ def pdf_add_note(
     comment: Annotated[str, Field(description="Comment or page note body (Markdown supported)")] = "",
     quote: Annotated[str, Field(description="Exact contiguous passage on that page to highlight (use pdf_read first); empty = page note only")] = "",
     color: Annotated[str, Field(description="yellow=Key Point, red=Hard, green=Concept, blue=Question")] = "yellow",
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
 ):
     """Add a highlight or page note to a PDF's reading notes and sync live to ~/Documents/PDF Notes/<filename>.md.
     Supplying `quote` draws a highlight directly on the PDF page in the reader (with `comment` attached);
@@ -1182,20 +1327,69 @@ def pdf_edit_note(
     raise PdfError(f"Note not found: {note_id}")
 
 
-def _open_cmd(args: list[str]) -> bool:
-    try:
-        return subprocess.run(["/usr/bin/open", *args], capture_output=True, timeout=15).returncode == 0
-    except Exception:
-        return False
+@tool
+def pdf_save_answer(
+    answer: Annotated[str, Field(description="Full Markdown answer to archive into the PDF's Q&A notes")],
+    qa_id: Annotated[str, Field(description="Q&A id (e.g. 'qa_...' from <PDF_READER_REQUEST id='...'> or pdf_current().pending_qa); empty = latest unanswered question")] = "",
+    doc: Annotated[str, Field(description="Optional doc_id, path, or filename substring; empty = auto-detect")] = "",
+):
+    """Archive your answer to a PDF Reader question into the PDF's Q&A tab and live-synced Markdown notes.
+    - Required in Claude Desktop and DeepSeek Harness (`dsh`) whenever answering a `<PDF_READER_REQUEST>` or `pending_qa` from the standalone reader.
+    - Optional in Antigravity (where the sidecar auto-syncs from the transcript)."""
+    text = str(answer or "").strip()
+    if not text:
+        raise PdfError("`answer` cannot be empty")
+
+    target_id = str(qa_id or "").strip()
+    candidates = [resolve_doc(doc)["id"]] if doc else []
+    if not candidates:
+        st = reader_state()
+        for hint in (
+            (st.get("pending_qa") or {}).get("doc_id") if isinstance(st.get("pending_qa"), dict) else "",
+            st.get("doc_id") or "",
+        ):
+            if hint and DOC_ID_RE.match(str(hint)) and hint not in candidates:
+                candidates.append(str(hint))
+        for p in DOCS_DIR.glob("*.json"):
+            if DOC_ID_RE.match(p.stem) and p.stem not in candidates:
+                candidates.append(p.stem)
+
+    for doc_id in candidates:
+        items = load_items(doc_id)
+        if target_id:
+            hit = next((x for x in items if x.get("id") == target_id and x.get("kind") == "qa"), None)
+        else:
+            pending_qas = [x for x in items if x.get("kind") == "qa" and x.get("answer_status") in ("pending", "untracked")]
+            hit = pending_qas[-1] if pending_qas else None
+        if not hit:
+            continue
+        saved = upsert_item(
+            doc_id,
+            {"id": hit["id"], "answer": text, "answer_status": "done", "answered_at": local_iso()},
+        )
+        st = reader_state()
+        if isinstance(st.get("pending_qa"), dict) and st["pending_qa"].get("qa_id") == hit["id"]:
+            st["pending_qa"] = None
+            write_json_atomic(STATE_FILE, st)
+        d = get_doc(doc_id)
+        return {
+            "ok": True,
+            "doc_id": doc_id,
+            "qa_id": saved["id"],
+            "page": saved.get("page"),
+            "notes_markdown": str(markdown_path(d)) if d else None,
+        }
+
+    raise PdfError(f"No matching Q&A item found{f' for {target_id}' if target_id else ''}")
 
 
 @tool
 def pdf_export_notes(
-    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in pane")] = "",
-    open_in: Annotated[str, Field(description="typora (open in Typora) / finder (reveal in Finder) / none")] = "typora",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
+    open_in: Annotated[str, Field(description="typora (open in Typora) / finder (reveal in file manager) / none")] = "typora",
 ):
     """Sync a PDF's highlights, comments, page notes, and Q&A into its Markdown file (~/Documents/PDF Notes/<filename>.md)
-    and optionally open it in Typora or Finder."""
+    and optionally open it in Typora or reveal it in Finder / Explorer."""
     d = resolve_doc(doc)
     md = write_markdown(d["id"])
     if not md:
@@ -1203,15 +1397,27 @@ def pdf_export_notes(
     opened = False
     if open_in == "typora":
         app = next((a for a in TYPORA_APPS if a.exists()), None)
-        opened = _open_cmd(["-a", str(app), str(md)]) if app else _open_cmd([str(md)])
+        opened = _open_target(str(md), app=str(app) if app else "")
     elif open_in == "finder":
-        opened = _open_cmd(["-R", str(md)])
+        opened = _open_target(str(md), reveal=True)
     return {"ok": True, "path": str(md), "file_link": f"[{md.name}]({file_url(str(md))})", "opened": opened}
 
 
 TOOLS = {
     fn.__name__: fn
-    for fn in (pdf_current, pdf_open, pdf_read, pdf_search, pdf_outline, pdf_page_image, pdf_notes, pdf_add_note, pdf_edit_note, pdf_export_notes)
+    for fn in (
+        pdf_current,
+        pdf_open,
+        pdf_read,
+        pdf_search,
+        pdf_outline,
+        pdf_page_image,
+        pdf_notes,
+        pdf_add_note,
+        pdf_edit_note,
+        pdf_save_answer,
+        pdf_export_notes,
+    )
 }
 
 

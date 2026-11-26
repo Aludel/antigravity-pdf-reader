@@ -1,12 +1,15 @@
 # Changelog
 
+## v1.1.0 - 2026-11-27
+
+Multi-host expansion: native support for **DeepSeek Harness (`dsh`)**, **Claude Desktop**, and **Google Antigravity**.
+
+- **Dual-mode `pdf.js` reader backend (`sidecars/reader/main.mjs`)**: runs natively as an Antigravity sidecar inside Antigravity, and automatically runs as a standalone local HTTP server (`127.0.0.1:18765` with per-session token protection and OS theme sync) for Claude Desktop and DeepSeek Harness.
+- **Cross-host Q&A round-trip (`pdf_save_answer` + `pending_qa`)**: asking questions or cropping equations in standalone mode queues `pending_qa` in `pdf_current()` and copies the structured prompt to clipboard; calling `pdf_save_answer` archives the agent's Markdown explanation directly back into the Reader's **Q&A** tab and `~/Documents/PDF Notes/<Title>.md`.
+- **Claude Desktop `.mcpb` Desktop Extension bundle**: added MCPB `manifest.json`, 512×512 `assets/icon.png`, cross-platform Node stdio launcher (`bin/mcp-launcher.mjs`), `.claude-plugin/plugin.json`, and `pdf-reader-v1.1.0.mcpb` release asset.
+- **DeepSeek Harness (`dsh`) integration**: added Cordis plugin entry (`package.json` + `integrations/deepseek-harness/index.mjs`), `@deepseek-ai/dsh-mcp-client` profile patch (`integrations/deepseek-harness/cordis.patch.yml`), `.dsh/mcp.json` template, and `.agents/skills/pdf-reader/SKILL.md`.
+- **Unified installer (`bin/install.sh`)**: safe one-command setup (`--target antigravity | claude-desktop | deepseek-harness | all`) with automatic config backups.
+
 ## v1.0.0 - 2026-11-26
 
-Initial public release.
-
-- **Right-hand PDF Reader sidecar** built on `pdf.js` 5.4.624: continuous reading with auto-hiding top bar, on-demand byte-range streaming for large textbooks, full-text find, bookmark outline, recent library, dark page mode, and per-PDF zoom & page memory.
-- **4-color semantic highlighter & page notes**: Key Point (yellow), Hard (red), Concept (green), and Question (blue) highlights, inline comments, Highlighter Pen mode (`H`), page notes (`N`), and `⌘Z` / `⌘⇧Z` undo/redo.
-- **Context-aware Ask Antigravity workflow**: one-click **Ask**, **Explain**, and **Translate** on selected text, plus viewport **Capture** and drag-to-**Crop** region screenshots; agent answers sync back into the PDF's Q&A notes automatically.
-- **Live Markdown sync**: atomic per-PDF Markdown notes in `~/Documents/PDF Notes/<Title>.md` (preserving user-written summaries between `My Notes` markers), one-click open in Typora.
-- **`pdf_reader_mcp` server**: `pdf_current`, `pdf_open`, `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, `pdf_notes`, `pdf_add_note`, `pdf_edit_note`, and `pdf_export_notes`.
-- **English-first UI, `pdf-reader` skill, and `rules/AGENTS.md`**, with bilingual repository documentation (`README.md` + `README.zh-CN.md`).
+Initial public release for Google Antigravity (`pdf.js` 5.4.624 sidecar, 4-color semantic highlighter, Night Mode, region crop Q&A, live Markdown/Typora sync, and `pdf_reader_mcp` server).

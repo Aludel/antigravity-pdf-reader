@@ -775,7 +775,9 @@ function updateComposer() {
     ? 'Open a PDF first to ask questions…'
     : S.cid
       ? 'Ask about this PDF… (Enter to send, Shift+Enter newline, Esc close)'
-      : 'Ask about this PDF… (starts a new chat, Esc close)';
+      : window.__PDF_READER_STANDALONE__
+        ? 'Ask about this PDF… (Enter copies & queues prompt for your agent, Esc close)'
+        : 'Ask about this PDF… (starts a new chat, Esc close)';
   $('chat-send').disabled = !S.doc || (!input.value.trim() && !S.capture);
 }
 
@@ -1694,7 +1696,7 @@ function noteCard(it) {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
     head.append(el('i', `dot dot-${color}`), el('span', 'label', COLOR_LABELS[color]));
   }
-  if (it.author === 'agent') head.append(el('span', '', '· by Antigravity'));
+  if (it.author === 'agent') head.append(el('span', '', '· by Agent'));
   head.append(el('span', 'grow'), el('span', '', hm(it.created_at)));
   card.append(head);
 
@@ -1895,7 +1897,7 @@ function qaCard(it) {
   } else if (status === 'untracked') {
     card.append(el('div', 'qa-wait', 'See conversation for answer'));
   } else {
-    card.append(el('div', 'qa-wait', '⏳ Waiting for Antigravity… (answer auto-saves here)'));
+    card.append(el('div', 'qa-wait', '⏳ Waiting for agent answer… (auto-saves here)'));
   }
   const actions = el('div', 'card-actions');
   actions.append(actionBtn('Jump', () => goToItem(it)));
@@ -2198,6 +2200,9 @@ async function ask(question, quote, capture = null) {
     return false;
   }
   const q = quote || null;
+  const hostCanSend = Boolean(
+    (S.cid && window.sidecar?.agent?.sendMessage) || window.sidecar?.agent?.startConversation,
+  );
   let r;
   try {
     r = await api('/api/qa/create', {
@@ -2210,6 +2215,7 @@ async function ask(question, quote, capture = null) {
       image: capture?.dataUrl || '',
       question,
       cid: S.cid,
+      standalone: !hostCanSend,
     });
   } catch (err) {
     toast(`Failed to record question: ${err.message}`);
@@ -2218,13 +2224,20 @@ async function ask(question, quote, capture = null) {
   upsertLocal(r.item);
   if (r.sig) S.sig = r.sig;
   afterItemsChanged();
+  if (!hostCanSend) {
+    try {
+      await navigator.clipboard.writeText(r.message);
+      toast('Question saved & copied! Paste (⌘V) into Claude Desktop or DeepSeek Harness', 4500);
+    } catch {
+      toast('Question queued! Ask your agent in Claude Desktop or DeepSeek Harness to answer it', 4500);
+    }
+    return true;
+  }
   try {
     if (S.cid && window.sidecar?.agent?.sendMessage) {
       await window.sidecar.agent.sendMessage(r.message, S.cid);
     } else if (window.sidecar?.agent?.startConversation) {
       await window.sidecar.agent.startConversation(r.message, `PDF: ${S.doc.name}`);
-    } else {
-      throw new Error('Requires Antigravity host');
     }
   } catch (err) {
     try {

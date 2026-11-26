@@ -291,14 +291,15 @@
       <!-- LEFT PANE: ANTIGRAVITY CHAT                                         -->
       <!-- =================================================================== -->
       <g>
-        <!-- Clean Frameless Pane Header -->
+        <!-- Clean Frameless Pane Header (Multi-Host) -->
         <rect x="16" y="14" width="444" height="42" fill="#0B1120" fill-opacity="0.88"/>
         <line x1="16" y1="56" x2="460" y2="56" stroke="#1E293B" stroke-width="1"/>
-        <circle cx="38" cy="35" r="4.5" fill="#38BDF8"/>
-        <text x="50" y="39" fill="#F1F5F9" font-size="12.5" font-weight="700" class="sans">Antigravity Chat</text>
-        <rect x="330" y="24" width="114" height="22" rx="11" fill="#111827" stroke="#1E293B"/>
-        <circle cx="344" cy="35" r="3.5" fill="#34D399"/>
-        <text x="354" y="38.5" fill="#CBD5E1" font-size="10" font-weight="600" class="mono">pdf_reader_mcp</text>
+        <circle cx="34" cy="35" r="4.5" fill="#38BDF8"/>
+        <text x="46" y="39" fill="#F1F5F9" font-size="11.5" font-weight="700" class="sans">Agent Chat</text>
+        <text x="116" y="38.5" fill="#94A3B8" font-size="9.5" font-weight="600" class="sans">Antigravity · Claude · DeepSeek</text>
+        <rect x="334" y="24" width="112" height="22" rx="11" fill="#111827" stroke="#1E293B"/>
+        <circle cx="348" cy="35" r="3.5" fill="#34D399"/>
+        <text x="358" y="38.5" fill="#CBD5E1" font-size="10" font-weight="600" class="mono">pdf_reader_mcp</text>
 
         <!-- Turn 1: Open PDF -->
         <rect x="118" y="74" width="324" height="34" rx="10" fill="#1E293B"/>
