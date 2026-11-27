@@ -1,0 +1,47 @@
+name: Bug Report
+description: Report a bug in the PDF Reader UI, MCP tools, or host integration
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to file a bug report! Please fill out the details below.
+  - type: dropdown
+    id: host
+    attributes:
+      label: Agent Host
+      description: Which host environment were you using?
+      options:
+        - Google Antigravity
+        - Claude Desktop (.mcpb / claude_desktop_config.json)
+        - DeepSeek Harness (dsh)
+        - Standalone CLI / Other
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, Node.js & Python Versions
+      description: Output of `uname -a`, `node -v`, and `python3 -V`
+      placeholder: "macOS 15.2 (arm64), Node v22.x, Python 3.12 (pymupdf 1.25)"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps to trigger the issue
+      placeholder: |
+        1. Call `pdf_open("~/Downloads/sample.pdf", page=3)`
+        2. Select text and click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What did you expect to happen, and what happened instead? (Include any error logs if available, without personal paths/keys.)
+    validations:
+      required: true

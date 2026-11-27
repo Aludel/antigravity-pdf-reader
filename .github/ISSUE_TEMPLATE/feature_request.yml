@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new feature, shortcut, MCP tool, or host integration
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Area
+      options:
+        - Reader UI (Highlights / Night Mode / Crop / Shortcuts)
+        - MCP Server Tools (pdf_reader_mcp)
+        - Markdown & Typora Sync
+        - Host Integration (Antigravity / Claude Desktop / DeepSeek Harness)
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or pain point would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: How should this feature work from the user's or agent's perspective?
+    validations:
+      required: true
