@@ -32,8 +32,8 @@
 
 | 宿主平台 | 可视化阅读器体验 | MCP 与 Skill 集成方式 | 一键安装方式 |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | 右侧内嵌原生面板（`sidecar://pdf-reader/reader/`） | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` 或解压 `pdf-reader-v1.1.0.zip` |
-| **Claude Desktop** *(及 Claude Code)* | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 原生 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击安装 `pdf-reader-v1.1.0.mcpb` 或运行 `bash bin/install.sh --target claude-desktop` |
+| **Google Antigravity** | 右侧内嵌原生面板（`sidecar://pdf-reader/reader/`） | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` 或解压 `pdf-reader-v1.1.1.zip` |
+| **Claude Desktop** *(及 Claude Code)* | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 原生 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击安装 `pdf-reader-v1.1.1.mcpb` 或运行 `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client`（`cordis.patch.yml`）+ `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 
 ---
@@ -85,7 +85,7 @@ bash bin/install.sh --target deepseek-harness
 
 #### 1. Claude Desktop（一键 `.mcpb` 桌面扩展包）
 
-1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 **`pdf-reader-v1.1.0.mcpb`**。
+1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 **`pdf-reader-v1.1.1.mcpb`**。
 2. 直接双击打开该文件，或在 **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** 中选中安装。
 3. 在对话中对 Claude 说：*"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"*，即可自动弹出本地交互式 PDF 阅读器与 Claude 并排联动。
 
@@ -100,7 +100,7 @@ bash bin/install.sh --target deepseek-harness
 
 ```bash
 agy plugin install https://github.com/Aludel/antigravity-pdf-reader
-# 或下载 Release 中的 pdf-reader-v1.1.0.zip 解压至 ~/.gemini/config/plugins/
+# 或下载 Release 中的 pdf-reader-v1.1.1.zip 解压至 ~/.gemini/config/plugins/
 ```
 
 ---

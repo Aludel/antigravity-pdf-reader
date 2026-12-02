@@ -19,30 +19,10 @@
   },
   "packages": [
     {
-      "registryType": "npm",
-      "registryBaseUrl": "https://registry.npmjs.org",
-      "identifier": "@aludel/pdf-reader",
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v1.1.1/pdf-reader-v1.1.1.mcpb",
       "version": "1.1.1",
-      "runtimeHint": "npx",
-      "transport": {
-        "type": "stdio"
-      },
-      "environmentVariables": [
-        {
-          "name": "PDF_READER_NOTES_DIR",
-          "description": "Optional directory for synced Markdown reading notes (defaults to ~/Documents/PDF Notes).",
-          "isRequired": false,
-          "isSecret": false,
-          "format": "filepath"
-        }
-      ]
-    },
-    {
-      "registryType": "pypi",
-      "registryBaseUrl": "https://pypi.org",
-      "identifier": "antigravity-pdf-reader",
-      "version": "1.1.1",
-      "runtimeHint": "uvx",
+      "fileSha256": "db4ebb3daa5d03dc9ea261eaa690f7b7cd42bdfdbe69d37fb567b52d2c3256eb",
       "transport": {
         "type": "stdio"
       },
