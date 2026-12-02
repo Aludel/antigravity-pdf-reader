@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pdf-reader",
   "display_name": "PDF Reader",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Interactive pdf.js reader + MCP tools: 4-color highlights, Night Mode, formula crop Q&A, and live Markdown / Typora sync.",
   "long_description": "Read local PDFs side-by-side with Claude Desktop: calling pdf_open launches a local pdf.js reader with 4-color semantic highlights, inline notes, Night Mode (Dark Pages), Highlighter Pen mode, viewport/crop screenshot capture, and real-time Markdown sync (~/Documents/PDF Notes/) ready for Typora or Obsidian.",
   "author": {
@@ -32,17 +32,17 @@
     }
   },
   "tools": [
-    { "name": "pdf_current", "description": "Inspect the active PDF, current page, selected text, and any pending question from the reader" },
-    { "name": "pdf_open", "description": "Open a local PDF in the interactive web reader and jump to a specific page" },
-    { "name": "pdf_read", "description": "Read extracted PDF text by page or page range" },
-    { "name": "pdf_search", "description": "Full-text search across the PDF with context snippets" },
-    { "name": "pdf_outline", "description": "Read PDF metadata and built-in table of contents" },
-    { "name": "pdf_page_image", "description": "Render any PDF page to a high-DPI PNG image for equations, figures, or scans" },
-    { "name": "pdf_notes", "description": "List highlights, comments, page notes, and archived Q&A" },
-    { "name": "pdf_add_note", "description": "Add a page note or draw a colored highlight directly on the PDF" },
-    { "name": "pdf_edit_note", "description": "Update or delete an existing highlight, note, or Q&A" },
-    { "name": "pdf_save_answer", "description": "Archive Claude's answer back into the PDF's Q&A tab and synced Markdown notes" },
-    { "name": "pdf_export_notes", "description": "Sync and open the PDF's Markdown notes in Typora or Finder" }
+    { "name": "pdf_current", "description": "Read-only inspection of active PDF, current page, selected text, and any pending question from the reader" },
+    { "name": "pdf_open", "description": "Open a local PDF in the interactive web reader, register it locally, and jump to a specific page" },
+    { "name": "pdf_read", "description": "Read extracted PDF text by page or page range (read-only)" },
+    { "name": "pdf_search", "description": "Read-only full-text search across the PDF with context snippets" },
+    { "name": "pdf_outline", "description": "Read-only inspection of PDF metadata and built-in table of contents" },
+    { "name": "pdf_page_image", "description": "Render any PDF page in memory to a high-DPI PNG image (read-only) for equations, figures, or scans" },
+    { "name": "pdf_notes", "description": "Read-only listing of highlights, comments, page notes, and archived Q&A" },
+    { "name": "pdf_add_note", "description": "Create and append a page note or draw a colored highlight on the PDF and sync Markdown notes" },
+    { "name": "pdf_edit_note", "description": "Update or permanently delete an existing highlight, note, or Q&A and sync/remove Markdown" },
+    { "name": "pdf_save_answer", "description": "Write and overwrite the archived answer for a PDF Q&A item and sync Markdown notes" },
+    { "name": "pdf_export_notes", "description": "Write/overwrite synced Markdown notes on disk and optionally open in Typora or Finder" }
   ],
   "user_config": {
     "notes_dir": {

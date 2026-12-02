@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.1.1 - 2026-12-02
+
+MCP safety annotations, strict read-only handler isolation, test suite, and directory compliance:
+
+- **Complete MCP tool annotations (`11/11`)**: explicitly declared boolean `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` on every tool in `server/mcp_server.py`.
+- **True zero-mutation read-only tools**: refactored `pdf_search`, `pdf_read`, `pdf_outline`, `pdf_page_image`, `pdf_notes`, and `pdf_current` to use in-memory LRU caching and read-only document resolution without writing temporary files, updating `library.json`, or making HTTP requests.
+- **Isolated destructive deletions**: moved empty Markdown file cleanup (`md.unlink`) strictly into `delete_item` (`pdf_edit_note(..., delete=True)`) and separated `append_item` (`pdf_add_note`) from `modify_item`.
+- **Resilience & directory compliance**: added in-memory token-bucket rate limiting (`PDF_READER_RATE_LIMIT`), explicit `try/except` error handling across all 11 handlers, `pyproject.toml`, `PRIVACY.md`, and end-to-end Python + Node test suites covering all 11 tools.
+
 ## v1.1.0 - 2026-11-27
 
 Multi-host expansion: native support for **DeepSeek Harness (`dsh`)**, **Claude Desktop**, and **Google Antigravity**.

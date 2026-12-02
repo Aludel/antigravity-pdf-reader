@@ -3,7 +3,7 @@
   "displayName": "PDF Reader",
   "description": "Read local PDFs side-by-side with Antigravity, Claude Desktop, and DeepSeek Harness: 4-color highlights, Night Mode, formula crop Q&A, and live Markdown / Typora sync.",
   "logo": "assets/logo.svg",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": {
     "name": "Aludel",
     "url": "https://github.com/Aludel"

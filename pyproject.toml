@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "antigravity-pdf-reader"
+version = "1.1.1"
+description = "Universal local PDF Reader plugin and MCP server for Antigravity, Claude Desktop (.mcpb), and DeepSeek Harness (dsh)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+  { name = "Aludel" }
+]
+keywords = ["mcp", "pdf", "pdf-reader", "antigravity", "claude-desktop", "deepseek-harness", "typora"]
+dependencies = [
+  "mcp>=1.26.0",
+  "pymupdf>=1.25.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/Aludel/antigravity-pdf-reader"
+Repository = "https://github.com/Aludel/antigravity-pdf-reader"
+Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
+"Privacy Policy" = "https://github.com/Aludel/antigravity-pdf-reader/blob/main/PRIVACY.md"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

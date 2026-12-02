@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://m8ven.ai/mcp/aludel/antigravity-pdf-reader?s=readme"><img src="https://m8ven.ai/badge/mcp/aludel/antigravity-pdf-reader" alt="M8ven"></a>
   <a href="https://github.com/Aludel/antigravity-pdf-reader/releases/latest"><img src="https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader?style=flat-square&color=2563eb" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0ea5e9?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
@@ -104,6 +105,7 @@ agy plugin install https://github.com/Aludel/antigravity-pdf-reader
 
 ---
 
-## 📄 开源许可
+## 🔒 隐私与开源许可
 
-插件自身代码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）保持其原有的 Apache-2.0 许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- **纯本地零外传隐私承诺**：所有 PDF 解析、页面渲染、高亮批注与问答归档均 100% 在本机完成，零遥测、零外部网络请求，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
+- **开源许可**：插件自身代码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）保持其原有的 Apache-2.0 许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [CHANGELOG.md](CHANGELOG.md)。

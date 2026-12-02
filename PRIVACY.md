@@ -1,0 +1,33 @@
+# Privacy Policy
+
+**Effective Date:** December 2, 2026
+
+`antigravity-pdf-reader` (`@aludel/pdf-reader` / `pdf_reader_mcp`) is a **100% local-first** PDF reader plugin and Model Context Protocol (MCP) server for Google Antigravity, Claude Desktop, and DeepSeek Harness (`dsh`).
+
+## 1. Data Collection & External Transmission
+
+- **Zero Telemetry or Analytics:** The plugin and MCP server do **not** collect, log, or transmit any usage telemetry, crash reports, analytics, or personal identifiers.
+- **Zero External Network Requests:** `pdf_reader_mcp` makes **no outbound internet requests**. In standalone mode (Claude Desktop / DeepSeek Harness), the embedded `pdf.js` reader binds exclusively to loopback (`127.0.0.1`) on your own machine.
+
+## 2. How Your Files & Notes Are Stored
+
+All files read or created by the plugin remain strictly on your local filesystem under your user account:
+
+- **Source PDFs:** Opened in-place from the local file paths you specify; original PDF files are never modified.
+- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside `.pdfnotes/` JSON metadata.
+- **Runtime State:** Ephemeral viewer state (`state.json`, `open_request.json`, `standalone.json`) is stored locally under the plugin's `run/` directory (or `PDF_READER_RUN_DIR`).
+
+## 3. Interaction with Your AI Host
+
+When you invoke an MCP tool (such as `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, or `pdf_notes`) or submit a question from the PDF Reader UI, the requested text snippet, metadata, or rendered page image is returned over local `stdio` to the MCP client you are actively using (e.g., Antigravity, Claude Desktop, or DeepSeek Harness). From that point onward, handling of conversation context is governed by the privacy policy of your chosen AI host and model provider.
+
+## 4. Data Deletion
+
+You have full control over all locally stored data at all times:
+
+- Delete individual highlights, notes, or Q&A entries via the reader UI or `pdf_edit_note(..., delete=True)`.
+- Remove all stored reading notes and metadata at any time by deleting `~/Documents/PDF Notes/` (or your configured `PDF_READER_NOTES_DIR`).
+
+## 5. Contact
+
+For privacy or security questions, please open an issue at <https://github.com/Aludel/antigravity-pdf-reader/issues> or see [SECURITY.md](SECURITY.md).

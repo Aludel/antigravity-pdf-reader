@@ -1,6 +1,6 @@
 {
   "name": "pdf-reader",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Interactive pdf.js reader + MCP tools for local PDFs: 4-color highlights, Night Mode, formula crop Q&A, and live Markdown / Typora sync.",
   "author": {
     "name": "Aludel",

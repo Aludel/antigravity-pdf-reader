@@ -9,6 +9,7 @@
 </p>
 
 <p align="center">
+  <a href="https://m8ven.ai/mcp/aludel/antigravity-pdf-reader?s=readme"><img src="https://m8ven.ai/badge/mcp/aludel/antigravity-pdf-reader" alt="M8ven"></a>
   <a href="https://github.com/Aludel/antigravity-pdf-reader/releases/latest"><img src="https://img.shields.io/github/v/release/Aludel/antigravity-pdf-reader?style=flat-square&color=2563eb" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0ea5e9?style=flat-square" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
@@ -132,19 +133,19 @@ unzip pdf-reader-v1.1.0.zip -d ~/.gemini/config/plugins/
 
 ## 🛠️ MCP Tools (`pdf_reader_mcp`)
 
-| Tool | Description |
-| :--- | :--- |
-| `pdf_current` | Returns active PDF, current/visible pages, text selection, `host_mode`, and any queued `pending_qa` |
-| `pdf_open` | Opens a local PDF in Antigravity's sidecar pane or launches the standalone `pdf.js` web reader |
-| `pdf_read` | Extracts text for a page spec (`"3"`, `"3-5"`, `"1,4,7-9"`, `"current"`, `"all"`) |
-| `pdf_search` | Whitespace- and hyphen-tolerant full-text search with context snippets |
-| `pdf_outline` | Reads PDF metadata and built-in bookmark hierarchy |
-| `pdf_page_image` | Renders any page to PNG (returned as an MCP `Image`) for equations, figures, tables, or scans |
-| `pdf_notes` | Lists highlights, comments, page notes, and Q&A items |
-| `pdf_add_note` | Adds a page note or draws a colored highlight directly onto the PDF |
-| `pdf_edit_note` | Updates a note's comment/color or deletes it |
-| `pdf_save_answer` | Archives the agent's answer into the PDF's Q&A tab and synced Markdown file |
-| `pdf_export_notes` | Syncs the Markdown note file (`~/Documents/PDF Notes/<Title>.md`) and opens it in Typora or Finder |
+| Tool | Safety Hints (`RO` / `Destructive`) | Description |
+| :--- | :--- | :--- |
+| `pdf_current` | Read-Only | Returns active PDF, current/visible pages, text selection, `host_mode`, and any queued `pending_qa` |
+| `pdf_open` | Write (Non-destructive) | Opens a local PDF in Antigravity's sidecar pane or launches the standalone `pdf.js` web reader |
+| `pdf_read` | Read-Only | Extracts text for a page spec (`"3"`, `"3-5"`, `"1,4,7-9"`, `"current"`, `"all"`) without modifying files |
+| `pdf_search` | Read-Only | Pure read-only whitespace- and hyphen-tolerant full-text search with context snippets |
+| `pdf_outline` | Read-Only | Reads PDF metadata and built-in bookmark hierarchy without modifying files |
+| `pdf_page_image` | Read-Only | Renders any page in memory to PNG (returned as an MCP `Image`) for equations, figures, tables, or scans |
+| `pdf_notes` | Read-Only | Lists highlights, comments, page notes, and Q&A items |
+| `pdf_add_note` | Write (Append) | Appends a page note or draws a colored highlight on the PDF and syncs Markdown notes |
+| `pdf_edit_note` | Destructive | Updates a note's comment/color or permanently deletes it (removes empty synced Markdown) |
+| `pdf_save_answer` | Destructive (Overwrite) | Writes/overwrites the archived answer for a PDF Q&A item and syncs the Markdown file |
+| `pdf_export_notes` | Destructive (Overwrite) | Syncs/overwrites the Markdown note file (`~/Documents/PDF Notes/<Title>.md`) and opens Typora or Finder |
 
 ---
 
@@ -170,6 +171,7 @@ assets/                         Logo (logo.svg, icon.png) & 5-act camera-tracked
 
 ---
 
-## 📄 License
+## 🔒 Privacy & License
 
-Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).
+- **100% Local-First Privacy**: All PDF parsing, page rendering, highlights, notes, and Q&A stay strictly on your local machine with zero telemetry and zero external network calls — see [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+- **License**: Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).

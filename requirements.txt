@@ -1,4 +1,4 @@
 # Python dependencies for the pdf_reader_mcp server (server/mcp_server.py)
-mcp
-pymupdf
+mcp>=1.26.0
+pymupdf>=1.25.0
 # pypdf works as a fallback if PyMuPDF cannot be installed (no page images then)

@@ -1,6 +1,6 @@
 {
   "name": "@aludel/pdf-reader",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Multi-host PDF Reader plugin & MCP server for DeepSeek Harness (dsh), Claude Desktop, and Antigravity",
   "type": "module",
   "main": "./integrations/deepseek-harness/index.mjs",
@@ -9,6 +9,9 @@
   },
   "bin": {
     "pdf-reader-mcp": "./bin/mcp-launcher.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/mcp_tools.test.mjs"
   },
   "keywords": [
     "deepseek-harness",
@@ -23,6 +26,7 @@
   ],
   "author": "Aludel",
   "license": "MIT",
+  "homepage": "https://github.com/Aludel/antigravity-pdf-reader",
   "repository": {
     "type": "git",
     "url": "https://github.com/Aludel/antigravity-pdf-reader"
