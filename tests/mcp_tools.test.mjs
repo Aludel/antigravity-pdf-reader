@@ -71,9 +71,19 @@ test('PRIVACY.md, SECURITY.md, LICENSE, and pyproject.toml exist and match versi
   assert.equal(pkg.version, plugin.version);
   assert.equal(pkg.version, manifest.version);
 
-  for (const doc of ['PRIVACY.md', 'SECURITY.md', 'LICENSE', 'README.md', 'pyproject.toml']) {
+  for (const doc of ['PRIVACY.md', 'SECURITY.md', 'LICENSE', 'README.md', 'pyproject.toml', 'server.json']) {
     assert.ok(existsSync(join(ROOT, doc)), `${doc} should exist`);
   }
+
+  const serverJson = JSON.parse(readFileSync(join(ROOT, 'server.json'), 'utf-8'));
+  assert.equal(serverJson.name, pkg.mcpName);
+  assert.equal(serverJson.version, pkg.version);
+  assert.ok(serverJson.description.length <= 100, 'MCP Registry description must be <= 100 chars');
+  for (const p of serverJson.packages) {
+    assert.equal(p.version, pkg.version);
+  }
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8');
+  assert.ok(readme.includes(`mcp-name: ${serverJson.name}`), 'README.md must include mcp-name marker for PyPI verification');
 });
 
 test('DeepSeek Harness Cordis plugin entry registers pdf-reader skill cleanly', async () => {

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Aludel/antigravity-pdf-reader",
+  "title": "PDF Reader — Highlights, Formula Crop Q&A & Live Typora Sync",
+  "description": "Local pdf.js reader & MCP server: 4-color highlights, formula crop Q&A, and live Typora sync.",
+  "version": "1.1.1",
+  "websiteUrl": "https://github.com/Aludel/antigravity-pdf-reader",
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/Aludel/antigravity-pdf-reader/main/assets/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/Aludel/antigravity-pdf-reader",
+    "source": "github",
+    "id": "1473235793"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@aludel/pdf-reader",
+      "version": "1.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PDF_READER_NOTES_DIR",
+          "description": "Optional directory for synced Markdown reading notes (defaults to ~/Documents/PDF Notes).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        }
+      ]
+    },
+    {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "antigravity-pdf-reader",
+      "version": "1.1.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "PDF_READER_NOTES_DIR",
+          "description": "Optional directory for synced Markdown reading notes (defaults to ~/Documents/PDF Notes).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

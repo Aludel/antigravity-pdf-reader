@@ -175,3 +175,5 @@ assets/                         Logo (logo.svg, icon.png) & 5-act camera-tracked
 
 - **100% Local-First Privacy**: All PDF parsing, page rendering, highlights, notes, and Q&A stay strictly on your local machine with zero telemetry and zero external network calls — see [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 - **License**: Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).
+
+<!-- mcp-name: io.github.Aludel/antigravity-pdf-reader -->

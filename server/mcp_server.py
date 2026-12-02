@@ -1716,5 +1716,9 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def cli_main() -> int:
+    return main(sys.argv[1:])
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(cli_main())

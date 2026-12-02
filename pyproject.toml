@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,12 +7,23 @@ name = "antigravity-pdf-reader"
 version = "1.1.1"
 description = "Universal local PDF Reader plugin and MCP server for Antigravity, Claude Desktop (.mcpb), and DeepSeek Harness (dsh)"
 readme = "README.md"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
 authors = [
   { name = "Aludel" }
 ]
-keywords = ["mcp", "pdf", "pdf-reader", "antigravity", "claude-desktop", "deepseek-harness", "typora"]
+keywords = ["mcp", "mcp-server", "pdf", "pdf-reader", "antigravity", "claude-desktop", "deepseek-harness", "typora"]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Text Processing",
+]
 dependencies = [
   "mcp>=1.26.0",
   "pymupdf>=1.25.0",
@@ -23,11 +34,18 @@ dev = [
   "pytest>=8.0.0",
 ]
 
+[project.scripts]
+antigravity-pdf-reader = "mcp_server:cli_main"
+
 [project.urls]
 Homepage = "https://github.com/Aludel/antigravity-pdf-reader"
 Repository = "https://github.com/Aludel/antigravity-pdf-reader"
 Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
 "Privacy Policy" = "https://github.com/Aludel/antigravity-pdf-reader/blob/main/PRIVACY.md"
+
+[tool.setuptools]
+package-dir = { "" = "server" }
+py-modules = ["mcp_server"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
