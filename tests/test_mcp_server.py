@@ -294,7 +294,8 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertIn("Bravo", self.srv.page_texts_readonly(doc)[0])
         self.assertIn("Bravo", self.srv.pdf_read(doc=doc["id"], pages="1"))
         self.srv.write_json_atomic(self.srv.STATE_FILE, {"doc_id": doc["id"], "page": 9})
-        self.assertIn("page 1 rendered", str(self.srv.pdf_page_image(doc=doc["id"])[0]))
+        rendered = self.srv.pdf_page_image(doc=doc["id"])
+        self.assertIn("page 1 rendered", rendered[0] if isinstance(rendered, list) else rendered)
         with self.assertRaises(self.srv.PdfError):
             self.srv.pdf_page_image(doc=doc["id"], page=9)
 

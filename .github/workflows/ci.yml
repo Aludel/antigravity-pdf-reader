@@ -29,5 +29,8 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
 
+      - name: Verify MCP runtime imports
+        run: python -c "from mcp.server.fastmcp import FastMCP, Image"
+
       - name: Run Node & Python test suites
         run: npm test
