@@ -1,0 +1,1231 @@
+#!/usr/bin/env python3
+"""Single-source-of-truth storage kernel for the pdf-reader plugin.
+
+Design constraint:
+  - Top-level imports MUST remain 100% Python standard library (NO mcp, pydantic,
+    or pymupdf at module import time) so `--stdio-worker` cold start is <20ms.
+  - Shared by `server/mcp_server.py` (in-process) and `sidecars/reader/main.mjs`
+    (via `python3 -u pdf_store.py --stdio-worker` JSON-Lines RPC).
+
+On-disk layout:
+  <NOTES_ROOT>/<md_name>                      one Typora-friendly Markdown note per PDF
+  <NOTES_ROOT>/Imported PDFs/<name>.pdf       drag-and-drop uploaded copies
+  <NOTES_ROOT>/.pdfnotes/library.json         registered PDFs + forgotten restoration map
+  <NOTES_ROOT>/.pdfnotes/docs/<id>.json       highlights / area captures / page notes / legacy Q&A
+  <NOTES_ROOT>/.pdfnotes/captures/<id>.png    saved PNG crops for `ar_...` and legacy `qa_...`
+  <NOTES_ROOT>/.pdfnotes/cache/ocr_<id>.json  macOS Vision OCR cache keyed by `fp`
+  <NOTES_ROOT>/.pdfnotes/backups/*.md         safety backups when user removes My Notes markers
+  <RUN_DIR>/state.json                        live reader state + selection + active_context
+  <RUN_DIR>/open_request.json                 "open this PDF" command file
+  <RUN_DIR>/nav_request.json                  "navigate & spotlight" command file
+  <RUN_DIR>/standalone.json                   active standalone HTTP reader {pid, port, url}
+  <RUN_DIR>/context_capture.png               currently pinned area capture PNG
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+MODULE_DIR = Path(__file__).resolve().parent
+BUNDLED_READER = MODULE_DIR / "antigravity_pdf_reader_assets"
+READER_DIR = BUNDLED_READER if BUNDLED_READER.is_dir() else MODULE_DIR.parent / "sidecars" / "reader"
+HOME = Path.home()
+
+# Mutable path globals refreshed via `refresh_paths()` (supports env overrides & test reloads).
+NOTES_ROOT: Path = HOME / "Documents" / "PDF Notes"
+DATA_DIR: Path = NOTES_ROOT / ".pdfnotes"
+DOCS_DIR: Path = DATA_DIR / "docs"
+CACHE_DIR: Path = DATA_DIR / "cache"
+BACKUP_DIR: Path = DATA_DIR / "backups"
+CAPTURES_DIR: Path = DATA_DIR / "captures"
+BIN_DIR: Path = DATA_DIR / "bin"
+IMPORT_DIR: Path = NOTES_ROOT / "Imported PDFs"
+LIBRARY_FILE: Path = DATA_DIR / "library.json"
+DEFAULT_RUN_DIR: Path = (DATA_DIR if READER_DIR == BUNDLED_READER else MODULE_DIR.parent) / "run"
+RUN_DIR: Path = DEFAULT_RUN_DIR
+STATE_FILE: Path = RUN_DIR / "state.json"
+OPEN_REQUEST_FILE: Path = RUN_DIR / "open_request.json"
+NAV_REQUEST_FILE: Path = RUN_DIR / "nav_request.json"
+STANDALONE_FILE: Path = RUN_DIR / "standalone.json"
+CONTEXT_CAPTURE_FILE: Path = RUN_DIR / "context_capture.png"
+
+
+def refresh_paths() -> None:
+    """Recompute storage & runtime paths from current environment variables."""
+    global NOTES_ROOT, DATA_DIR, DOCS_DIR, CACHE_DIR, BACKUP_DIR, CAPTURES_DIR
+    global BIN_DIR, IMPORT_DIR, LIBRARY_FILE, DEFAULT_RUN_DIR, RUN_DIR
+    global STATE_FILE, OPEN_REQUEST_FILE, NAV_REQUEST_FILE, STANDALONE_FILE, CONTEXT_CAPTURE_FILE
+
+    NOTES_ROOT = Path(os.environ.get("PDF_READER_NOTES_DIR") or (HOME / "Documents" / "PDF Notes"))
+    DATA_DIR = NOTES_ROOT / ".pdfnotes"
+    DOCS_DIR = DATA_DIR / "docs"
+    CACHE_DIR = DATA_DIR / "cache"
+    BACKUP_DIR = DATA_DIR / "backups"
+    CAPTURES_DIR = DATA_DIR / "captures"
+    BIN_DIR = DATA_DIR / "bin"
+    IMPORT_DIR = NOTES_ROOT / "Imported PDFs"
+    LIBRARY_FILE = DATA_DIR / "library.json"
+    DEFAULT_RUN_DIR = (DATA_DIR if READER_DIR == BUNDLED_READER else MODULE_DIR.parent) / "run"
+    RUN_DIR = Path(os.environ.get("PDF_READER_RUN_DIR") or DEFAULT_RUN_DIR)
+    STATE_FILE = RUN_DIR / "state.json"
+    OPEN_REQUEST_FILE = RUN_DIR / "open_request.json"
+    NAV_REQUEST_FILE = RUN_DIR / "nav_request.json"
+    STANDALONE_FILE = RUN_DIR / "standalone.json"
+    CONTEXT_CAPTURE_FILE = RUN_DIR / "context_capture.png"
+
+
+refresh_paths()
+
+COLORS = ["yellow", "red", "green", "blue"]
+COLOR_LABELS = {"yellow": "Key Point", "red": "Hard", "green": "Concept", "blue": "Question"}
+COLOR_EMOJI = {"yellow": "🟨", "red": "🟥", "green": "🟩", "blue": "🟦"}
+KINDS = {"highlight", "area", "note", "qa"}
+QA_STATUS = {"pending", "done", "error", "untracked"}
+USER_START = "<!-- My Notes:start (content between these two comment lines is preserved across syncs) -->"
+USER_END = "<!-- My Notes:end -->"
+USER_START_KEY = "<!-- My Notes:start"
+USER_END_KEY = "<!-- My Notes:end"
+
+DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
+ITEM_ID_RE = re.compile(r"^[a-z]{2}_[A-Za-z0-9_]{6,60}$")
+CAPTURE_REL_RE = re.compile(r"^\.pdfnotes/captures/(?:ar|qa)_[A-Za-z0-9_]{6,60}\.png$")
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+MAX_CAPTURE_BYTES = 12 * 1024 * 1024
+
+STRING_FIELDS = [
+    ("quote", 4000),
+    ("prefix", 64),
+    ("suffix", 64),
+    ("comment", 20000),
+    ("question", 8000),
+    ("answer", 200000),
+    ("conversation_id", 80),
+    ("answered_at", 40),
+    ("image", 500),
+]
+
+META_FIELDS = {"pages", "last_page", "meta_title", "opened_at", "pdf_offset", "page_labels"}
+
+
+class PdfError(Exception):
+    """User-facing error (message is shown to the agent or UI)."""
+
+
+# ---------------------------------------------------------------------------
+# Time, JSON, atomic file writes, and cross-process mkdir lock
+# ---------------------------------------------------------------------------
+
+
+def local_now() -> dt.datetime:
+    return dt.datetime.now().astimezone()
+
+
+def local_iso(d: dt.datetime | None = None) -> str:
+    return (d or local_now()).astimezone().isoformat(timespec="seconds")
+
+
+def local_stamp(d: dt.datetime | None = None) -> str:
+    return (d or local_now()).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def parse_iso(s: str) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00")).astimezone()
+    except Exception:
+        return None
+
+
+def read_json(path: Path, fallback: Any) -> Any:
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except Exception:
+        return fallback
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
+    tmp.write_text(text, "utf-8")
+    os.replace(tmp, path)
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def write_json_atomic(path: Path, obj: Any) -> None:
+    write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+
+
+class FileLock:
+    """Cross-process mkdir-based lock (`<target>.lock`)."""
+
+    def __init__(self, target: Path):
+        self.lock = Path(f"{target}.lock")
+
+    def __enter__(self) -> "FileLock":
+        self.lock.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.time() + 4
+        while True:
+            try:
+                os.mkdir(self.lock)
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - self.lock.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                if age > 15 or time.time() > deadline:
+                    try:
+                        os.rmdir(self.lock)
+                    except OSError:
+                        pass
+                    continue
+                time.sleep(0.015)
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            os.rmdir(self.lock)
+        except OSError:
+            pass
+
+
+def stat_sig(path: Path) -> str:
+    """Return `<size>:<mtime_ms>` matching Node's `${st.size}:${Math.floor(st.mtimeMs)}`."""
+    try:
+        st = path.stat()
+        return f"{st.st_size}:{int(st.st_mtime_ns // 1_000_000)}"
+    except OSError:
+        return "0:0"
+
+
+def stem_of(name: str) -> str:
+    return os.path.splitext(str(name or ""))[0]
+
+
+def sanitize_file_stem(name: str) -> str:
+    s = re.sub(r'[/\\:*?"<>|\x00-\x1f]', "_", str(name or ""))
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^\.+", "", s)
+    if len(s) > 80:
+        s = s[:80].strip()
+    return s or "untitled"
+
+
+def clip(s: str, n: int) -> str:
+    s = str(s or "")
+    return s[:n] + "…" if len(s) > n else s
+
+
+# ---------------------------------------------------------------------------
+# Book page <-> physical PDF page mapping
+# ---------------------------------------------------------------------------
+
+
+def get_pdf_offset(doc: dict | None) -> int:
+    """Return `pdf_offset` = physical PDF page minus book printed page (default 0)."""
+    if not isinstance(doc, dict):
+        return 0
+    try:
+        return int(doc.get("pdf_offset") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def format_book_page(pdf_page: int, doc: dict | None = None) -> str:
+    """Map 1-based physical `pdf_page` to printed book page label string."""
+    p = int(pdf_page)
+    offset = get_pdf_offset(doc)
+    labels = (doc or {}).get("page_labels") if isinstance(doc, dict) else None
+    label = ""
+    if isinstance(labels, list) and 1 <= p <= len(labels):
+        label = str(labels[p - 1] or "").strip()
+    elif isinstance(labels, dict):
+        label = str(labels.get(str(p)) or labels.get(p) or "").strip()
+    if offset != 0:
+        book_num = p - offset
+        if book_num > 0:
+            return str(book_num)
+        if label:
+            return label
+        return f"前言 p.{p}"
+    if label:
+        return label
+    return str(p)
+
+
+def book_to_pdf_page(book_page: int, doc: dict | None = None) -> int:
+    """Convert printed book page number to 1-based physical PDF page number."""
+    return int(book_page) + get_pdf_offset(doc)
+
+
+def page_header(pdf_page: int, doc: dict | None = None) -> str:
+    """Return canonical page heading for `pdf_read`."""
+    offset = get_pdf_offset(doc)
+    if offset != 0:
+        bp = format_book_page(pdf_page, doc)
+        if bp.startswith("前言"):
+            return f"=== Page {pdf_page} ({bp}) ==="
+        return f"=== Page {pdf_page} (Book p. {bp}) ==="
+    return f"=== Page {pdf_page} ==="
+
+
+# ---------------------------------------------------------------------------
+# Library management (documents, fingerprints, legacy restoration)
+# ---------------------------------------------------------------------------
+
+
+def normalize_input_path(value: str) -> str:
+    p = str(value or "").strip()
+    if not p:
+        raise PdfError("Missing PDF path")
+    if p.lower().startswith("file://"):
+        p = urllib.parse.unquote(urllib.parse.urlparse(p).path)
+    if p == "~" or p.startswith("~/"):
+        p = str(HOME) + p[1:]
+    if not os.path.isabs(p):
+        raise PdfError(f"Absolute path required: {p}")
+    return p
+
+
+def fingerprint(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def match_doc(docs: list[dict], path: str, fp: str) -> dict | None:
+    for doc in docs:
+        if doc.get("path") == path:
+            return doc
+    for doc in docs:
+        if doc.get("fp") == fp:
+            return doc
+    # A legacy 12-char SHA-1 prefix is only a lookup hint; verify full content before sharing notes.
+    legacy = [d for d in docs if len(str(d.get("fp") or "")) == 12 and d.get("path")]
+    if legacy:
+        with open(path, "rb") as f:
+            prefix = hashlib.sha1(f.read(262144)).hexdigest()[:12]
+        for doc in legacy:
+            if doc["fp"] != prefix:
+                continue
+            try:
+                if fingerprint(doc["path"]) == fp:
+                    return doc
+            except OSError:
+                continue
+    return None
+
+
+def looks_like_pdf(path: str) -> bool:
+    with open(path, "rb") as f:
+        return b"%PDF-" in f.read(1024)
+
+
+def validate_local_pdf(value: str) -> tuple[str, os.stat_result, str]:
+    p = normalize_input_path(value)
+    if not os.path.exists(p):
+        raise PdfError(f"File not found: {p}")
+    p = os.path.realpath(p)
+    if not os.path.isfile(p):
+        raise PdfError(f"Not a file: {p}")
+    if not looks_like_pdf(p):
+        raise PdfError(f"Not a valid PDF file: {os.path.basename(p)}")
+    return p, os.stat(p), fingerprint(p)
+
+
+def load_library() -> dict:
+    raw = read_json(LIBRARY_FILE, None)
+    docs = raw.get("docs") if isinstance(raw, dict) and isinstance(raw.get("docs"), dict) else {}
+    forgotten = raw.get("forgotten") if isinstance(raw, dict) else None
+    return {"version": 1, "docs": docs, "forgotten": forgotten if isinstance(forgotten, dict) else {}}
+
+
+def save_library(lib: dict) -> None:
+    write_json_atomic(
+        LIBRARY_FILE,
+        {
+            "version": 1,
+            "updated_at": local_iso(),
+            "docs": lib["docs"],
+            "forgotten": lib.get("forgotten", {}),
+        },
+    )
+
+
+def new_doc_id(lib: dict, fp: str) -> str:
+    for key, record in lib["forgotten"].items():
+        if isinstance(record, dict) and record.get("fp") == fp and key not in lib["docs"]:
+            return key
+    base = fp[:24]
+    doc_id = base
+    i = 1
+    while doc_id in lib["docs"] or doc_id in lib["forgotten"]:
+        doc_id = f"{base}{i}"
+        i += 1
+    return doc_id
+
+
+def unique_md_name(lib: dict, stem: str, doc_id: str) -> str:
+    base = sanitize_file_stem(stem)
+    used = {d.get("md_name") for d in lib["docs"].values() if isinstance(d, dict) and d.get("id") != doc_id}
+    used.update(d.get("md_name") for d in lib["forgotten"].values() if isinstance(d, dict))
+    name = f"{base}.md"
+    return f"{base} ({doc_id[:6]}).md" if name in used else name
+
+
+def public_doc(doc: dict | None) -> dict | None:
+    if not doc:
+        return None
+    out = dict(doc)
+    out.setdefault("pages", 0)
+    out.setdefault("last_page", 1)
+    out.setdefault("opened_at", "")
+    out.setdefault("md_name", "")
+    out.setdefault("counts", {"highlights": 0, "areas": 0, "notes": 0, "questions": 0})
+    out["pdf_offset"] = get_pdf_offset(doc)
+    out["missing"] = not os.path.exists(str(doc.get("path") or ""))
+    return out
+
+
+def register_doc(value: str, touch: bool = True) -> dict:
+    p, st, fp = validate_local_pdf(value)
+    with FileLock(LIBRARY_FILE):
+        lib = load_library()
+        docs = list(lib["docs"].values())
+        doc = match_doc(docs, p, fp)
+        now = local_iso()
+        if doc is None:
+            doc_id = new_doc_id(lib, fp)
+            restored = lib["forgotten"].pop(doc_id, {})
+            name = os.path.basename(p)
+            doc = {
+                "id": doc_id,
+                "fp": fp,
+                "path": p,
+                "name": name,
+                "title": stem_of(name),
+                "pages": 0,
+                "size": st.st_size,
+                "mtime": int(st.st_mtime),
+                "added_at": now,
+                "opened_at": now,
+                "last_page": 1,
+                "pdf_offset": int(restored.get("pdf_offset") or 0) if isinstance(restored, dict) else 0,
+                "md_name": (restored.get("md_name") if isinstance(restored, dict) else None)
+                or unique_md_name(lib, stem_of(name), doc_id),
+                "counts": {"highlights": 0, "areas": 0, "notes": 0, "questions": 0},
+            }
+            if restored:
+                doc["counts"] = count_items(load_items(doc_id))
+            lib["docs"][doc_id] = doc
+        else:
+            if doc.get("fp") != fp:
+                doc["pages"] = 0
+                doc["last_page"] = 1
+                doc.pop("meta_title", None)
+                doc.pop("page_labels", None)
+            doc["path"] = p
+            doc["name"] = os.path.basename(p)
+            doc["fp"] = fp
+            doc["size"] = st.st_size
+            doc["mtime"] = int(st.st_mtime)
+            doc.setdefault("pdf_offset", 0)
+            if not doc.get("md_name"):
+                doc["md_name"] = unique_md_name(lib, stem_of(doc["name"]), doc["id"])
+            if touch:
+                doc["opened_at"] = now
+        save_library(lib)
+        return dict(doc)
+
+
+def get_doc(doc_id: str) -> dict | None:
+    d = load_library()["docs"].get(str(doc_id or ""))
+    return dict(d) if d else None
+
+
+def list_docs() -> list[dict]:
+    docs = list(load_library()["docs"].values())
+    docs.sort(key=lambda d: str(d.get("opened_at") or ""), reverse=True)
+    return [public_doc(d) for d in docs if isinstance(d, dict)]  # type: ignore[misc]
+
+
+def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | None:
+    """Update allowed document metadata fields (including `pdf_offset` & `page_labels`).
+
+    If `fp` is provided (not None), the update only applies when `doc["fp"] == fp`.
+    """
+    with FileLock(LIBRARY_FILE):
+        lib = load_library()
+        doc = lib["docs"].get(str(doc_id or ""))
+        if not doc:
+            return None
+        if fp is not None and doc.get("fp") != fp:
+            return None
+        for k, v in (patch or {}).items():
+            if k not in META_FIELDS:
+                continue
+            if k == "pages":
+                try:
+                    n = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if n >= 0:
+                    doc["pages"] = n
+                    if n > 0:
+                        doc["last_page"] = max(1, min(int(doc.get("last_page") or 1), n))
+            elif k == "last_page":
+                try:
+                    n = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if n >= 1:
+                    doc["last_page"] = n
+            elif k == "pdf_offset":
+                try:
+                    n = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if -50000 <= n <= 50000:
+                    doc["pdf_offset"] = n
+            elif k == "page_labels":
+                if v is None:
+                    doc.pop("page_labels", None)
+                elif isinstance(v, list):
+                    doc["page_labels"] = [str(x or "")[:32] for x in v[:10000]]
+            elif k in ("meta_title", "opened_at"):
+                doc[k] = str(v if v is not None else "")[:300]
+        save_library(lib)
+        return dict(doc)
+
+
+def save_doc_page_count(doc_id: str, pages: int, fp: str) -> dict | None:
+    if pages < 0:
+        return None
+    return update_doc_meta(doc_id, {"pages": pages}, fp=fp)
+
+
+def forget_doc(doc_id: str) -> bool:
+    with FileLock(LIBRARY_FILE):
+        lib = load_library()
+        doc = lib["docs"].get(str(doc_id or ""))
+        if not doc:
+            return False
+        fp = str(doc.get("fp") or "")
+        if len(fp) != 64 and doc.get("path") and os.path.exists(doc["path"]):
+            fp = fingerprint(doc["path"])
+        lib["forgotten"][doc_id] = {
+            "fp": fp,
+            "md_name": doc.get("md_name"),
+            "pdf_offset": get_pdf_offset(doc),
+        }
+        del lib["docs"][doc_id]
+        save_library(lib)
+        return True
+
+
+# ---------------------------------------------------------------------------
+# Annotations (highlights, area captures, page notes, legacy Q&A)
+# ---------------------------------------------------------------------------
+
+
+def doc_file(doc_id: str) -> Path:
+    if not DOC_ID_RE.match(str(doc_id or "")):
+        raise PdfError("Invalid doc_id")
+    return DOCS_DIR / f"{doc_id}.json"
+
+
+def load_items(doc_id: str) -> list[dict]:
+    raw = read_json(doc_file(doc_id), None)
+    items = raw.get("items") if isinstance(raw, dict) else None
+    return items if isinstance(items, list) else []
+
+
+def save_items(doc_id: str, items: list[dict]) -> None:
+    write_json_atomic(doc_file(doc_id), {"doc_id": doc_id, "updated_at": local_iso(), "items": items})
+
+
+def items_sig(doc_id: str) -> str:
+    return stat_sig(doc_file(doc_id))
+
+
+def new_item_id(kind: str) -> str:
+    if kind == "qa":
+        prefix = "qa"
+    elif kind == "note":
+        prefix = "nt"
+    elif kind == "area":
+        prefix = "ar"
+    else:
+        prefix = "hl"
+    return f"{prefix}_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
+
+
+def _round4(v: float) -> float:
+    return round(v, 4)
+
+
+def _clamp01(v: float) -> float:
+    return min(1.0, max(0.0, v))
+
+
+def clean_rects(rects: Any) -> list[list[float]]:
+    if not isinstance(rects, list):
+        return []
+    out: list[list[float]] = []
+    for r in rects[:300]:
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        try:
+            x, y, w, h = (float(r[0]), float(r[1]), float(r[2]), float(r[3]))
+        except (TypeError, ValueError):
+            continue
+        if not all(v == v and abs(v) != float("inf") for v in (x, y, w, h)):
+            continue
+        if w <= 0.0 or h <= 0.0:
+            continue
+        out.append([_round4(_clamp01(x)), _round4(_clamp01(y)), _round4(min(w, 1.0)), _round4(min(h, 1.0))])
+    return out
+
+
+def save_capture_png(item_id: str, data_or_base64: bytes | str) -> str:
+    """Validate and atomically save a PNG capture to `.pdfnotes/captures/<id>.png`."""
+    sid = str(item_id or "")
+    if not ITEM_ID_RE.match(sid) or not (sid.startswith("ar_") or sid.startswith("qa_")):
+        raise PdfError("Invalid capture item id (must start with ar_ or qa_)")
+    if isinstance(data_or_base64, (bytes, bytearray)):
+        buf = bytes(data_or_base64)
+    else:
+        raw = re.sub(r"^data:image/png;base64,", "", str(data_or_base64 or ""), flags=re.I).strip()
+        try:
+            buf = base64.b64decode(raw, validate=False)
+        except Exception as exc:
+            raise PdfError("Capture image is not valid base64") from exc
+    if len(buf) < 24 or not buf.startswith(PNG_SIG):
+        raise PdfError("Capture is not a valid PNG image")
+    if len(buf) > MAX_CAPTURE_BYTES:
+        raise PdfError("Capture image exceeds 12 MB")
+    rel = f".pdfnotes/captures/{sid}.png"
+    abs_path = NOTES_ROOT / rel
+    write_bytes_atomic(abs_path, buf)
+    return rel
+
+
+def capture_abs_path(rel: str) -> Path | None:
+    s = str(rel or "").strip()
+    if not CAPTURE_REL_RE.match(s):
+        return None
+    return NOTES_ROOT / s
+
+
+def sanitize_item(patch: dict, existing: dict | None = None, author: str = "user") -> dict:
+    base = dict(existing or {})
+    kind = (
+        base.get("kind")
+        if base.get("kind") in KINDS
+        else patch.get("kind")
+        if patch.get("kind") in KINDS
+        else "highlight"
+    )
+    item = {**base, "kind": kind}
+    item["id"] = base.get("id") or (patch["id"] if ITEM_ID_RE.match(str(patch.get("id") or "")) else new_item_id(kind))
+    if "page" in patch or not item.get("page"):
+        try:
+            pg = int(patch.get("page"))  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            pg = 0
+        item["page"] = pg if pg > 0 else (item.get("page") or 1)
+    if "color" in patch or not item.get("color"):
+        item["color"] = (
+            patch.get("color")
+            if patch.get("color") in COLORS
+            else (item.get("color") or ("blue" if kind == "qa" else "yellow"))
+        )
+    for key, limit in STRING_FIELDS:
+        if key in patch:
+            item[key] = str(patch.get(key) or "")[:limit]
+    if "rects" in patch:
+        item["rects"] = clean_rects(patch.get("rects"))
+        if patch.get("anchor_fp"):
+            item["anchor_fp"] = str(patch["anchor_fp"])[:80]
+    if patch.get("answer_status") in QA_STATUS:
+        item["answer_status"] = patch["answer_status"]
+    now = local_iso()
+    created_hint = (
+        patch.get("created_at")
+        if isinstance(patch.get("created_at"), str) and re.match(r"^\d{4}-\d{2}-\d{2}T", patch["created_at"])
+        else ""
+    )
+    item["created_at"] = base.get("created_at") or created_hint or now
+    item["updated_at"] = now
+    item["author"] = base.get("author") or ("agent" if patch.get("author") == "agent" else author)
+    item.setdefault("quote", "")
+    item.setdefault("comment", "")
+    if not isinstance(item.get("rects"), list):
+        item["rects"] = []
+    if kind == "qa":
+        item.setdefault("question", "")
+        item.setdefault("answer", "")
+        item.setdefault("answer_status", "pending")
+    return item
+
+
+def validate_item(item: dict) -> None:
+    kind = item.get("kind")
+    if kind == "highlight" and not str(item.get("quote") or "").strip() and not item.get("rects"):
+        raise PdfError("Highlight requires quoted text or region")
+    if kind == "area" and not item.get("rects") and not str(item.get("image") or "").strip():
+        raise PdfError("Area note requires bbox rects or capture image")
+    if kind == "note" and not str(item.get("comment") or "").strip():
+        raise PdfError("Page note comment is empty")
+    if kind == "qa" and not str(item.get("question") or "").strip():
+        raise PdfError("Question is empty")
+
+
+def count_items(items: list[dict]) -> dict:
+    counts = {"highlights": 0, "areas": 0, "notes": 0, "questions": 0}
+    for it in items:
+        k = it.get("kind")
+        if k == "highlight":
+            counts["highlights"] += 1
+        elif k == "area":
+            counts["areas"] += 1
+        elif k == "note":
+            counts["notes"] += 1
+        elif k == "qa":
+            counts["questions"] += 1
+    return counts
+
+
+def after_items_changed(doc_id: str) -> None:
+    items = load_items(doc_id)
+    with FileLock(LIBRARY_FILE):
+        lib = load_library()
+        if doc_id in lib["docs"]:
+            lib["docs"][doc_id]["counts"] = count_items(items)
+            save_library(lib)
+    try:
+        write_markdown(doc_id)
+    except Exception as exc:  # never fail a tool because of the Markdown mirror
+        print(f"[pdf-reader] markdown sync failed: {exc}", file=sys.stderr)
+
+
+def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
+    """Append a new highlight, area capture, or page note without modifying/deleting existing items."""
+    with FileLock(doc_file(doc_id)):
+        items = load_items(doc_id)
+        item = sanitize_item(patch, None, author=author)
+        validate_item(item)
+        items.append(item)
+        save_items(doc_id, items)
+    after_items_changed(doc_id)
+    return item
+
+
+def upsert_item(doc_id: str, patch: dict, author: str = "user", image_base64: str | None = None) -> dict:
+    """Create or update one item (used by frontend RPC; supports undo recreation and area captures)."""
+    p = dict(patch or {})
+    img_b64 = image_base64 or p.pop("image_base64", None) or p.pop("image_data_url", None)
+    if img_b64:
+        kind = p.get("kind") if p.get("kind") in KINDS else "area"
+        item_id = p.get("id") if ITEM_ID_RE.match(str(p.get("id") or "")) else new_item_id(kind)
+        if not (str(item_id).startswith("ar_") or str(item_id).startswith("qa_")):
+            item_id = new_item_id("qa" if kind == "qa" else "area")
+        p["id"] = item_id
+        p["image"] = save_capture_png(item_id, img_b64)
+    with FileLock(doc_file(doc_id)):
+        items = load_items(doc_id)
+        idx = next((i for i, x in enumerate(items) if p.get("id") and x.get("id") == p.get("id")), -1)
+        item = sanitize_item(p, items[idx] if idx >= 0 else None, author=author)
+        validate_item(item)
+        if idx >= 0:
+            items[idx] = item
+        else:
+            items.append(item)
+        save_items(doc_id, items)
+    after_items_changed(doc_id)
+    return item
+
+
+def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -> dict:
+    """Update an existing item in place."""
+    with FileLock(doc_file(doc_id)):
+        items = load_items(doc_id)
+        idx = next((i for i, x in enumerate(items) if x.get("id") == item_id), -1)
+        if idx < 0:
+            raise PdfError(f"Note not found: {item_id}")
+        item = sanitize_item({**patch, "id": item_id}, items[idx], author=author)
+        validate_item(item)
+        items[idx] = item
+        save_items(doc_id, items)
+    after_items_changed(doc_id)
+    return item
+
+
+def delete_item(doc_id: str, item_id: str) -> dict | None:
+    """Delete an existing item and unlink the auto-generated Markdown file if completely empty."""
+    remaining_count = 0
+    with FileLock(doc_file(doc_id)):
+        items = load_items(doc_id)
+        idx = next((i for i, x in enumerate(items) if x.get("id") == item_id), -1)
+        if idx < 0:
+            return None
+        gone = items.pop(idx)
+        remaining_count = len(items)
+        save_items(doc_id, items)
+    after_items_changed(doc_id)
+    if remaining_count == 0:
+        doc = get_doc(doc_id)
+        if doc:
+            md = markdown_path(doc)
+            if md.exists():
+                ext = extract_user_section(md.read_text("utf-8"))
+                if ext is not None and not ext.strip():
+                    md.unlink(missing_ok=True)
+    return gone
+
+
+def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
+    """Save automatically computed viewer rects for a highlight, bound to a specific PDF `fp`."""
+    with FileLock(LIBRARY_FILE):
+        doc = get_doc(doc_id)
+        if not fp or not doc or doc.get("fp") != fp:
+            return False
+        with FileLock(doc_file(doc_id)):
+            items = load_items(doc_id)
+            item = next((entry for entry in items if entry.get("id") == item_id), None)
+            if not item:
+                return False
+            if item.get("rects") and (not item.get("anchor_fp") or item.get("anchor_fp") == fp):
+                return False
+            geometry = clean_rects(rects)
+            if not geometry:
+                return False
+            item["rects"] = geometry
+            item["anchor_fp"] = fp
+            save_items(doc_id, items)
+            return True
+
+
+# ---------------------------------------------------------------------------
+# Read-only OCR cache lookup (zero disk writes)
+# ---------------------------------------------------------------------------
+
+
+def ocr_cache_file(doc_id: str) -> Path:
+    if not DOC_ID_RE.match(str(doc_id or "")):
+        raise PdfError("Invalid doc_id")
+    return CACHE_DIR / f"ocr_{doc_id}.json"
+
+
+def read_ocr_cache_page(doc_id: str, page: int, fp: str | None = None) -> dict:
+    """Pure read-only lookup of cached macOS Vision OCR data for one page."""
+    if not DOC_ID_RE.match(str(doc_id or "")):
+        return {"blocks": [], "text": "", "cached": False}
+    raw = read_json(ocr_cache_file(doc_id), None)
+    if not isinstance(raw, dict):
+        return {"blocks": [], "text": "", "cached": False}
+    if fp and raw.get("fp") != fp:
+        return {"blocks": [], "text": "", "cached": False}
+    pages = raw.get("pages")
+    if not isinstance(pages, dict):
+        return {"blocks": [], "text": "", "cached": False}
+    entry = pages.get(str(int(page)))
+    if not isinstance(entry, dict):
+        return {"blocks": [], "text": "", "cached": False}
+    blocks = entry.get("blocks") if isinstance(entry.get("blocks"), list) else []
+    text = str(entry.get("text") or "")
+    return {"blocks": blocks, "text": text, "cached": True}
+
+
+# ---------------------------------------------------------------------------
+# Markdown notes rendering & sync
+# ---------------------------------------------------------------------------
+
+
+def one_line(s: Any) -> str:
+    return re.sub(r"\s+", " ", str(s if s is not None else "")).strip()
+
+
+def yaml_str(s: Any) -> str:
+    t = re.sub(r"[\r\n]+", " ", str(s if s is not None else ""))
+    return '"' + t.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def file_url(path: str) -> str:
+    return "file://" + urllib.parse.quote(str(path or ""), safe=";,/:@&=+$!*'")
+
+
+def link_text(s: str) -> str:
+    return re.sub(r"([\[\]])", r"\\\1", str(s or ""))
+
+
+def split_lines(text: Any) -> list[str]:
+    t = re.sub(r"\r\n?", "\n", str(text if text is not None else ""))
+    t = re.sub(r"^\n+|\n+$", "", t)
+    return t.split("\n")
+
+
+def item_top(it: dict) -> float:
+    rects = it.get("rects")
+    if isinstance(rects, list) and rects:
+        return min(float(r[1]) if isinstance(r, list) and len(r) > 1 else 0.0 for r in rects)
+    return 2.0
+
+
+def sort_items(items: list[dict]) -> list[dict]:
+    def page_of(it: dict) -> float:
+        try:
+            return float(it.get("page") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    return sorted(
+        items,
+        key=lambda it: (page_of(it), item_top(it), str(it.get("created_at") or ""), str(it.get("id") or "")),
+    )
+
+
+def render_item(it: dict) -> list[str]:
+    out: list[str] = []
+    kind = it.get("kind")
+    if kind == "note":
+        first, *rest = split_lines(it.get("comment"))
+        out.append(f"- 📝 **Page Note**: {first.strip()}")
+        out.extend(f"  {l.rstrip()}" if l.strip() else "" for l in rest)
+        return out
+    if kind == "qa":
+        out.append(f"- ❓ **Q**: {one_line(it.get('question'))}")
+        quote = one_line(it.get("quote"))
+        if quote:
+            out.append(f'  > Quote: "{quote[:300] + "…" if len(quote) > 300 else quote}"')
+            out.append("  >")
+        image = one_line(it.get("image"))
+        if image:
+            out.append(f"  > ![Captured region]({image})")
+            out.append("  >")
+        status = it.get("answer_status") or "pending"
+        if status == "done" and str(it.get("answer") or "").strip():
+            out.append("  > **A**:")
+            out.extend(f"  > {l.rstrip()}" if l.strip() else "  >" for l in split_lines(it.get("answer")))
+        elif status == "error":
+            out.append("  > ⚠️ Answer could not be synced; check the conversation.")
+        elif status in ("untracked", "done"):
+            out.append("  > (See conversation for answer)")
+        else:
+            out.append("  > ⏳ Waiting for answer…")
+        return out
+    if kind == "area":
+        color = it.get("color") if it.get("color") in COLORS else "yellow"
+        out.append(f"- {COLOR_EMOJI[color]} **{COLOR_LABELS[color]} (Area)**:")
+        image = one_line(it.get("image"))
+        if image:
+            out.append(f"  ![Area capture]({image})")
+        quote = one_line(it.get("quote"))
+        if quote:
+            out.append(f"  > {quote}")
+        if str(it.get("comment") or "").strip():
+            first, *rest = split_lines(it.get("comment"))
+            out.append(f"  - 💬 {first.strip()}")
+            out.extend(f"    {l.rstrip()}" if l.strip() else "" for l in rest)
+        return out
+    color = it.get("color") if it.get("color") in COLORS else "yellow"
+    quote = one_line(it.get("quote"))
+    out.append(f"- {COLOR_EMOJI[color]} **{COLOR_LABELS[color]}**: {'==' + quote + '==' if quote else '(Region highlight)'}")
+    if str(it.get("comment") or "").strip():
+        first, *rest = split_lines(it.get("comment"))
+        out.append(f"  - 💬 {first.strip()}")
+        out.extend(f"    {l.rstrip()}" if l.strip() else "" for l in rest)
+    return out
+
+
+def extract_user_section(text: str) -> str | None:
+    s = str(text or "")
+    a = s.find(USER_START_KEY)
+    if a < 0:
+        return None
+    line_end = s.find("\n", a)
+    if line_end < 0:
+        return None
+    b = s.find(USER_END_KEY, line_end)
+    if b < 0:
+        return None
+    return re.sub(r"^\n+|\s+$", "", s[line_end + 1 : b])
+
+
+def render_markdown(doc: dict, items: list[dict], user_section: str = "", now: dt.datetime | None = None) -> str:
+    stamp = local_stamp(now)
+    title = doc.get("title") or stem_of(doc.get("name", "")) or doc.get("id", "")
+    c = count_items(items)
+    try:
+        pages = int(doc.get("pages") or 0)
+    except (TypeError, ValueError):
+        pages = 0
+    pages_part = f"{pages} pages · " if pages > 0 else ""
+    areas_part = f"{c['areas']} areas · " if c["areas"] > 0 else ""
+    offset = get_pdf_offset(doc)
+    lines = [
+        "---",
+        f"title: {yaml_str(title)}",
+        f"source_pdf: {yaml_str(doc.get('path') or '')}",
+        f"doc_id: {yaml_str(doc.get('id'))}",
+        f"pages: {pages}",
+        f"highlights: {c['highlights']}",
+        *([] if c["areas"] == 0 else [f"areas: {c['areas']}"]),
+        f"page_notes: {c['notes']}",
+        f"questions: {c['questions']}",
+        *([] if offset == 0 else [f"pdf_offset: {offset}"]),
+        f"updated: {yaml_str(stamp)}",
+        "note_type: pdf_reading_notes",
+        "---",
+        "",
+        f"# 📄 {title} · Reading Notes",
+        "",
+        f"> Source: [{link_text(doc.get('name') or title)}]({file_url(doc.get('path') or '')}) · {pages_part}"
+        f"{c['highlights']} highlights · {areas_part}{c['notes']} page notes · {c['questions']} Q&A · Updated {stamp}",
+        "> Auto-generated and synced live by the Antigravity PDF Reader plugin. Write your own summary between the `My Notes` markers below; it is preserved on every sync.",
+        "",
+        USER_START,
+        re.sub(r"^\n+|\s+$", "", str(user_section or "")),
+        USER_END,
+    ]
+    cur_page = None
+    for it in sort_items(items):
+        if it.get("page") != cur_page:
+            cur_page = it.get("page")
+            if offset != 0 and cur_page is not None:
+                bp = format_book_page(int(cur_page), doc)
+                heading = f"## Page {cur_page} ({bp})" if bp.startswith("前言") else f"## Page {cur_page} (Book p. {bp})"
+            else:
+                heading = f"## Page {cur_page}"
+            lines.extend(["", heading, ""])
+        lines.extend(render_item(it))
+    return re.sub(r"\s+$", "", "\n".join(lines)) + "\n"
+
+
+def markdown_path(doc: dict) -> Path:
+    return NOTES_ROOT / (doc.get("md_name") or f"{sanitize_file_stem(stem_of(doc.get('name', '')))}.md")
+
+
+def write_markdown(doc_id: str, now: dt.datetime | None = None) -> Path | None:
+    """Regenerate the Markdown note for `doc_id` without ever unlinking files."""
+    doc = get_doc(doc_id)
+    if not doc:
+        return None
+    items = load_items(doc_id)
+    md = markdown_path(doc)
+    existing = md.read_text("utf-8") if md.exists() else None
+    user = ""
+    if existing is not None:
+        ext = extract_user_section(existing)
+        if ext is None:
+            write_text_atomic(BACKUP_DIR / f"{md.stem}.{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.md", existing)
+        else:
+            user = ext
+    if not items and not user.strip():
+        return None
+    write_text_atomic(md, render_markdown(doc, items, user, now))
+    return md
+
+
+def save_upload(name: str, data_base64: str) -> dict:
+    """Save an uploaded PDF into `Imported PDFs` (deduplicating identical bytes) and register it."""
+    try:
+        buf = base64.b64decode(str(data_base64 or ""), validate=False)
+    except Exception as exc:
+        raise PdfError("Uploaded PDF payload is not valid base64") from exc
+    if len(buf) < 16 or b"%PDF-" not in buf[:1024]:
+        raise PdfError("Dropped file is not a valid PDF")
+    base_name = os.path.basename(str(name or "document.pdf"))
+    stem = sanitize_file_stem(re.sub(r"\.pdf$", "", base_name, flags=re.I))
+    IMPORT_DIR.mkdir(parents=True, exist_ok=True)
+    target = IMPORT_DIR / f"{stem}.pdf"
+    i = 2
+    while target.exists():
+        try:
+            if target.read_bytes() == buf:
+                break
+        except OSError:
+            pass
+        target = IMPORT_DIR / f"{stem} ({i}).pdf"
+        i += 1
+    if not target.exists():
+        write_bytes_atomic(target, buf)
+    doc = register_doc(str(target))
+    return {"doc": public_doc(doc), "savedAs": str(target), "name": target.name}
+
+
+# ---------------------------------------------------------------------------
+# JSON-Lines stdio RPC worker (`python3 -u pdf_store.py --stdio-worker`)
+# ---------------------------------------------------------------------------
+
+
+def _require_doc(doc_id: str) -> dict:
+    doc = get_doc(doc_id)
+    if not doc:
+        raise PdfError("Document not found in library; please reopen the PDF")
+    return doc
+
+
+def _dispatch_rpc(method: str, params: dict) -> Any:
+    p = params if isinstance(params, dict) else {}
+
+    if method == "list_docs":
+        return {"docs": list_docs(), "notesRoot": str(NOTES_ROOT)}
+
+    if method == "get_doc":
+        return {"doc": public_doc(get_doc(str(p.get("doc") or "")))}
+
+    if method == "register_doc":
+        touch = bool(p.get("touch", True))
+        path = str(p.get("path") or "").strip()
+        if not path and p.get("doc"):
+            existing = _require_doc(str(p.get("doc")))
+            path = existing["path"]
+        doc = register_doc(path, touch=touch)
+        return {"doc": public_doc(doc)}
+
+    if method == "update_doc":
+        doc_id = str(p.get("doc") or "")
+        fp = p.get("fp") if "fp" in p else None
+        patch = p.get("patch") if isinstance(p.get("patch"), dict) else {
+            k: p[k] for k in META_FIELDS if k in p
+        }
+        updated = update_doc_meta(doc_id, patch, fp=str(fp) if fp is not None else None)
+        return {"doc": public_doc(updated)}
+
+    if method == "forget_doc":
+        return {"ok": forget_doc(str(p.get("doc") or ""))}
+
+    if method == "load_doc_bundle":
+        doc = _require_doc(str(p.get("doc") or ""))
+        md = markdown_path(doc)
+        return {
+            "doc": public_doc(doc),
+            "items": load_items(doc["id"]),
+            "sig": items_sig(doc["id"]),
+            "mdPath": str(md) if md.exists() else "",
+        }
+
+    if method == "load_items":
+        doc_id = str(p.get("doc") or "")
+        return {"items": load_items(doc_id), "sig": items_sig(doc_id)}
+
+    if method == "upsert_item":
+        doc = _require_doc(str(p.get("doc") or ""))
+        raw_item = p.get("item") if isinstance(p.get("item"), dict) else {}
+        img_b64 = p.get("image_base64")
+        item = upsert_item(
+            doc["id"],
+            raw_item,
+            author=str(raw_item.get("author") or "user"),
+            image_base64=str(img_b64) if img_b64 else None,
+        )
+        return {"item": item, "sig": items_sig(doc["id"])}
+
+    if method == "delete_item":
+        doc = _require_doc(str(p.get("doc") or ""))
+        gone = delete_item(doc["id"], str(p.get("id") or ""))
+        return {"item": gone, "sig": items_sig(doc["id"])}
+
+    if method == "save_anchor":
+        ok = save_anchor(
+            str(p.get("doc") or ""),
+            str(p.get("fp") or ""),
+            str(p.get("id") or ""),
+            p.get("rects"),
+        )
+        return {"ok": ok}
+
+    if method == "write_markdown":
+        doc = _require_doc(str(p.get("doc") or ""))
+        md = write_markdown(doc["id"])
+        return {"path": str(md) if md else ""}
+
+    if method == "export_annotated_pdf":
+        doc = _require_doc(str(p.get("doc") or ""))
+        if str(MODULE_DIR) not in sys.path:
+            sys.path.insert(0, str(MODULE_DIR))
+        import pdf_layout  # lazy import to keep cold start <20ms
+
+        dest = pdf_layout.export_annotated_pdf(
+            doc,
+            load_items(doc["id"]),
+            output_path=str(p.get("output_path") or ""),
+        )
+        return {"path": str(dest)}
+
+    if method == "read_ocr_cache":
+        doc_id = str(p.get("doc") or "")
+        doc = get_doc(doc_id)
+        try:
+            page = int(p.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        fp = doc.get("fp") if doc else None
+        return read_ocr_cache_page(doc_id, page, fp=fp)
+
+    if method == "read_native_annots":
+        doc = _require_doc(str(p.get("doc") or ""))
+        if str(MODULE_DIR) not in sys.path:
+            sys.path.insert(0, str(MODULE_DIR))
+        import pdf_layout  # lazy import to keep cold start <20ms
+
+        items = pdf_layout.read_native_annots(doc["path"])
+        return {"items": items}
+
+    if method == "save_upload":
+        return save_upload(str(p.get("name") or "document.pdf"), str(p.get("data_base64") or ""))
+
+    raise PdfError(f"Unknown RPC method: {method}")
+
+
+def run_stdio_worker() -> int:
+    """Line-delimited JSON RPC loop on stdin/stdout."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id: Any = None
+        try:
+            req = json.loads(line)
+            if not isinstance(req, dict):
+                raise PdfError("RPC request must be a JSON object")
+            req_id = req.get("id")
+            method = str(req.get("method") or "")
+            params = req.get("params") if isinstance(req.get("params"), dict) else {}
+            result = _dispatch_rpc(method, params)
+            resp = {"id": req_id, "ok": True, "result": result}
+        except Exception as exc:
+            resp = {"id": req_id, "ok": False, "error": str(exc)}
+        sys.stdout.write(json.dumps(resp, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if "--stdio-worker" in args:
+        return run_stdio_worker()
+    print("Usage: python3 -u pdf_store.py --stdio-worker", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

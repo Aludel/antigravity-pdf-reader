@@ -1,35 +1,51 @@
 /**
- * PDF Reader backend (`pdf-reader/reader`) — Dual-Mode:
+ * PDF Reader v2 Thin Node Gateway (`pdf-reader/reader`) — Dual-Mode:
  *
  * 1. Antigravity Sidecar Mode: uses `sidecar_sdk` when launched by Antigravity.
  * 2. Standalone Local HTTP Mode (`--standalone` or when `sidecar_sdk` is absent):
  *    serves the exact same pdf.js UI + APIs over `node:http` on `127.0.0.1` so
  *    Claude Desktop, DeepSeek Harness (`dsh`), and CLI users get the full
- *    interactive reader, Night Mode, region crop, and live Typora sync.
+ *    interactive reader, 1-step area crop, book page offset, and live Typora sync.
+ *
+ * Storage architecture:
+ * - Zero-IPC fast paths in Node: static files, /preload.js, /vendor/*,
+ *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture, /api/poll (fs.statSync),
+ *   and /api/state (atomic state.json + context_capture.png).
+ * - Storage mutations & bundle reads delegate to ONE lazily-spawned persistent
+ *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
-  statSync, unlinkSync, writeFileSync,
+  renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import http from 'node:http';
-import { basename, dirname, extname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as store from './lib/store.mjs';
-import { findAnswer } from './lib/transcript.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..', '..');
-const RUN_DIR = process.env.PDF_READER_RUN_DIR || join(PLUGIN_ROOT, 'run');
+const IS_WHEEL_LAYOUT = basename(__dirname) === 'antigravity_pdf_reader_assets';
+const HOME = homedir();
+const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF Notes');
+const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
+const DOCS_DIR = join(DATA_DIR, 'docs');
+const CAPTURES_DIR = join(DATA_DIR, 'captures');
+const LIBRARY_FILE = join(DATA_DIR, 'library.json');
+const RUN_DIR = process.env.PDF_READER_RUN_DIR || (IS_WHEEL_LAYOUT ? join(DATA_DIR, 'run') : join(PLUGIN_ROOT, 'run'));
 const STATE_FILE = join(RUN_DIR, 'state.json');
 const OPEN_REQUEST_FILE = join(RUN_DIR, 'open_request.json');
+const NAV_REQUEST_FILE = join(RUN_DIR, 'nav_request.json');
+const CONTEXT_CAPTURE_FILE = join(RUN_DIR, 'context_capture.png');
 const STANDALONE_FILE = join(RUN_DIR, 'standalone.json');
+
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 const TYPORA_APP = IS_MAC
-  ? (['/Applications/Typora.app', join(store.HOME, 'Applications', 'Typora.app')].find((p) => existsSync(p)) || '')
+  ? (['/Applications/Typora.app', join(HOME, 'Applications', 'Typora.app')].find((p) => existsSync(p)) || '')
   : '';
 
 const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
@@ -73,13 +89,92 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const SERVER_FILES = ['main.mjs', 'lib/store.mjs', 'lib/transcript.mjs'];
+const SERVER_FILES = ['main.mjs'];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
 
 mkdirSync(RUN_DIR, { recursive: true });
 
+// ---------------------------------------------------------------------------
+// low-level fs & time helpers
+// ---------------------------------------------------------------------------
+
+const pad = (n) => String(n).padStart(2, '0');
+
+function localISO(d = new Date()) {
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  const abs = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
+
+function statSig(path) {
+  try {
+    const st = statSync(path);
+    return `${st.size}:${Math.floor(st.mtimeMs)}`;
+  } catch {
+    return '0:0';
+  }
+}
+
+function itemsSig(docId) {
+  if (!docId || !DOC_ID_RE.test(docId)) return '0:0';
+  return statSig(join(DOCS_DIR, `${docId}.json`));
+}
+
+function readJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf-8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBufferAtomic(path, buf) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+  writeFileSync(tmp, buf);
+  renameSync(tmp, path);
+}
+
+function writeJsonAtomic(path, obj) {
+  writeBufferAtomic(path, Buffer.from(`${JSON.stringify(obj, null, 2)}\n`, 'utf-8'));
+}
+
+function uiVersion() {
+  return UI_FILES.map((f) => statSig(join(__dirname, f))).join('_');
+}
+
+function clip(s, n) {
+  const t = String(s ?? '');
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+function decodePngDataUrl(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const b64 = s.replace(/^data:image\/png;base64,/i, '');
+  if (!b64) return null;
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 24 || buf.length > 25 * 1024 * 1024) {
+    throw new Error('Invalid PNG capture size');
+  }
+  if (!buf.subarray(0, 8).equals(PNG_MAGIC)) {
+    throw new Error('Invalid PNG capture signature');
+  }
+  return buf;
+}
+
+function safeUnlink(path) {
+  try {
+    if (existsSync(path)) unlinkSync(path);
+  } catch {}
+}
+
 // In Antigravity sidecar mode (restart_policy "always"), exit on backend code update so host restarts it.
 if (!IS_STANDALONE) {
-  const serverSig = () => SERVER_FILES.map((f) => store.statSig(join(__dirname, f))).join('|');
+  const serverSig = () => SERVER_FILES.map((f) => statSig(join(__dirname, f))).join('|');
   const bootSig = serverSig();
   setInterval(() => {
     if (serverSig() !== bootSig) {
@@ -90,16 +185,160 @@ if (!IS_STANDALONE) {
 }
 
 // ---------------------------------------------------------------------------
-// helpers
+// Lazy persistent Python stdio worker (server/pdf_store.py --stdio-worker)
 // ---------------------------------------------------------------------------
 
-function uiVersion() {
-  return UI_FILES.map((f) => store.statSig(join(__dirname, f))).join('_');
+function locatePdfStore() {
+  const candidates = [
+    join(__dirname, '..', '..', 'server', 'pdf_store.py'), // repo / plugin layout
+    join(__dirname, '..', 'pdf_store.py'), // PyPI wheel layout
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error(`pdf_store.py not found (checked: ${candidates.join(', ')})`);
 }
 
-function clip(s, n) {
-  const t = String(s ?? '');
-  return t.length > n ? `${t.slice(0, n)}…` : t;
+function locatePython() {
+  const envPy = String(process.env.PDF_READER_PYTHON || '').trim();
+  if (envPy) {
+    if (!envPy.includes('/') && !envPy.includes('\\')) return envPy;
+    if (existsSync(envPy)) return envPy;
+  }
+  const candidates = [
+    '/opt/miniconda3/bin/python3',
+    join(HOME, 'miniconda3', 'bin', 'python3'),
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return 'python3';
+}
+
+class StoreWorker {
+  constructor() {
+    this.child = null;
+    this.nextId = 1;
+    this.buf = '';
+    this.pending = new Map();
+    this.closing = false;
+  }
+
+  ensureStarted() {
+    if (this.child && this.child.exitCode === null && !this.child.killed && this.child.stdin?.writable) {
+      return this.child;
+    }
+    const storeScript = locatePdfStore();
+    const pyBin = locatePython();
+    const child = spawn(pyBin, ['-u', storeScript, '--stdio-worker'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        PYTHONUTF8: '1',
+        PDF_READER_NOTES_DIR: NOTES_ROOT,
+        PDF_READER_RUN_DIR: RUN_DIR,
+      },
+    });
+    this.child = child;
+    this.buf = '';
+
+    child.stdout.setEncoding('utf-8');
+    child.stdout.on('data', (chunk) => {
+      this.buf += chunk;
+      let nl;
+      while ((nl = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, nl).trim();
+        this.buf = this.buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          console.error('[pdf-reader][py-store] non-JSON stdout:', clip(line, 300));
+          continue;
+        }
+        const entry = this.pending.get(msg.id);
+        if (!entry) continue;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        if (msg.ok) entry.resolve(msg.result);
+        else entry.reject(new Error(String(msg.error || 'Storage RPC failed')));
+      }
+    });
+
+    child.stderr.setEncoding('utf-8');
+    child.stderr.on('data', (chunk) => {
+      const text = String(chunk || '').trim();
+      if (text) console.error('[pdf-reader][py-store]', clip(text, 800));
+    });
+
+    const onDown = (reason) => {
+      if (this.child === child) this.child = null;
+      for (const [id, entry] of this.pending) {
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+        this.pending.delete(id);
+      }
+    };
+
+    child.on('error', (err) => onDown(`Python store worker failed: ${err.message}`));
+    child.on('exit', (code, signal) => {
+      onDown(`Python store worker exited (code=${code}, signal=${signal})`);
+    });
+    return child;
+  }
+
+  call(method, params = {}, timeoutMs = 30000) {
+    if (this.closing) return Promise.reject(new Error('Gateway is shutting down'));
+    let child;
+    try {
+      child = this.ensureStarted();
+    } catch (err) {
+      return Promise.reject(err);
+    }
+    const id = this.nextId++;
+    const payload = `${JSON.stringify({ id, method, params })}\n`;
+    return new Promise((resolveCall, rejectCall) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectCall(new Error(`Storage RPC timeout: ${method}`));
+      }, timeoutMs);
+      this.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      try {
+        child.stdin.write(payload, 'utf-8');
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        rejectCall(new Error(`Failed to write to store worker: ${err.message}`));
+      }
+    });
+  }
+
+  shutdown() {
+    this.closing = true;
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null && !child.killed) {
+      try { child.stdin?.end(); } catch {}
+      try { child.kill('SIGTERM'); } catch {}
+    }
+  }
+}
+
+const worker = new StoreWorker();
+process.on('exit', () => worker.shutdown());
+
+// ---------------------------------------------------------------------------
+// doc cache & helper functions
+// ---------------------------------------------------------------------------
+
+const docCache = new Map();
+
+function cacheDoc(d) {
+  if (d && d.id) docCache.set(d.id, d);
+  return d || null;
 }
 
 function publicDoc(d) {
@@ -112,23 +351,36 @@ function publicDoc(d) {
     path: d.path,
     pages: d.pages || 0,
     last_page: d.last_page || 1,
+    pdf_offset: Number(d.pdf_offset) || 0,
+    page_labels: d.page_labels || null,
     opened_at: d.opened_at || '',
-    counts: d.counts || { highlights: 0, notes: 0, questions: 0 },
+    counts: d.counts || { highlights: 0, areas: 0, notes: 0, questions: 0 },
     md_name: d.md_name || '',
-    missing: !existsSync(d.path),
+    missing: !d.path || !existsSync(d.path),
   };
 }
 
-function requireDoc(id) {
-  const doc = store.getDoc(id);
+async function getDocCached(docId, { refresh = false } = {}) {
+  const id = String(docId || '').trim();
+  if (!id) return null;
+  if (!refresh && docCache.has(id)) return docCache.get(id);
+  const res = await worker.call('get_doc', { doc: id });
+  const doc = res?.doc || null;
+  if (doc) cacheDoc(doc);
+  else docCache.delete(id);
+  return doc;
+}
+
+async function requireDoc(docId) {
+  const doc = await getDocCached(docId);
   if (!doc) throw new Error('Document not found in library; please reopen the PDF');
   return doc;
 }
 
 function run(file, args, timeout = 15000) {
-  return new Promise((resolve) => {
+  return new Promise((resolveRun) => {
     execFile(file, args, { timeout }, (err, stdout, stderr) => {
-      resolve({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''), error: err });
+      resolveRun({ ok: !err, stdout: String(stdout || ''), stderr: String(stderr || ''), error: err });
     });
   });
 }
@@ -146,96 +398,91 @@ async function openPathDefault(targetPath, { reveal = false, app = '' } = {}) {
   return run('xdg-open', [reveal ? dirname(targetPath) : targetPath]);
 }
 
-function readOpenRequest() {
-  const raw = store.readJson(OPEN_REQUEST_FILE, null);
-  if (!raw || !raw.seq || !raw.doc_id) return null;
-  const doc = store.getDoc(raw.doc_id);
-  if (!doc) return null;
-  return { seq: Number(raw.seq), page: Number(raw.page) || 0, doc: publicDoc(doc) };
+// Cached poll file watchers (zero file-read / zero IPC when unchanged)
+let openReqSig = '';
+let openReqCached = null;
+
+async function readOpenRequestFast() {
+  const sig = statSig(OPEN_REQUEST_FILE);
+  if (sig === openReqSig) return openReqCached;
+  openReqSig = sig;
+  if (sig === '0:0') {
+    openReqCached = null;
+    return null;
+  }
+  const raw = readJson(OPEN_REQUEST_FILE, null);
+  if (!raw || !raw.seq || !raw.doc_id) {
+    openReqCached = null;
+    return null;
+  }
+  const doc = await getDocCached(raw.doc_id, { refresh: true });
+  if (!doc) {
+    openReqCached = null;
+    return null;
+  }
+  openReqCached = {
+    seq: Number(raw.seq),
+    page: Number(raw.page) || 0,
+    doc: publicDoc(doc),
+  };
+  return openReqCached;
 }
 
-// ---------------------------------------------------------------------------
-// Q&A: message format + answer sync
-// ---------------------------------------------------------------------------
+let navReqSig = '';
+let navReqCached = null;
 
-const TAG_RE = /<\/?\s*PDF_READER_REQUEST[^>]*>/gi;
-
-function buildAskMessage(doc, item, { standalone = false } = {}) {
-  const quote = clip(String(item.quote || '').replace(TAG_RE, '').trim(), 3000);
-  const question = String(item.question || '').replace(TAG_RE, '').trim();
-  const lines = [`<PDF_READER_REQUEST id="${item.id}" doc_id="${doc.id}" page="${item.page}">`];
-  lines.push(`Document: "${doc.name}"${doc.pages ? ` (${doc.pages} pages)` : ''}`);
-  lines.push(`Path: ${doc.path}`);
-  lines.push(`Location: Page ${item.page}`);
-  const imgAbs = item.image ? store.captureAbsPath(item.image) : '';
-  if (imgAbs && existsSync(imgAbs)) {
-    lines.push(`Region capture: ${imgAbs}`);
+function readNavRequestFast() {
+  const sig = statSig(NAV_REQUEST_FILE);
+  if (sig === navReqSig) return navReqCached;
+  navReqSig = sig;
+  if (sig === '0:0') {
+    navReqCached = null;
+    return null;
   }
-  if (quote) {
-    lines.push('Selected text:');
-    for (const l of quote.split(/\r?\n/)) lines.push(`> ${l}`);
+  const raw = readJson(NAV_REQUEST_FILE, null);
+  if (!raw || !raw.seq) {
+    navReqCached = null;
+    return null;
   }
-  lines.push('', `Question: ${question}`);
-  if (standalone) {
-    lines.push('', `(Note for MCP agent: after answering, call pdf_save_answer with qa_id="${item.id}" to archive your reply into this PDF's Q&A & Markdown notes.)`);
-  }
-  lines.push('</PDF_READER_REQUEST>');
-  return lines.join('\n');
+  navReqCached = {
+    seq: Number(raw.seq),
+    doc_id: String(raw.doc_id || ''),
+    page: Number(raw.page) || 0,
+    quote: String(raw.quote || ''),
+    bbox: Array.isArray(raw.bbox) && raw.bbox.length === 4 ? raw.bbox.map(Number) : null,
+    spotlight: raw.spotlight !== false,
+    at: String(raw.at || ''),
+  };
+  return navReqCached;
 }
 
-const pending = new Map(); // `${docId}|${itemId}` -> { docId, id, cid, since }
+let lastLibSig = statSig(LIBRARY_FILE);
 
-function trackPending(docId, item) {
-  if (item?.kind !== 'qa' || item.answer_status !== 'pending' || !item.conversation_id) return;
-  pending.set(`${docId}|${item.id}`, {
-    docId,
-    id: item.id,
-    cid: item.conversation_id,
-    since: Date.parse(item.created_at) || Date.now(),
-  });
-}
-
-function rebuildPending() {
-  for (const docId of store.listDocIdsWithItems()) {
-    try {
-      for (const it of store.loadItems(docId)) trackPending(docId, it);
-    } catch {}
+function computeBookPage(pdfPage, pdfOffset, pageLabels = null) {
+  const p = parseInt(pdfPage, 10) || 0;
+  if (p <= 0) return '';
+  const off = parseInt(pdfOffset, 10) || 0;
+  const lbl = Array.isArray(pageLabels) && pageLabels[p - 1] ? String(pageLabels[p - 1]).trim() : '';
+  if (off !== 0) {
+    const bp = p - off;
+    if (bp > 0) return String(bp);
+    return lbl || `front-${p}`;
   }
+  return lbl || String(p);
 }
 
-function syncPending(onlyDoc = '') {
-  for (const [key, p] of pending) {
-    if (onlyDoc && p.docId !== onlyDoc) continue;
-    let res;
-    try {
-      res = findAnswer(p.cid, p.id);
-    } catch (err) {
-      console.error('[pdf-reader] transcript read failed:', err.message);
-      continue;
-    }
-    try {
-      if (res.status === 'done') {
-        store.patchItem(p.docId, p.id, res.answer
-          ? { answer: res.answer, answer_status: 'done', answered_at: store.localISO() }
-          : { answer_status: 'untracked' });
-        pending.delete(key);
-      } else if (Date.now() - p.since > 6 * 3600 * 1000) {
-        store.patchItem(p.docId, p.id, { answer_status: 'error' });
-        pending.delete(key);
-      }
-    } catch (err) {
-      console.error('[pdf-reader] answer sync failed:', err.message);
-    }
+function resolveCapturePath(rel) {
+  const s = String(rel || '').trim();
+  if (!s) return null;
+  if (s === '__context__' || s === 'context_capture.png') {
+    return CONTEXT_CAPTURE_FILE;
   }
-}
-
-rebuildPending();
-setInterval(() => syncPending(), 3000).unref();
-
-function pendingCount(docId) {
-  let n = 0;
-  for (const p of pending.values()) if (p.docId === docId) n += 1;
-  return n;
+  const m = CAPTURE_REL_RE.exec(s);
+  if (!m) return null;
+  const abs = resolve(CAPTURES_DIR, m[1]);
+  const root = resolve(CAPTURES_DIR);
+  if (!abs.startsWith(`${root}${sep}`) && abs !== root) return null;
+  return abs;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,8 +506,6 @@ app.page('/', () => {
   return new ResponseClass(html, { contentType: MIME['.html'], headers: NO_CACHE });
 });
 
-// In standalone mode (Claude Desktop / DeepSeek Harness), Antigravity's gateway isn't injecting
-// /preload.js, so serve a lightweight shim that syncs OS dark/light theme and adds the local token.
 if (IS_STANDALONE) {
   const preloadJs = `(function () {
   window.__PDF_READER_STANDALONE__ = true;
@@ -290,6 +535,7 @@ for (const f of ['loader.js', 'app.js', 'styles.css']) {
 }
 
 function registerStaticTree(urlPrefix, dir) {
+  if (!existsSync(dir)) return;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const abs = join(dir, entry.name);
     const url = `${urlPrefix}/${entry.name}`;
@@ -316,6 +562,12 @@ function api(urlPath, handler) {
   }, 'POST');
 }
 
+function jsonError(status, error) {
+  return new ResponseClass(JSON.stringify({ ok: false, error }), { status, contentType: MIME['.json'] });
+}
+
+// --- Zero-IPC endpoints ---
+
 api('/api/health', () => ({ ok: true, mode: IS_STANDALONE ? 'standalone' : 'sidecar', pid: process.pid }));
 
 api('/api/client-log', (d) => {
@@ -327,22 +579,187 @@ api('/api/client-log', (d) => {
   return { ok: true };
 });
 
-api('/api/library', () => ({
-  ok: true,
-  docs: store.listDocs().slice(0, 200).map(publicDoc),
-  notesRoot: store.NOTES_ROOT,
-  typora: Boolean(TYPORA_APP),
-  standalone: IS_STANDALONE,
-}));
+api('/api/pdf', async (d) => {
+  const doc = await getDocCached(d.doc);
+  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
+  return new ResponseClass(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
+});
 
-api('/api/open', (d) => {
+api('/api/pdf/info', async (d) => {
+  const doc = await requireDoc(d.doc);
+  if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
+  return { ok: true, size: statSync(doc.path).size };
+});
+
+const MAX_RANGE = 8 * 1024 * 1024;
+api('/api/pdf/range', async (d) => {
+  const doc = await getDocCached(d.doc);
+  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
+  const size = statSync(doc.path).size;
+  const begin = Math.max(0, parseInt(d.begin, 10) || 0);
+  const end = Math.min(size, parseInt(d.end, 10) || 0);
+  if (end <= begin || end - begin > MAX_RANGE) return jsonError(400, 'Invalid byte range');
+  const buf = Buffer.alloc(end - begin);
+  const fd = openSync(doc.path, 'r');
+  try {
+    readSync(fd, buf, 0, buf.length, begin);
+  } finally {
+    closeSync(fd);
+  }
+  return new ResponseClass(buf, { contentType: 'application/octet-stream', headers: NO_CACHE });
+});
+
+api('/api/capture', (d) => {
+  const abs = resolveCapturePath(d.image);
+  if (!abs || !existsSync(abs)) return jsonError(404, 'Capture file not found');
+  return new ResponseClass(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
+});
+
+api('/api/poll', async (d) => {
+  const docId = String(d.doc || '').trim();
+  const out = {
+    ok: true,
+    openRequest: await readOpenRequestFast(),
+    navRequest: readNavRequestFast(),
+    uiVersion: uiVersion(),
+  };
+
+  const libSig = statSig(LIBRARY_FILE);
+  if (libSig !== lastLibSig) {
+    lastLibSig = libSig;
+    if (docId && DOC_ID_RE.test(docId)) {
+      const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
+      if (freshDoc) out.doc = publicDoc(freshDoc);
+    }
+  }
+
+  if (docId && DOC_ID_RE.test(docId)) {
+    const sig = itemsSig(docId);
+    out.sig = sig;
+    if (sig === '0:0') {
+      if (d.sig && d.sig !== '0:0') out.items = [];
+    } else if (d.sig !== sig) {
+      const res = await worker.call('load_items', { doc: docId });
+      out.items = res?.items || [];
+    }
+  }
+  return out;
+});
+
+api('/api/state', async (d) => {
+  const prev = readJson(STATE_FILE, {}) || {};
+  const doc = d.doc ? await getDocCached(d.doc) : null;
+  const pdfOffset = d.pdf_offset !== undefined
+    ? (parseInt(d.pdf_offset, 10) || 0)
+    : (Number(doc?.pdf_offset) || 0);
+  const page = parseInt(d.page, 10) || 0;
+  const bookPage = d.book_page !== undefined && d.book_page !== null && String(d.book_page).trim()
+    ? String(d.book_page).trim()
+    : computeBookPage(page, pdfOffset, doc?.page_labels);
+
+  const sel = d.selection && typeof d.selection === 'object' && String(d.selection.text || '').trim()
+    ? {
+      page: parseInt(d.selection.page, 10) || page,
+      book_page: String(d.selection.book_page || computeBookPage(d.selection.page || page, pdfOffset, doc?.page_labels)),
+      text: clip(d.selection.text, 4000),
+      at: String(d.selection.at || localISO()),
+    }
+    : null;
+
+  let activeContext = null;
+  if (d.active_context === null) {
+    safeUnlink(CONTEXT_CAPTURE_FILE);
+    activeContext = null;
+  } else if (d.active_context && typeof d.active_context === 'object') {
+    const ac = d.active_context;
+    const acPage = parseInt(ac.page, 10) || page;
+    const kind = ac.kind === 'area' ? 'area' : 'selection';
+    const bbox = Array.isArray(ac.bbox) && ac.bbox.length === 4
+      ? ac.bbox.map((v) => Math.round(Number(v) * 10000) / 10000)
+      : null;
+
+    let capturePath = '';
+    if (ac.image_data_url) {
+      const pngBuf = decodePngDataUrl(ac.image_data_url);
+      if (pngBuf) {
+        writeBufferAtomic(CONTEXT_CAPTURE_FILE, pngBuf);
+        capturePath = CONTEXT_CAPTURE_FILE;
+      }
+    } else if (ac.image) {
+      const resolved = resolveCapturePath(ac.image);
+      if (resolved && existsSync(resolved)) {
+        capturePath = resolved;
+        if (resolved !== CONTEXT_CAPTURE_FILE) safeUnlink(CONTEXT_CAPTURE_FILE);
+      }
+    } else if (kind === 'area' && existsSync(CONTEXT_CAPTURE_FILE)) {
+      capturePath = CONTEXT_CAPTURE_FILE;
+    } else {
+      safeUnlink(CONTEXT_CAPTURE_FILE);
+    }
+
+    activeContext = {
+      kind,
+      doc_id: String(ac.doc_id || doc?.id || ''),
+      page: acPage,
+      book_page: String(ac.book_page || computeBookPage(acPage, pdfOffset, doc?.page_labels)),
+      quote: clip(ac.quote || '', 4000),
+      ...(bbox ? { bbox } : {}),
+      ...(capturePath ? { capture_path: capturePath } : {}),
+      updated_at: String(ac.updated_at || localISO()),
+    };
+  } else if (d.active_context === undefined) {
+    if (prev.active_context && prev.doc_id && doc?.id && prev.doc_id === doc.id) {
+      activeContext = prev.active_context;
+    } else {
+      if (prev.active_context) safeUnlink(CONTEXT_CAPTURE_FILE);
+      activeContext = null;
+    }
+  }
+
+  const state = {
+    updated_at: localISO(),
+    mode: IS_STANDALONE ? 'standalone' : 'sidecar',
+    conversation_id: String(d.cid || ''),
+    doc_id: doc?.id || '',
+    name: doc?.name || '',
+    path: doc?.path || '',
+    pages: doc?.pages || 0,
+    page,
+    book_page: bookPage,
+    pdf_offset: pdfOffset,
+    visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
+    selection: sel,
+    active_context: activeContext,
+  };
+  writeJsonAtomic(STATE_FILE, state);
+  return { ok: true, active_context: activeContext };
+});
+
+// --- Python storage worker RPC endpoints ---
+
+api('/api/library', async () => {
+  const res = await worker.call('list_docs', {});
+  const rawDocs = Array.isArray(res?.docs) ? res.docs : [];
+  for (const d of rawDocs) cacheDoc(d);
+  return {
+    ok: true,
+    docs: rawDocs.slice(0, 200).map(publicDoc),
+    notesRoot: res?.notesRoot || NOTES_ROOT,
+    typora: Boolean(TYPORA_APP),
+    standalone: IS_STANDALONE,
+  };
+});
+
+api('/api/open', async (d) => {
   let doc;
   if (d.path) {
-    doc = store.registerDoc(d.path);
+    const res = await worker.call('register_doc', { path: String(d.path) });
+    doc = cacheDoc(res?.doc);
   } else {
-    doc = requireDoc(d.doc);
-    if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
-    doc = store.registerDoc(doc.path);
+    const existing = await requireDoc(d.doc);
+    if (!existsSync(existing.path)) throw new Error(`File not found: ${existing.path}`);
+    const res = await worker.call('register_doc', { path: existing.path });
+    doc = cacheDoc(res?.doc);
   }
   return { ok: true, doc: publicDoc(doc) };
 });
@@ -360,212 +777,150 @@ api('/api/pick', async () => {
     if (/-128|User canceled/i.test(res.stderr)) return { ok: false, cancelled: true };
     throw new Error(res.stderr.trim() || 'Could not open file chooser');
   }
-  return { ok: true, doc: publicDoc(store.registerDoc(res.stdout.trim())) };
+  const picked = res.stdout.trim();
+  const reg = await worker.call('register_doc', { path: picked });
+  return { ok: true, doc: publicDoc(cacheDoc(reg?.doc)) };
 });
 
-api('/api/upload', (d) => {
-  const buf = Buffer.from(String(d.data || ''), 'base64');
-  if (buf.length < 16 || !buf.subarray(0, 1024).includes('%PDF-')) throw new Error('Dropped file is not a valid PDF');
-  let stem = store.sanitizeFileStem(basename(String(d.name || 'document.pdf')).replace(/\.pdf$/i, ''));
-  mkdirSync(store.IMPORT_DIR, { recursive: true });
-  let target = join(store.IMPORT_DIR, `${stem}.pdf`);
-  for (let i = 2; existsSync(target); i += 1) {
-    if (readFileSync(target).equals(buf)) break;
-    target = join(store.IMPORT_DIR, `${stem} (${i}).pdf`);
+api('/api/upload', async (d) => {
+  const b64 = String(d.data || '').replace(/^data:[^,]*,/, '');
+  const head = Buffer.from(b64.slice(0, 2048), 'base64');
+  if (head.length < 16 || !head.includes('%PDF-')) {
+    throw new Error('Dropped file is not a valid PDF');
   }
-  if (!existsSync(target)) writeFileSync(target, buf);
-  stem = basename(target);
-  return { ok: true, doc: publicDoc(store.registerDoc(target)), savedAs: target, name: stem };
+  const res = await worker.call('save_upload', {
+    name: String(d.name || 'document.pdf'),
+    data_base64: b64,
+  }, 120000);
+  const doc = cacheDoc(res?.doc);
+  return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
 });
 
-function jsonError(status, error) {
-  return new ResponseClass(JSON.stringify({ ok: false, error }), { status, contentType: MIME['.json'] });
-}
-
-api('/api/pdf', (d) => {
-  const doc = store.getDoc(d.doc);
-  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
-  return new ResponseClass(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
-});
-
-api('/api/pdf/info', (d) => {
-  const doc = requireDoc(d.doc);
-  if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
-  return { ok: true, size: statSync(doc.path).size };
-});
-
-const MAX_RANGE = 8 * 1024 * 1024;
-api('/api/pdf/range', (d) => {
-  const doc = store.getDoc(d.doc);
-  if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
-  const size = statSync(doc.path).size;
-  const begin = Math.max(0, parseInt(d.begin, 10) || 0);
-  const end = Math.min(size, parseInt(d.end, 10) || 0);
-  if (end <= begin || end - begin > MAX_RANGE) return jsonError(400, 'Invalid byte range');
-  const buf = Buffer.alloc(end - begin);
-  const fd = openSync(doc.path, 'r');
-  try {
-    readSync(fd, buf, 0, buf.length, begin);
-  } finally {
-    closeSync(fd);
-  }
-  return new ResponseClass(buf, { contentType: 'application/octet-stream', headers: NO_CACHE });
-});
-
-api('/api/doc', (d) => {
-  const doc = requireDoc(d.doc);
-  syncPending(doc.id);
-  const md = store.markdownPath(doc);
+api('/api/doc', async (d) => {
+  const docId = String(d.doc || '').trim();
+  const res = await worker.call('load_doc_bundle', { doc: docId });
+  const doc = cacheDoc(res?.doc);
+  if (!doc) throw new Error('Document not found in library; please reopen the PDF');
   return {
     ok: true,
     doc: publicDoc(doc),
-    items: store.loadItems(doc.id),
-    sig: store.itemsSig(doc.id),
-    mdPath: existsSync(md) ? md : '',
-    pendingQa: pendingCount(doc.id),
+    items: Array.isArray(res?.items) ? res.items : [],
+    sig: itemsSig(doc.id),
+    mdPath: res?.mdPath && existsSync(res.mdPath) ? res.mdPath : '',
   };
 });
 
-api('/api/doc/meta', (d) => {
-  const doc = store.updateDoc(String(d.doc || ''), {
-    ...(d.pages != null ? { pages: d.pages } : {}),
-    ...(d.last_page ? { last_page: d.last_page } : {}),
-    ...(d.meta_title ? { meta_title: d.meta_title } : {}),
-  }, d.fp);
+api('/api/doc/meta', async (d) => {
+  const patch = {};
+  if (d.pages != null) patch.pages = parseInt(d.pages, 10) || 0;
+  if (d.last_page != null) patch.last_page = parseInt(d.last_page, 10) || 1;
+  if (d.meta_title != null) patch.meta_title = String(d.meta_title);
+  if (d.pdf_offset != null) patch.pdf_offset = parseInt(d.pdf_offset, 10) || 0;
+  if (d.page_labels !== undefined) patch.page_labels = d.page_labels;
+  const res = await worker.call('update_doc', {
+    doc: String(d.doc || ''),
+    ...(d.fp ? { fp: String(d.fp) } : {}),
+    patch,
+  });
+  const doc = cacheDoc(res?.doc);
   return { ok: Boolean(doc), doc: publicDoc(doc) };
 });
 
-api('/api/forget', (d) => ({ ok: store.forgetDoc(String(d.doc || '')) }));
-
-api('/api/poll', (d) => {
-  const docId = String(d.doc || '');
-  const out = { ok: true, openRequest: readOpenRequest(), uiVersion: uiVersion() };
-  if (docId && store.getDoc(docId)) {
-    syncPending(docId);
-    out.sig = store.itemsSig(docId);
-    out.pendingQa = pendingCount(docId);
-    if (d.sig !== out.sig) out.items = store.loadItems(docId);
-  }
-  return out;
-});
-
-api('/api/state', (d) => {
-  const prev = store.readJson(STATE_FILE, {}) || {};
-  const doc = d.doc ? store.getDoc(d.doc) : null;
-  const sel = d.selection && typeof d.selection === 'object' && String(d.selection.text || '').trim()
-    ? { page: parseInt(d.selection.page, 10) || 0, text: clip(d.selection.text, 4000), at: String(d.selection.at || store.localISO()) }
-    : null;
-  const state = {
-    updated_at: store.localISO(),
-    mode: IS_STANDALONE ? 'standalone' : 'sidecar',
-    conversation_id: String(d.cid || ''),
-    doc_id: doc?.id || '',
-    name: doc?.name || '',
-    path: doc?.path || '',
-    pages: doc?.pages || 0,
-    page: parseInt(d.page, 10) || 0,
-    visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
-    selection: sel,
-    pending_quote: d.quote && String(d.quote.text || '').trim()
-      ? { page: parseInt(d.quote.page, 10) || 0, text: clip(d.quote.text, 4000) }
-      : null,
-    pending_qa: prev.pending_qa || null,
-  };
-  store.writeJsonAtomic(STATE_FILE, state);
-  return { ok: true };
-});
-
-api('/api/annot/anchor', (d) => ({
-  ok: store.saveAnchor(d.doc, d.fp, d.id, d.rects),
-}));
-
-api('/api/annot/upsert', (d) => {
-  const doc = requireDoc(d.doc);
-  const item = store.upsertItem(doc.id, d.item || {});
-  return { ok: true, item, sig: store.itemsSig(doc.id) };
-});
-
-api('/api/annot/delete', (d) => {
-  const doc = requireDoc(d.doc);
-  const item = store.deleteItem(doc.id, String(d.id || ''));
-  pending.delete(`${doc.id}|${d.id}`);
-  return { ok: true, item, sig: store.itemsSig(doc.id) };
-});
-
-api('/api/capture', (d) => {
-  const abs = store.captureAbsPath(d.image);
-  if (!abs || !existsSync(abs)) return jsonError(404, 'Capture file not found');
-  return new ResponseClass(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
-});
-
-api('/api/qa/create', (d) => {
-  const doc = requireDoc(d.doc);
-  const cid = String(d.cid || '');
-  const standaloneAsk = IS_STANDALONE || Boolean(d.standalone);
-  const id = store.newItemId('qa');
-  const image = d.image ? store.saveCapturePng(id, d.image) : '';
-  const item = store.upsertItem(doc.id, {
-    id,
-    kind: 'qa',
-    page: d.page,
-    quote: d.quote || '',
-    prefix: d.prefix || '',
-    suffix: d.suffix || '',
-    rects: d.rects || [],
-    image,
-    question: String(d.question || '').trim(),
-    conversation_id: cid,
-    answer_status: (cid || standaloneAsk) ? 'pending' : 'untracked',
-    color: 'blue',
-  });
-  if (cid) trackPending(doc.id, item);
-
-  // Expose the latest unanswered question in state.json so Claude Desktop & DeepSeek Harness
-  // can see and answer it via `pdf_current` + `pdf_save_answer` even without pasting!
-  if (standaloneAsk) {
-    const prev = store.readJson(STATE_FILE, {}) || {};
-    const imgAbs = image ? store.captureAbsPath(image) : '';
-    prev.pending_qa = {
-      qa_id: item.id,
-      doc_id: doc.id,
-      doc_name: doc.name,
-      page: item.page,
-      question: item.question,
-      quote: item.quote || '',
-      capture_image: imgAbs && existsSync(imgAbs) ? imgAbs : null,
-      created_at: item.created_at,
-    };
-    store.writeJsonAtomic(STATE_FILE, prev);
-  }
+api('/api/doc/ocr', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const page = parseInt(d.page, 10) || 1;
+  const res = await worker.call('read_ocr_cache', { doc: doc.id, page });
   return {
     ok: true,
-    item,
-    message: buildAskMessage(doc, item, { standalone: standaloneAsk }),
-    standalone: standaloneAsk,
-    sig: store.itemsSig(doc.id),
+    cached: Boolean(res?.cached),
+    blocks: Array.isArray(res?.blocks) ? res.blocks : [],
+    text: String(res?.text || ''),
   };
+});
+
+api('/api/doc/native-annots', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('read_native_annots', { doc: doc.id }, 60000);
+  return {
+    ok: true,
+    items: Array.isArray(res?.items) ? res.items : [],
+  };
+});
+
+api('/api/forget', async (d) => {
+  const docId = String(d.doc || '');
+  const res = await worker.call('forget_doc', { doc: docId });
+  docCache.delete(docId);
+  return { ok: Boolean(res?.ok) };
+});
+
+api('/api/annot/anchor', async (d) => {
+  const res = await worker.call('save_anchor', {
+    doc: String(d.doc || ''),
+    fp: String(d.fp || ''),
+    id: String(d.id || ''),
+    rects: Array.isArray(d.rects) ? d.rects : [],
+  });
+  return { ok: Boolean(res?.ok) };
+});
+
+api('/api/annot/upsert', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const item = { ...(d.item || {}) };
+  let imageBase64 = d.image_base64 || item.image_data_url || d.image || '';
+  delete item.image_data_url;
+  if (imageBase64) {
+    const pngBuf = decodePngDataUrl(imageBase64);
+    imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
+  }
+  const params = { doc: doc.id, item };
+  if (imageBase64) params.image_base64 = imageBase64;
+  const res = await worker.call('upsert_item', params);
+  return { ok: true, item: res?.item, sig: itemsSig(doc.id) };
+});
+
+api('/api/annot/delete', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
+  return { ok: true, item: res?.item, sig: itemsSig(doc.id) };
 });
 
 api('/api/export', async (d) => {
-  const doc = requireDoc(d.doc);
-  const md = store.writeMarkdown(doc.id);
-  if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or ask a question first' };
-  if (d.open === 'typora') {
-    const res = await openPathDefault(md, { app: TYPORA_APP });
-    if (!res.ok) throw new Error(res.stderr.trim() || 'Failed to open notes');
-  } else if (d.open === 'finder') {
+  const doc = await requireDoc(d.doc);
+  const format = d.format === 'annotated_pdf' ? 'annotated_pdf' : 'markdown';
+  const openMode = d.open || (format === 'annotated_pdf' ? 'finder' : 'none');
+
+  if (format === 'annotated_pdf') {
+    const res = await worker.call('export_annotated_pdf', {
+      doc: doc.id,
+      ...(d.output_path ? { output_path: String(d.output_path) } : {}),
+    }, 90000);
+    const outPath = String(res?.path || '');
+    if (!outPath) return { ok: false, error: 'Failed to export annotated PDF' };
+    if (openMode === 'finder') await openPathDefault(outPath, { reveal: true });
+    else if (openMode === 'typora' || openMode === 'external') await openPathDefault(outPath);
+    return { ok: true, path: outPath, format: 'annotated_pdf' };
+  }
+
+  const res = await worker.call('write_markdown', { doc: doc.id });
+  const md = String(res?.path || '');
+  if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or crop an area first' };
+  if (openMode === 'typora') {
+    const openRes = await openPathDefault(md, { app: TYPORA_APP });
+    if (!openRes.ok) throw new Error(openRes.stderr.trim() || 'Failed to open notes');
+  } else if (openMode === 'finder') {
     await openPathDefault(md, { reveal: true });
   }
-  return { ok: true, path: md, typora: Boolean(TYPORA_APP) };
+  return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown' };
 });
 
 api('/api/reveal', async (d) => {
   if (d.what === 'notes-root') {
-    mkdirSync(store.NOTES_ROOT, { recursive: true });
-    await openPathDefault(store.NOTES_ROOT);
+    mkdirSync(NOTES_ROOT, { recursive: true });
+    await openPathDefault(NOTES_ROOT);
     return { ok: true };
   }
-  const doc = requireDoc(d.doc);
+  const doc = await requireDoc(d.doc);
   if (!existsSync(doc.path)) throw new Error('PDF file not found on disk');
   const res = d.what === 'external'
     ? await openPathDefault(doc.path)
@@ -664,16 +1019,17 @@ function startStandaloneServer() {
       const addr = server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
       const url = `http://127.0.0.1:${actualPort}`;
-      store.writeJsonAtomic(STANDALONE_FILE, {
+      writeJsonAtomic(STANDALONE_FILE, {
         pid: process.pid,
         port: actualPort,
         url,
-        started_at: store.localISO(),
+        started_at: localISO(),
       });
       console.log(`[pdf-reader] standalone reader listening on ${url}`);
       if (process.argv.includes('--self-test')) {
         setTimeout(() => {
-          try { unlinkSync(STANDALONE_FILE); } catch {}
+          safeUnlink(STANDALONE_FILE);
+          worker.shutdown();
           process.exit(0);
         }, 150);
       }
@@ -682,15 +1038,25 @@ function startStandaloneServer() {
 
   const cleanup = () => {
     try {
-      const cur = store.readJson(STANDALONE_FILE, null);
+      const cur = readJson(STANDALONE_FILE, null);
       if (cur && cur.pid === process.pid) unlinkSync(STANDALONE_FILE);
     } catch {}
+    worker.shutdown();
     process.exit(0);
   };
   process.on('SIGINT', cleanup);
   process.on('SIGTERM', cleanup);
 
   tryListen(basePort, 20);
+}
+
+if (!IS_STANDALONE) {
+  const cleanup = () => {
+    worker.shutdown();
+    process.exit(0);
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
 }
 
 app.run();

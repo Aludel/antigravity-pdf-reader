@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Read local PDFs side-by-side with <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — highlight, switch to Night Mode, crop equations to ask your agent, and sync live to Typora / Markdown.</strong>
+  <strong>Local <code>pdf.js</code> context canvas &amp; 14-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and live Typora sync.</strong>
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Crop & Ask, and Typora Live Sync">
+  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Area Crop, and Typora Live Sync">
 </p>
 
 ---
@@ -32,7 +32,7 @@
 
 | Host | Visual Reader Experience | MCP & Skill Integration | One-Step Install |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` or unzip `pdf-reader-v1.1.1.zip` |
+| **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) with 96px bottom safe area | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` or unzip `pdf-reader-v1.1.1.zip` |
 | **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` bundle (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v1.1.1.mcpb` or `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | Cordis plugin (`package.json`) + `@deepseek-ai/dsh-mcp-client` (`cordis.patch.yml`) + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 
@@ -40,14 +40,22 @@
 
 ## ✨ Key Features
 
-- **Immersive `pdf.js` 5.4 Reader + Night Mode (`Dark Pages`)**: Smooth continuous reading with an auto-hiding frosted top bar, byte-range streaming for multi-hundred-MB textbooks, one-click **Dark Pages (Night Mode)** (`🌙`), per-book zoom memory, and automatic resume at your last-read page.
-- **4-Color Semantic Highlighter & Page Notes**: Mark passages as 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question**, attach inline comments, or press `H` for **Highlighter Pen Mode** (drag-select to highlight immediately, with full `⌘Z` / `⌘⇧Z` undo & redo).
-- **One-Click Ask, Explain, Translate & Formula Crop**:
-  - Select text or drag a **Crop** box around dense equations, figures, or tables.
-  - **In Antigravity**: Sends directly into the active chat pane and auto-syncs the agent's reply from the session transcript.
-  - **In Claude Desktop & DeepSeek Harness**: Queues the question + cropped PNG in `pdf_current().pending_qa` and copies the structured prompt to your clipboard (`⌘V`) — when the agent calls `pdf_save_answer`, its reply appears live in the Reader's **Q&A** tab and Markdown notes!
-- **Live Markdown & Typora Sync**: Every highlight, comment, page note, and Q&A pair syncs atomically into `~/Documents/PDF Notes/<Title>.md`, grouped by page while preserving your own handwritten summary block (`<!-- My Notes:start ... -->`). Click **Open in Typora** (`☰` or `⋯`) anytime.
-- **11-Tool MCP Server (`pdf_reader_mcp`)**: Gives any MCP-capable agent live awareness of your open PDF, current page, active text selection, high-DPI page renders (`pdf_page_image`), full-text search, and direct PDF highlighting.
+- **Pure Context Supply Mode (No Conflicting Second Chat Box)**:
+  - Keep using your host's native chat box (`Ask anything`, Claude Desktop, or `dsh`) with full model switching, voice, `/` commands, `@` file mentions, and streaming stop — zero duplicate chat input covering the viewer, with a 96px bottom safe area so the last page stays unobstructed.
+  - Select text or drag a 1-step crop box (`Option`/`Alt` + drag or press `A`) to attach live selection or high-res equation/figure captures to the top context chip. Ask naturally in chat — `pdf_current()` delivers your active selection, book page offset, and cropped PNG image directly in one call!
+- **1-Step Area Marquee & 4-Color Semantic Annotations**:
+  - Highlight text as 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** with instant inline follow-up commenting, or press `H` for **Highlighter Pen Mode** (`⌘Z` / `⌘⇧Z` undo & redo).
+  - Hold `Option`/`Alt` + drag (or press `A`) on equations, figures, tables, or scanned pages to save 4-color **area capture notes** (`kind: "area"`), pin as ask context, or copy the high-res crop.
+- **Academic Reading UX**:
+  - **Back / Forward Jump History (`⌘[` / `⌘]`)**, **Internal Link Hover Peek** (hover citations/equations for 350ms to preview the target slice), **Book Page Offset** (map printed textbook page 1 to any PDF physical page), **90° Page Rotation**, **Agent Spotlight** (`pdf_navigate` scrolls and pulses the explained passage), **Night Mode (`Dark Pages`)**, responsive side-by-side drawer on wide panes, and automatic English / Chinese UI.
+- **Dual-Column Clean Read, BM25 Multi-Doc Search & macOS Vision OCR**:
+  - `pdf_read` reorders two-column academic layouts and strips repeating headers/footers; `pdf_search` ranks hits with pure-Python BM25 + exact-phrase boost + TOC section paths across the current PDF or all registered PDFs (`scope="all"`).
+  - `pdf_crop_image` zooms into dense equations/subfigures at up to 280+ DPI in memory; `pdf_ocr` runs local Apple Vision OCR on scanned pages on macOS and caches results locally for `pdf_read` and `pdf_search`.
+- **Native PDF Annotations + Live Markdown / Typora Sync**:
+  - `pdf_notes` reads both plugin notes and native PDF `/Annot` highlights/comments (created in Preview, iPad, or Zotero).
+  - Notes stay clean and curated (added manually or via `pdf_add_note` on demand, while preserving legacy `qa` notes) and sync atomically into `~/Documents/PDF Notes/<Title>.md` (preserving `<!-- My Notes:start ... -->`). Export to Typora or write a separate **Annotated PDF copy** (`pdf_export_notes(format="annotated_pdf")`) without ever touching the source PDF.
+- **14-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
+  - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
 ---
 
@@ -97,7 +105,7 @@ bash bin/install.sh --target deepseek-harness
 
 `bash bin/install.sh --target deepseek-harness` sets up everything automatically:
 - Copies `SKILL.md` into `~/.dsh/skills/pdf-reader/SKILL.md` and `~/.agents/skills/pdf-reader/SKILL.md` (and `.agents/skills/pdf-reader/SKILL.md` is bundled in-repo for workspace auto-discovery).
-- Registers `pdf_reader_mcp` via `@deepseek-ai/dsh-mcp-client` in `~/.dsh/cordis.patch.yml` ( exposing `mcp__pdf_reader_mcp__pdf_open`, `mcp__pdf_reader_mcp__pdf_current`, etc.) and writes `~/.dsh/mcp.json`.
+- Registers `pdf_reader_mcp` via `@deepseek-ai/dsh-mcp-client` in `~/.dsh/cordis.patch.yml` (exposing `mcp__pdf_reader_mcp__pdf_open`, `mcp__pdf_reader_mcp__pdf_current`, etc.) and writes `~/.dsh/mcp.json`.
 - Also exports a native Cordis plugin entry (`integrations/deepseek-harness/index.mjs` via root `package.json`). See [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml) for manual profile patching (`~/.dsh/profiles/web/cordis.patch.yml`).
 
 #### 3. Google Antigravity
@@ -118,34 +126,39 @@ unzip pdf-reader-v1.1.1.zip -d ~/.gemini/config/plugins/
 | Action | Shortcut / Gesture |
 | :--- | :--- |
 | Previous / Next page, Jump to page | Scroll, `←` / `→`, or type a page number in the top bar and press `Enter` |
-| Zoom & Fit mode | `⌘+` / `⌘-`, trackpad pinch, `⌘0` or click **Width / Page** (saved per document) |
+| Back / Forward jump history | `⌘[` / `⌘]` or click `↩` / `↪` in the top bar |
+| Preview internal citation / link | Hover an internal link for `350ms` to open the hover peek card; click preview to jump |
+| Book page offset | Click the page suffix in the top bar to set "Current PDF page = Book page 1" |
+| Zoom, Fit mode & Rotate | `⌘+` / `⌘-`, pinch, `⌘0` or **Width / Page**, and `↻` to rotate 90° |
 | Night Mode (`Dark Pages`) | Top-right `⋯` → **Dark Pages** |
-| Highlight selected text | Select text → click 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** |
-| Highlighter Pen Mode | Click the pen icon or press `H` (drag-select highlights immediately; `Esc` or `⌘E` exits) |
-| Edit / Recolor / Delete / Follow up | Click any existing highlight on the page to open its popover |
+| Highlight selected text | Select text → click 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** (follow-up bar lets you add a comment or undo immediately) |
+| Highlighter Pen Mode | Click the pen icon or press `H` (drag-select highlights immediately; `Esc` exits) |
+| 1-step Area Crop / Area Note | Press `A` or hold `Option`/`Alt` + drag anywhere → save as 4-color area note, click `📌` to pin for host chat, or copy image |
+| Pin text selection for host chat | Select text → click `📌` (stays pinned in the top context chip even while browsing other pages) |
 | Add a page note | Press `N`, or click **＋ Page Note** inside the `☰` Notes drawer |
 | Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |
-| Ask / Explain / Translate selection | Select text → **Ask**, **Explain**, or **Translate** |
-| Crop equation / figure & ask | Press `/` (or click `?`) → **Capture** → **Crop** → drag box → `Enter` |
-| Open synced notes in Typora | `☰` drawer → **Open Notes in Typora** (or `⋯` → **Open Notes in Typora**) |
+| Open notes in Typora / Export PDF | `☰` drawer or `⋯` → **Open Notes in Typora** / **Export Annotated PDF** |
 
 ---
 
-## 🛠️ MCP Tools (`pdf_reader_mcp`)
+## 🛠️ MCP Tools (`pdf_reader_mcp` — 14 Tools)
 
 | Tool | Safety Hints (`RO` / `Destructive`) | Description |
 | :--- | :--- | :--- |
-| `pdf_current` | Read-Only | Returns active PDF, current/visible pages, text selection, `host_mode`, and any queued `pending_qa` |
-| `pdf_open` | Write (Non-destructive) | Opens a local PDF in Antigravity's sidecar pane or launches the standalone `pdf.js` web reader |
-| `pdf_read` | Read-Only | Extracts text for a page spec (`"3"`, `"3-5"`, `"1,4,7-9"`, `"current"`, `"all"`) without modifying files |
-| `pdf_search` | Read-Only | Pure read-only whitespace- and hyphen-tolerant full-text search with context snippets |
-| `pdf_outline` | Read-Only | Reads PDF metadata and built-in bookmark hierarchy without modifying files |
-| `pdf_page_image` | Read-Only | Renders any page in memory to PNG (returned as an MCP `Image`) for equations, figures, tables, or scans |
-| `pdf_notes` | Read-Only | Lists highlights, comments, page notes, and Q&A items |
-| `pdf_add_note` | Write (Append) | Appends a page note or draws a colored highlight on the PDF and syncs Markdown notes |
-| `pdf_edit_note` | Destructive | Updates a note's comment/color or permanently deletes it (removes empty synced Markdown) |
-| `pdf_save_answer` | Destructive (Overwrite) | Writes/overwrites the archived answer for a PDF Q&A item and syncs the Markdown file |
-| `pdf_export_notes` | Destructive (Overwrite) | Syncs/overwrites the Markdown note file (`~/Documents/PDF Notes/<Title>.md`) and opens Typora or Finder |
+| `pdf_current` | Read-Only | Returns active PDF, current/book page, `pdf_offset`, live selection, `active_context`, and inline cropped PNG `Image` when an area capture is pinned |
+| `pdf_open` | Write (Non-destructive) | Opens a local PDF in Antigravity's sidecar pane or launches the standalone `pdf.js` web reader (supports `use_book_page`) |
+| `pdf_navigate` | Write (Non-destructive) | Smoothly scrolls the open reader to a page, quote, or `bbox` and flashes a temporary spotlight without adding a permanent note |
+| `pdf_set_page_offset` | Write (Non-destructive) | Sets which physical PDF page corresponds to printed book page 1 (`pdf_offset = pdf_page_for_book_page_1 - 1`) |
+| `pdf_read` | Read-Only | Dual-column-reordered, header/footer-denoised text extraction (`"3"`, `"3-5"`, `"current"`, `"all"`; supports `use_book_pages` and cached OCR) |
+| `pdf_search` | Read-Only | Pure read-only BM25 + exact-phrase search with TOC `section` paths across the current PDF or all registered PDFs (`scope="all"`) |
+| `pdf_outline` | Read-Only | Reads PDF metadata, `pdf_offset`, embedded `page_labels` summary, and built-in table of contents |
+| `pdf_page_image` | Read-Only | Renders any page in memory to PNG (returned as an MCP `Image`) for page-wide figures, tables, or scans |
+| `pdf_crop_image` | Read-Only | Renders a normalized `[x, y, w, h]` region in memory at high DPI (up to 2400px) for dense equations or subfigures |
+| `pdf_ocr` | Write (Non-destructive) | Local macOS Vision OCR on up to 20 scanned pages per call; caches recognized text and word boxes in `.pdfnotes/cache/` |
+| `pdf_notes` | Read-Only | Lists plugin highlights, area captures, page notes, legacy Q&A items, and native PDF `/Annot` annotations (`include_native=True`) |
+| `pdf_add_note` | Write (Append) | Appends a text highlight (`quote`), high-res area capture note (`bbox`), or page note (`comment`) and syncs Markdown |
+| `pdf_edit_note` | Destructive | Updates a plugin note's comment/color or permanently deletes it (read-only native `pdf_*` annotations cannot be deleted) |
+| `pdf_export_notes` | Destructive (Overwrite) | Syncs Markdown (`~/Documents/PDF Notes/<Title>.md`) and opens Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
 
 ---
 
@@ -161,19 +174,22 @@ mcp_config.json                 Antigravity MCP server config
 bin/mcp-launcher.mjs            Cross-platform Python/uv auto-discovery stdio launcher
 bin/run-mcp-server.sh           POSIX shell launcher & CLI tool runner
 bin/install.sh                  Safe multi-host installer (--target antigravity|claude-desktop|deepseek-harness|all)
-server/mcp_server.py            FastMCP server + standalone reader supervisor + Markdown store
-sidecars/reader/                Dual-mode pdf.js reader (Antigravity sidecar + standalone HTTP server)
+server/mcp_server.py            14-tool FastMCP server & standalone reader supervisor
+server/pdf_store.py             Pure-stdlib single storage kernel, book page offset, Markdown sync & --stdio-worker RPC
+server/pdf_layout.py            PyMuPDF dual-column reorder, header/footer denoise, BM25 search, bbox crop & native /Annot I/O
+server/pdf_ocr_mac.py           Local macOS Vision.framework on-demand OCR & cache
+sidecars/reader/                Dual-mode pdf.js context canvas (thin Node gateway + pure context supply UI)
 integrations/                   Ready-to-use configs for Claude Desktop & DeepSeek Harness (cordis.patch.yml)
-skills/pdf-reader/SKILL.md      Cross-host agent skill instructions
-rules/AGENTS.md                 Always-on rule for <PDF_READER_REQUEST> prompts
-assets/                         Logo (logo.svg, icon.png) & 5-act camera-tracked showcase (demo.svg)
+skills/pdf-reader/SKILL.md      Cross-host agent skill instructions (synced with .agents/skills/)
+rules/AGENTS.md                 Always-on rule for live PDF context supply & prompt-injection safety
+assets/                         Logo (logo.svg, icon.png) & showcase (demo.svg)
 ```
 
 ---
 
 ## 🔒 Privacy & License
 
-- **100% Local-First Privacy**: All PDF parsing, page rendering, highlights, notes, and Q&A stay strictly on your local machine with zero telemetry and zero external network calls — see [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+- **100% Local-First Privacy**: All PDF parsing, page rendering, local OCR, highlights, area captures, and notes stay strictly on your local machine with zero telemetry and zero external network calls — see [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 - **License**: Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).
 
 <!-- mcp-name: io.github.Aludel/antigravity-pdf-reader -->

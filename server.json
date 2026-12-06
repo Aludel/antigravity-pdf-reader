@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Aludel/antigravity-pdf-reader",
-  "title": "PDF Reader — Highlights, Formula Crop Q&A & Live Typora Sync",
-  "description": "Local pdf.js reader & MCP server: 4-color highlights, formula crop Q&A, and live Typora sync.",
+  "title": "PDF Reader — Context Canvas, Area Crop, BM25 Search & Typora Sync",
+  "description": "Local pdf.js reader & 14-tool MCP: 1-step area crop, dual-column read, BM25, OCR & Typora sync.",
   "version": "1.1.1",
   "websiteUrl": "https://github.com/Aludel/antigravity-pdf-reader",
   "icons": [
