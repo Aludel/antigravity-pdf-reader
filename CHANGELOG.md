@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.0.0 - 2026-12-06
+
+Pure Context Supply Mode, single pure-stdlib Python storage kernel, 14 MCP tools, academic reading UX, on-demand update checker, and repository PR governance:
+
+- **Pure Context Supply Mode (no conflicting second chat box)**: completely removed `#composer`, `#ask-fab`, hardcoded `Explain`/`Translate` prompts, and `sidecars/reader/lib/transcript.mjs`; added a `96px` bottom safe area on `.pdfViewer` to clear Antigravity's floating `Ask anything` pill, a fixed `38px` topbar (opt-in Auto-hide), a top Highlighter Pen palette, focus-protected text selection, and a `28px` pinned context chip (`📌`) that delivers active selections or cropped PNGs directly to the host's native chat box via `pdf_current()`.
+- **1-step Area Marquee & academic reading UX**: hold `Option`/`Alt` + drag (or press `A`) to crop equations, figures, tables, or scanned regions at 2.5x–3x resolution — pin directly as ask context or save as 4-color `kind: "area"` capture notes; added Back/Forward jump history (`⌘[`/`⌘]`), 350ms internal link hover peek (`320×180`), Book Page Offset mapping (`pdf_offset` + `getPageLabels()`), 90° page rotation, `pdf_navigate` 3.5s spotlight pulse, responsive side-by-side (`>=680px`) / overlay drawer, and automatic English / Chinese UI.
+- **Single Python stdlib storage kernel (`server/pdf_store.py`)**: deleted `sidecars/reader/lib/store.mjs`; unified file locking, SHA-256 fingerprinting, book-page conversion, `highlight`/`area`/`note`/legacy `qa` note items, atomic Markdown sync (preserving `My Notes`), and a lazily spawned persistent `--stdio-worker` JSON-Lines RPC worker shared with the thin Node gateway (`sidecars/reader/main.mjs`).
+- **14 MCP tools (`pdf_reader_mcp`)**: added `pdf_navigate`, `pdf_set_page_offset`, `pdf_crop_image`, and macOS `Vision.framework` `pdf_ocr`; upgraded `pdf_current` (inline cropped PNG return), `pdf_read` (dual-column reordering + repeating header/footer denoising + read-only OCR cache reuse), `pdf_search` (pure-Python BM25 + exact-phrase boost + TOC section paths + multi-doc `scope="all"`), `pdf_notes` (native PDF `/Annot` read), `pdf_add_note` (`bbox` area capture support), and `pdf_export_notes` (safe `annotated_pdf` copy export that refuses to overwrite the source PDF), all with strict cross-module AST static safety.
+- **On-demand update checker in `⋯ More` menu**: shows installed version offline (`v2.0.0 · Check for Updates`) with zero background network calls; clicking queries GitHub Releases API once with SemVer comparison and channel-aware upgrade commands (`PRIVACY.md` updated).
+- **Repository governance**: added Conventional Commits PR title validation workflow (`.github/workflows/pr-title.yml`), One PR / One Purpose guidelines (`CONTRIBUTING.md`, `.github/PULL_REQUEST_TEMPLATE.md`), and `.github/CODEOWNERS` (`* @Aludel`).
+
 ## v1.1.1 - 2026-12-02
 
 MCP safety annotations, strict read-only handler isolation, test suite, and directory compliance:

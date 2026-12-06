@@ -579,7 +579,7 @@ function detectAppVersion() {
       if (v) return v.replace(/^v/i, '');
     } catch {}
   }
-  return '1.1.1';
+  return '2.0.0';
 }
 
 function detectInstallChannel() {
