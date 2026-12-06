@@ -32,8 +32,8 @@
 
 | Host | Visual Reader Experience | MCP & Skill Integration | One-Step Install |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) with 96px bottom safe area | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` or unzip `pdf-reader-v1.1.1.zip` |
-| **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` bundle (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v1.1.1.mcpb` or `bash bin/install.sh --target claude-desktop` |
+| **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) with 96px bottom safe area | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` or unzip `pdf-reader-v2.0.0.zip` |
+| **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` bundle (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v2.0.0.mcpb` or `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | Cordis plugin (`package.json`) + `@deepseek-ai/dsh-mcp-client` (`cordis.patch.yml`) + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 
 ---
@@ -95,8 +95,8 @@ bash bin/install.sh --target deepseek-harness
 
 #### 1. Claude Desktop (One-Click `.mcpb` Extension)
 
-1. Download **`pdf-reader-v1.1.1.mcpb`** from [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest).
-2. Double-click `pdf-reader-v1.1.1.mcpb` — or open **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** and select the `.mcpb` file.
+1. Download **`pdf-reader-v2.0.0.mcpb`** from [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest).
+2. Double-click `pdf-reader-v2.0.0.mcpb` — or open **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** and select the `.mcpb` file.
 3. Ask Claude: *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* — your browser opens the interactive reader side-by-side with Claude Desktop!
 
 *(Manual `claude_desktop_config.json` template is also provided in [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json).)*
@@ -116,7 +116,7 @@ agy plugin install https://github.com/Aludel/antigravity-pdf-reader
 
 # Option B: Release zip
 mkdir -p ~/.gemini/config/plugins
-unzip pdf-reader-v1.1.1.zip -d ~/.gemini/config/plugins/
+unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 ```
 
 ---

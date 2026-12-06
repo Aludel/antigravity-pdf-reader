@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "antigravity-pdf-reader"
-version = "1.1.1"
+version = "2.0.0"
 description = "Universal local PDF Reader plugin and MCP server for Antigravity, Claude Desktop (.mcpb), and DeepSeek Harness (dsh)"
 readme = "README.md"
 license = "MIT"

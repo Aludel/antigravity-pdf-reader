@@ -3,7 +3,7 @@
   "name": "io.github.Aludel/antigravity-pdf-reader",
   "title": "PDF Reader — Context Canvas, Area Crop, BM25 Search & Typora Sync",
   "description": "Local pdf.js reader & 14-tool MCP: 1-step area crop, dual-column read, BM25, OCR & Typora sync.",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "websiteUrl": "https://github.com/Aludel/antigravity-pdf-reader",
   "icons": [
     {
@@ -20,9 +20,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v1.1.1/pdf-reader-v1.1.1.mcpb",
-      "version": "1.1.1",
-      "fileSha256": "db4ebb3daa5d03dc9ea261eaa690f7b7cd42bdfdbe69d37fb567b52d2c3256eb",
+      "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v2.0.0/pdf-reader-v2.0.0.mcpb",
+      "version": "2.0.0",
+      "fileSha256": "4c6b23e7ad65f7ad62fd49e9e114f061945dd6e7fd65c18afb2dfc47fa02c231",
       "transport": {
         "type": "stdio"
       },
