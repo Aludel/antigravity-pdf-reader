@@ -234,6 +234,8 @@
           <button type="button" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
           <div class="menu-sep"></div>
           <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Note · ⌘[/] Back/Fwd · ⌘F Find</div>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v1.1.1 · Check for Updates</button>
         </div>
 
         <!-- ===== internal link hover peek (320x180) ===== -->
@@ -263,6 +265,24 @@
             <div class="pn-actions">
               <button id="modal-cancel" type="button" class="ghost-btn small">Cancel</button>
               <button id="modal-ok" type="button" class="primary-btn small">OK</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="update-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="upd-title">
+          <div class="modal-card update-card">
+            <div id="upd-title" class="modal-title">Update Available</div>
+            <div id="upd-versions" class="upd-versions hidden"></div>
+            <div id="upd-error" class="upd-error hidden"></div>
+            <pre id="upd-summary" class="upd-summary hidden"></pre>
+            <div id="upd-cmd-box" class="upd-cmd-box hidden">
+              <code id="upd-cmd" class="upd-cmd"></code>
+              <button id="upd-copy" type="button" class="ghost-btn small">Copy Command</button>
+            </div>
+            <div id="upd-note" class="upd-note hidden"></div>
+            <div class="pn-actions">
+              <button id="upd-open" type="button" class="primary-btn small">Open Release Page</button>
+              <button id="upd-close" type="button" class="ghost-btn small">Close</button>
             </div>
           </div>
         </div>

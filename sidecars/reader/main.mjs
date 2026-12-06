@@ -566,9 +566,164 @@ function jsonError(status, error) {
   return new ResponseClass(JSON.stringify({ ok: false, error }), { status, contentType: MIME['.json'] });
 }
 
+const RELEASES_URL = 'https://github.com/Aludel/antigravity-pdf-reader/releases';
+const LATEST_RELEASE_API = 'https://api.github.com/repos/Aludel/antigravity-pdf-reader/releases/latest';
+const ALLOWED_URL_PREFIX = 'https://github.com/Aludel/antigravity-pdf-reader';
+
+function detectAppVersion() {
+  for (const rel of ['plugin.json', 'package.json']) {
+    try {
+      const p = join(PLUGIN_ROOT, rel);
+      if (!existsSync(p)) continue;
+      const v = String(JSON.parse(readFileSync(p, 'utf-8'))?.version || '').trim();
+      if (v) return v.replace(/^v/i, '');
+    } catch {}
+  }
+  return '1.1.1';
+}
+
+function detectInstallChannel() {
+  if (existsSync(join(PLUGIN_ROOT, '.git'))) return 'git';
+  if (IS_WHEEL_LAYOUT) return 'pypi';
+  if (!IS_STANDALONE) return 'antigravity';
+  return 'standalone';
+}
+
+const APP_VERSION = detectAppVersion();
+const INSTALL_CHANNEL = detectInstallChannel();
+
+function parseSemver(raw) {
+  const cleaned = String(raw || '').trim().replace(/^v/i, '').split('+')[0];
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(cleaned);
+  if (!m) return null;
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    pre: m[4] ? m[4].split('.') : [],
+  };
+}
+
+function compareSemver(aRaw, bRaw) {
+  const a = parseSemver(aRaw);
+  const b = parseSemver(bRaw);
+  if (!a || !b) return 0;
+  for (const k of ['major', 'minor', 'patch']) {
+    if (a[k] !== b[k]) return a[k] > b[k] ? 1 : -1;
+  }
+  if (!a.pre.length && !b.pre.length) return 0;
+  if (!a.pre.length) return 1;
+  if (!b.pre.length) return -1;
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= a.pre.length) return -1;
+    if (i >= b.pre.length) return 1;
+    const x = a.pre[i];
+    const y = b.pre[i];
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x);
+    const yn = /^\d+$/.test(y);
+    if (xn && yn) return Number(x) > Number(y) ? 1 : -1;
+    if (xn !== yn) return xn ? -1 : 1;
+    return x > y ? 1 : -1;
+  }
+  return 0;
+}
+
+function updateCommandForChannel(channel) {
+  if (channel === 'git') return 'git pull && bash bin/install.sh --target all';
+  if (channel === 'pypi') return 'pip install -U antigravity-pdf-reader';
+  if (channel === 'antigravity') return 'agy plugin install https://github.com/Aludel/antigravity-pdf-reader';
+  return 'bash bin/install.sh --target all';
+}
+
 // --- Zero-IPC endpoints ---
 
-api('/api/health', () => ({ ok: true, mode: IS_STANDALONE ? 'standalone' : 'sidecar', pid: process.pid }));
+api('/api/health', () => ({
+  ok: true,
+  mode: IS_STANDALONE ? 'standalone' : 'sidecar',
+  pid: process.pid,
+  version: APP_VERSION,
+  channel: INSTALL_CHANNEL,
+}));
+
+api('/api/update/check', async () => {
+  try {
+    const res = await fetch(LATEST_RELEASE_API, {
+      method: 'GET',
+      signal: AbortSignal.timeout(6000),
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `antigravity-pdf-reader/${APP_VERSION}`,
+      },
+    });
+    if (!res.ok) {
+      const reason = res.status === 403
+        ? 'GitHub API rate limit exceeded (HTTP 403)'
+        : `GitHub Releases API returned HTTP ${res.status}`;
+      return {
+        ok: false,
+        currentVersion: APP_VERSION,
+        channel: INSTALL_CHANNEL,
+        releaseUrl: RELEASES_URL,
+        error: reason,
+      };
+    }
+    const data = await res.json();
+    const rawTag = String(data?.tag_name || data?.name || '').trim();
+    const latestVersion = rawTag.replace(/^v/i, '');
+    if (!latestVersion || !parseSemver(latestVersion)) {
+      return {
+        ok: false,
+        currentVersion: APP_VERSION,
+        channel: INSTALL_CHANNEL,
+        releaseUrl: RELEASES_URL,
+        error: 'Latest release version could not be parsed',
+      };
+    }
+    const htmlUrl = String(data?.html_url || '').trim();
+    const releaseUrl = htmlUrl.startsWith(ALLOWED_URL_PREFIX) ? htmlUrl : RELEASES_URL;
+    return {
+      ok: true,
+      currentVersion: APP_VERSION,
+      latestVersion,
+      hasUpdate: compareSemver(latestVersion, APP_VERSION) > 0,
+      releaseUrl,
+      publishedAt: String(data?.published_at || ''),
+      summary: clip(String(data?.body || '').trim(), 1200),
+      channel: INSTALL_CHANNEL,
+      updateCommand: updateCommandForChannel(INSTALL_CHANNEL),
+    };
+  } catch (err) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    return {
+      ok: false,
+      currentVersion: APP_VERSION,
+      channel: INSTALL_CHANNEL,
+      releaseUrl: RELEASES_URL,
+      error: isTimeout ? 'Request timed out (6s)' : (err?.message || 'Network request failed'),
+    };
+  }
+});
+
+api('/api/open-url', async (d) => {
+  const raw = String(d.url || '').trim();
+  if (!raw || !raw.startsWith(ALLOWED_URL_PREFIX)) {
+    throw new Error('URL not allowed');
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('Invalid URL');
+  }
+  if (parsed.protocol !== 'https:' || parsed.origin !== 'https://github.com'
+      || !parsed.pathname.startsWith('/Aludel/antigravity-pdf-reader')) {
+    throw new Error('URL not allowed');
+  }
+  const res = await openPathDefault(parsed.href);
+  return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() };
+});
 
 api('/api/client-log', (d) => {
   const level = ['error', 'warn', 'info'].includes(d.level) ? d.level : 'info';
@@ -747,6 +902,8 @@ api('/api/library', async () => {
     notesRoot: res?.notesRoot || NOTES_ROOT,
     typora: Boolean(TYPORA_APP),
     standalone: IS_STANDALONE,
+    version: APP_VERSION,
+    channel: INSTALL_CHANNEL,
   };
 });
 

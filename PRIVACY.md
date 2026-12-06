@@ -7,7 +7,7 @@
 ## 1. Data Collection & External Transmission
 
 - **Zero Telemetry or Analytics:** The plugin and MCP server do **not** collect, log, or transmit any usage telemetry, crash reports, analytics, or personal identifiers.
-- **Zero External Network Requests:** `pdf_reader_mcp` makes **no outbound internet requests**. In standalone mode (Claude Desktop / DeepSeek Harness), the embedded `pdf.js` reader binds exclusively to loopback (`127.0.0.1`) on your own machine.
+- **Zero Automatic External Network Requests:** By default, the plugin and `pdf_reader_mcp` are **100% offline** with no background or automatic outbound internet requests. In standalone mode (Claude Desktop / DeepSeek Harness), the embedded `pdf.js` reader binds exclusively to loopback (`127.0.0.1`) on your own machine. Only when you explicitly click **Check for Updates** at the bottom of the `More` menu does the reader make a single read-only request to the GitHub Releases API (`https://api.github.com/repos/Aludel/antigravity-pdf-reader/releases/latest`) to compare version numbers — no telemetry, personal data, or document information is sent.
 
 ## 2. How Your Files & Notes Are Stored
 

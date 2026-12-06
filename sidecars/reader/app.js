@@ -166,10 +166,22 @@ const I18N = {
     pwPrompt: '此 PDF 已加密，请输入密码',
     pwRetry: '密码错误，请重试',
     ok: '确定',
+    close: '关闭',
     justNow: '刚刚',
     mAgo: (n) => `${n}分钟前`,
     hAgo: (n) => `${n}小时前`,
     dAgo: (n) => `${n}天前`,
+    checkUpdates: (v) => `v${v} · 检查更新`,
+    checkingUpdates: '正在检查更新…',
+    upToDate: (v) => `已是最新版本 (v${v})`,
+    updateAvailTitle: '发现新版本',
+    updateFailTitle: '检查更新失败',
+    updateFailHint: (err) => `无法获取最新版本信息（${err}）。你也可以直接打开 GitHub 发布页查看。`,
+    copyCmd: '复制命令',
+    copiedCmd: '已复制更新命令',
+    openRelease: '打开发布页',
+    antigravityRefreshNote: '更新后请在宿主 MCP 设置中刷新 MCP 服务使其生效。',
+    standaloneMcpbNote: '也可直接从发布页下载最新 .mcpb 安装包。',
   },
   en: {
     openPdf: 'Open PDF',
@@ -288,16 +300,30 @@ const I18N = {
     pwPrompt: 'This PDF is password-protected',
     pwRetry: 'Incorrect password, please try again',
     ok: 'OK',
+    close: 'Close',
     justNow: 'just now',
     mAgo: (n) => `${n}m ago`,
     hAgo: (n) => `${n}h ago`,
     dAgo: (n) => `${n}d ago`,
+    checkUpdates: (v) => `v${v} · Check for Updates`,
+    checkingUpdates: 'Checking for updates…',
+    upToDate: (v) => `You're up to date (v${v})`,
+    updateAvailTitle: 'Update Available',
+    updateFailTitle: 'Update Check Failed',
+    updateFailHint: (err) => `Could not check for updates (${err}). You can still open the GitHub Releases page manually.`,
+    copyCmd: 'Copy Command',
+    copiedCmd: 'Update command copied',
+    openRelease: 'Open Release Page',
+    antigravityRefreshNote: 'After updating, refresh the MCP server in Antigravity MCP settings to apply.',
+    standaloneMcpbNote: 'Or download the latest .mcpb package directly from the release page.',
   },
 };
 
 const S = {
   cid: window.sidecar?.conversationId || params.get('conversationId') || '',
   lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+  version: '1.1.1',
+  channel: '',
   doc: null,
   pdf: null,
   items: [],
@@ -539,6 +565,10 @@ function applyI18n() {
   $('mi-reveal').textContent = t.showFinder;
   $('mi-external').textContent = t.openExternal;
   $('mi-tip').textContent = t.menuTip;
+  $('mi-update').textContent = t.checkUpdates(S.version || '1.1.1');
+  $('upd-copy').textContent = t.copyCmd;
+  $('upd-open').textContent = t.openRelease;
+  $('upd-close').textContent = t.close;
   $('btn-export').textContent = S.typora ? t.openTypora : t.openMd;
   $('btn-export-pdf').textContent = t.exportPdfShort;
   updateDocUI();
@@ -1360,8 +1390,11 @@ async function loadLibrary() {
   const r = await api('/api/library');
   S.library = r.docs || [];
   S.typora = Boolean(r.typora);
+  if (r.version) S.version = String(r.version).replace(/^v/i, '');
+  if (r.channel) S.channel = String(r.channel);
   $('btn-export').textContent = S.typora ? T().openTypora : T().openMd;
   $('mi-export').textContent = S.typora ? T().openTypora : T().openMd;
+  $('mi-update').textContent = T().checkUpdates(S.version || '1.1.1');
 }
 
 async function loadNativeAnnots() {
@@ -2688,6 +2721,10 @@ $('more-menu').addEventListener('click', async (e) => {
     applyI18n();
     return;
   }
+  if (act === 'check-update') {
+    await checkForUpdates();
+    return;
+  }
   if (!S.doc) return toast(T().openFirst);
   try {
     if (act === 'export') await exportNotes('markdown', 'typora');
@@ -3280,7 +3317,127 @@ eventBus.on('updatefindcontrolstate', ({ state, matchesCount }) => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// On-demand update check modal (triggered ONLY when user clicks Check for Updates)
+// ---------------------------------------------------------------------------
+
+let updateModalState = { releaseUrl: 'https://github.com/Aludel/antigravity-pdf-reader/releases', cmd: '' };
+
+function closeUpdateModal() {
+  $('update-modal').classList.add('hidden');
+}
+
+function showUpdateModal(info) {
+  const t = T();
+  updateModalState = {
+    releaseUrl: info.releaseUrl || 'https://github.com/Aludel/antigravity-pdf-reader/releases',
+    cmd: info.updateCommand || '',
+  };
+  const vEl = $('upd-versions');
+  const errEl = $('upd-error');
+  const sumEl = $('upd-summary');
+  const cmdBox = $('upd-cmd-box');
+  const noteEl = $('upd-note');
+
+  if (info.ok) {
+    $('upd-title').textContent = t.updateAvailTitle;
+    const dateStr = info.publishedAt ? ` · ${String(info.publishedAt).slice(0, 10)}` : '';
+    vEl.textContent = `v${info.currentVersion} → v${info.latestVersion}${dateStr}`;
+    vEl.classList.remove('hidden');
+    errEl.classList.add('hidden');
+    if (info.summary) {
+      sumEl.textContent = info.summary;
+      sumEl.classList.remove('hidden');
+    } else {
+      sumEl.classList.add('hidden');
+    }
+    if (info.updateCommand) {
+      $('upd-cmd').textContent = info.updateCommand;
+      cmdBox.classList.remove('hidden');
+    } else {
+      cmdBox.classList.add('hidden');
+    }
+    const ch = info.channel || S.channel;
+    if (ch === 'antigravity') {
+      noteEl.textContent = t.antigravityRefreshNote;
+      noteEl.classList.remove('hidden');
+    } else if (ch === 'standalone') {
+      noteEl.textContent = t.standaloneMcpbNote;
+      noteEl.classList.remove('hidden');
+    } else {
+      noteEl.classList.add('hidden');
+    }
+  } else {
+    $('upd-title').textContent = t.updateFailTitle;
+    vEl.classList.add('hidden');
+    sumEl.classList.add('hidden');
+    cmdBox.classList.add('hidden');
+    noteEl.classList.add('hidden');
+    errEl.textContent = t.updateFailHint(info.error || 'network error');
+    errEl.classList.remove('hidden');
+  }
+  $('update-modal').classList.remove('hidden');
+}
+
+async function checkForUpdates() {
+  toast(T().checkingUpdates, 2000);
+  let data = null;
+  try {
+    const res = await post('/api/update/check', {});
+    data = await res.json();
+  } catch (err) {
+    showUpdateModal({
+      ok: false,
+      currentVersion: S.version || '1.1.1',
+      releaseUrl: 'https://github.com/Aludel/antigravity-pdf-reader/releases',
+      error: err?.message || 'Network error',
+    });
+    return;
+  }
+  if (!data || !data.ok) {
+    showUpdateModal({
+      ok: false,
+      currentVersion: data?.currentVersion || S.version || '1.1.1',
+      releaseUrl: data?.releaseUrl || 'https://github.com/Aludel/antigravity-pdf-reader/releases',
+      error: data?.error || 'Request failed',
+    });
+    return;
+  }
+  if (data.currentVersion) {
+    S.version = String(data.currentVersion).replace(/^v/i, '');
+    $('mi-update').textContent = T().checkUpdates(S.version);
+  }
+  if (!data.hasUpdate) {
+    toast(T().upToDate(data.currentVersion || S.version || '1.1.1'), 3000);
+    return;
+  }
+  showUpdateModal(data);
+}
+
+$('upd-close').addEventListener('click', closeUpdateModal);
+$('update-modal').addEventListener('click', (e) => {
+  if (e.target === $('update-modal')) closeUpdateModal();
+});
+$('upd-copy').addEventListener('click', async () => {
+  if (!updateModalState.cmd) return;
+  await copyText(updateModalState.cmd, true);
+  toast(T().copiedCmd);
+});
+$('upd-open').addEventListener('click', async () => {
+  const url = updateModalState.releaseUrl;
+  if (!url) return;
+  try {
+    await api('/api/open-url', { url });
+  } catch {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+});
+
 function closeTopmost() {
+  if (!$('update-modal').classList.contains('hidden')) {
+    closeUpdateModal();
+    return true;
+  }
   if (!$('modal').classList.contains('hidden')) return false;
   if (areaDrag) {
     areaDrag = null;
