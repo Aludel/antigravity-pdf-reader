@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "PDF Reader",
-  "description": "Read local PDFs in the right-hand pane: select text for 4-color highlights, inline comments, or one-click Ask / Explain / Translate with Antigravity (answers auto-archive into your notes); syncs live to Markdown under ~/Documents/PDF Notes/. Clicking any .pdf link in chat opens it here.",
+  "description": "Read local PDFs in the right-hand pane with live context supply: highlight text, 1-step Option+drag to crop equations/figures, pin context for the host chat, sync notes to Markdown or annotated PDF, and navigate with back/forward history and link hover peek.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": true

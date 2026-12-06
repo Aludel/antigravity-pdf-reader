@@ -12,89 +12,270 @@
 <body>
   <div id="app" class="app">
     <main id="stage" class="stage">
-      <!-- the page fills the whole pane; every control floats over it -->
-      <div id="viewer-container" class="viewer-container" tabindex="-1">
-        <div id="viewer" class="pdfViewer"></div>
-      </div>
-
-      <!-- ===== top bar (auto-hides while reading) ===== -->
-      <header id="topbar" class="topbar">
-        <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
-          <span id="doc-title" class="doc-title">Open PDF</span>
-          <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
-
-        <div class="tb-group nav-group" id="nav-group">
-          <button id="btn-prev" type="button" class="icon-btn" title="Previous page (←)" aria-label="Previous page">
-            <svg class="ico" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
-          </button>
-          <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="Page number">
-          <span class="page-total">/ <span id="page-count">–</span></span>
-          <button id="btn-next" type="button" class="icon-btn" title="Next page (→)" aria-label="Next page">
-            <svg class="ico" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
-          </button>
+      <div id="viewer-shell" class="viewer-shell">
+        <!-- the page fills the whole pane; padding-bottom: 96px clears the host Ask pill -->
+        <div id="viewer-container" class="viewer-container" tabindex="-1">
+          <div id="viewer" class="pdfViewer"></div>
         </div>
 
-        <div class="tb-group zoom-group" id="zoom-group">
-          <button id="btn-zoom-out" type="button" class="icon-btn" title="Zoom out (⌘-)" aria-label="Zoom out">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+        <!-- ===== fixed 38px top bar (pinned by default; opt-in auto-hide in More menu) ===== -->
+        <header id="topbar" class="topbar">
+          <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
+            <span id="doc-title" class="doc-title">Open PDF</span>
+            <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
-          <button id="btn-zoom-mode" type="button" class="zoom-label" title="Toggle Fit Width / Fit Page (⌘0)">Width</button>
-          <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-          </button>
-        </div>
 
-        <div class="tb-group">
-          <button id="btn-pen" type="button" class="icon-btn pen-btn" title="Highlighter Pen: drag-select text to highlight (H, ⌘E to exit)" aria-label="Highlighter">
-            <svg class="ico" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
-            <span class="pen-dot"></span>
-          </button>
-          <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
-            <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-          </button>
-          <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="Contents / Notes / Q&A" aria-label="Notes drawer">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
-            <span id="badge-count" class="badge hidden">0</span>
-          </button>
-          <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
-            <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
-          </button>
-        </div>
-      </header>
-
-      <!-- ===== find bar ===== -->
-      <div id="findbar" class="floating findbar hidden">
-        <input id="find-input" type="text" placeholder="Find in document… (Enter next, Shift+Enter previous)" autocomplete="off">
-        <span id="find-count" class="find-count"></span>
-        <button id="find-prev" type="button" class="icon-btn" title="Previous match" aria-label="Previous match"><svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button>
-        <button id="find-next" type="button" class="icon-btn" title="Next match" aria-label="Next match"><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
-        <button id="find-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
-      </div>
-
-      <section id="empty" class="empty-state hidden">
-        <div class="empty-card">
-          <div class="empty-icon">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+          <div class="tb-group nav-group" id="nav-group">
+            <button id="btn-back" type="button" class="icon-btn" disabled title="Jump back (⌘[)" aria-label="Jump back">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+            </button>
+            <button id="btn-forward" type="button" class="icon-btn" disabled title="Jump forward (⌘])" aria-label="Jump forward">
+              <svg class="ico" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+            </button>
+            <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="Page number">
+            <button id="btn-page-offset" type="button" class="page-total-btn" title="Set book page offset">
+              <span class="page-slash">/</span><span id="page-count">–</span><span id="book-page-pill" class="book-page-pill hidden"></span>
+            </button>
           </div>
-          <h2 id="empty-title">Read PDFs in Antigravity</h2>
-          <p id="empty-desc">Select text to highlight, annotate, or ask questions directly — answers and highlights sync live into Markdown notes.</p>
-          <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
-          <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask "Open ~/Downloads/paper.pdf with PDF Reader".</p>
-          <div id="empty-recent" class="empty-recent"></div>
+
+          <div class="tb-group zoom-group" id="zoom-group">
+            <button id="btn-zoom-out" type="button" class="icon-btn" title="Zoom out (⌘-)" aria-label="Zoom out">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+            </button>
+            <button id="btn-zoom-mode" type="button" class="zoom-label" title="Toggle Fit Width / Fit Page (⌘0)">Width</button>
+            <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+            <button id="btn-rotate" type="button" class="icon-btn" title="Rotate 90°" aria-label="Rotate 90°">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+            </button>
+          </div>
+
+          <div class="tb-group tools-group">
+            <button id="btn-pen" type="button" class="icon-btn pen-btn" title="Highlighter Pen (H)" aria-label="Highlighter">
+              <svg class="ico" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+              <span class="pen-dot"></span>
+            </button>
+            <button id="btn-area" type="button" class="icon-btn" title="Area Marquee (A or Option+Drag)" aria-label="Area marquee">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
+            </button>
+            <button id="btn-page-note" type="button" class="icon-btn" title="Add Page Note (N)" aria-label="Page note">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+            </button>
+            <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="Contents & Notes" aria-label="Contents and notes">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              <span id="badge-count" class="badge hidden">0</span>
+            </button>
+            <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- ===== top sub-pills directly below topbar (clear of bottom Ask pill) ===== -->
+        <div id="subbar-pills" class="subbar-pills">
+          <!-- pen palette pill (only while Highlighter Pen is active) -->
+          <div id="pen-palette" class="top-pill pen-pill hidden" role="toolbar" aria-label="Highlighter colors">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+            <div class="swatches palette">
+              <button type="button" class="swatch sw-yellow active" data-color="yellow" title="Key Point (Yellow)"></button>
+              <button type="button" class="swatch sw-red" data-color="red" title="Hard (Red)"></button>
+              <button type="button" class="swatch sw-green" data-color="green" title="Concept (Green)"></button>
+              <button type="button" class="swatch sw-blue" data-color="blue" title="Question (Blue)"></button>
+            </div>
+            <button id="pen-close" type="button" class="pill-x" title="Exit pen (Esc)" aria-label="Exit pen">×</button>
+          </div>
+
+          <!-- slim 28px pinned context chip -->
+          <div id="ctx-chip" class="top-pill ctx-chip hidden" role="status" aria-live="polite">
+            <span class="ctx-pin" aria-hidden="true">📌</span>
+            <span id="ctx-chip-text" class="ctx-chip-text"></span>
+            <button id="ctx-preview-btn" type="button" class="pill-act">Preview</button>
+            <button id="ctx-clear-btn" type="button" class="pill-x" title="Clear pinned context" aria-label="Clear context">×</button>
+          </div>
         </div>
-      </section>
 
-      <div id="loading" class="loading hidden"><div class="spinner"></div><span id="loading-text">Opening…</span></div>
+        <!-- ===== pinned context preview popover ===== -->
+        <div id="ctx-preview" class="floating ctx-preview hidden" role="dialog" aria-label="Pinned context preview">
+          <div class="ctx-preview-head">
+            <span id="ctx-preview-title" class="ctx-preview-title"></span>
+            <button id="ctx-preview-close" type="button" class="pill-x" aria-label="Close">×</button>
+          </div>
+          <img id="ctx-preview-img" class="ctx-preview-img hidden" alt="Pinned area capture">
+          <div id="ctx-preview-quote" class="ctx-preview-quote hidden"></div>
+          <div class="ctx-preview-tip" id="ctx-preview-tip">Ask naturally in the main chat — the agent reads this pinned context automatically.</div>
+        </div>
 
-      <!-- notes drawer -->
-      <aside id="drawer" class="drawer hidden" aria-label="Contents / Notes / Q&A">
+        <!-- ===== book page offset popover ===== -->
+        <div id="offset-popover" class="floating popover offset-popover hidden" role="dialog" aria-label="Book page offset">
+          <div class="pn-head" id="offset-title">Book Page Numbering</div>
+          <div class="offset-row">
+            <span id="offset-prefix">Physical p. <strong id="offset-phys">1</strong> = Book p.</span>
+            <input id="offset-input" class="offset-input" type="number" step="1" value="1" aria-label="Book page number">
+          </div>
+          <div id="offset-hint" class="offset-hint"></div>
+          <div class="pn-actions">
+            <button id="offset-reset" type="button" class="ghost-btn small">Reset (0)</button>
+            <button id="offset-save" type="button" class="primary-btn small">Apply</button>
+          </div>
+        </div>
+
+        <!-- ===== find bar ===== -->
+        <div id="findbar" class="floating findbar hidden">
+          <input id="find-input" type="text" placeholder="Find in document… (Enter next, Shift+Enter previous)" autocomplete="off">
+          <span id="find-count" class="find-count"></span>
+          <button id="find-prev" type="button" class="icon-btn" title="Previous match" aria-label="Previous match"><svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button>
+          <button id="find-next" type="button" class="icon-btn" title="Next match" aria-label="Next match"><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+          <button id="find-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+
+        <section id="empty" class="empty-state hidden">
+          <div class="empty-card">
+            <div class="empty-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+            </div>
+            <h2 id="empty-title">Read PDFs with Live Context</h2>
+            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — highlights and notes sync live to Markdown.</p>
+            <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
+            <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.</p>
+            <div id="empty-recent" class="empty-recent"></div>
+          </div>
+        </section>
+
+        <div id="loading" class="loading hidden"><div class="spinner"></div><span id="loading-text">Opening…</span></div>
+
+        <!-- ===== slimmed floating selection toolbar + 2.5s inline follow-up ===== -->
+        <div id="sel-toolbar" class="floating sel-toolbar hidden" role="toolbar" aria-label="Selection actions">
+          <div id="sel-main-row" class="sel-row">
+            <div class="swatches">
+              <button type="button" class="swatch sw-yellow" data-color="yellow" title="Highlight: Key Point"></button>
+              <button type="button" class="swatch sw-red" data-color="red" title="Highlight: Hard"></button>
+              <button type="button" class="swatch sw-green" data-color="green" title="Highlight: Concept"></button>
+              <button type="button" class="swatch sw-blue" data-color="blue" title="Highlight: Question"></button>
+            </div>
+            <span class="sep"></span>
+            <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
+            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin">📌 Pin Context</button>
+            <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
+          </div>
+          <div id="sel-followup-row" class="sel-row hidden">
+            <span id="sel-followup-label" class="sel-done-label">✓ Highlighted</span>
+            <span class="sep"></span>
+            <button type="button" class="tbtn strong" data-act="followup-comment" id="sel-followup-comment">Add Note</button>
+            <button type="button" class="tbtn" data-act="followup-undo" id="sel-followup-undo">Undo</button>
+          </div>
+        </div>
+
+        <!-- ===== 1-step area marquee floating action toolbar ===== -->
+        <div id="area-toolbar" class="floating sel-toolbar hidden" role="toolbar" aria-label="Area capture actions">
+          <div class="swatches">
+            <button type="button" class="swatch sw-yellow" data-area-color="yellow" title="Save area note: Key Point"></button>
+            <button type="button" class="swatch sw-red" data-area-color="red" title="Save area note: Hard"></button>
+            <button type="button" class="swatch sw-green" data-area-color="green" title="Save area note: Concept"></button>
+            <button type="button" class="swatch sw-blue" data-area-color="blue" title="Save area note: Question"></button>
+          </div>
+          <span class="sep"></span>
+          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin">📌 Pin Context</button>
+          <button type="button" class="tbtn" data-area-act="copy" id="area-copy">Copy Image</button>
+          <button type="button" class="pill-x" data-area-act="cancel" id="area-cancel" title="Cancel (Esc)" aria-label="Cancel">×</button>
+        </div>
+
+        <!-- ===== popover for existing highlight or area note ===== -->
+        <div id="hl-popover" class="floating popover hidden" role="dialog" aria-label="Edit highlight">
+          <div class="pop-row">
+            <div class="swatches">
+              <button type="button" class="swatch sw-yellow" data-color="yellow" title="Key Point"></button>
+              <button type="button" class="swatch sw-red" data-color="red" title="Hard"></button>
+              <button type="button" class="swatch sw-green" data-color="green" title="Concept"></button>
+              <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
+            </div>
+            <button id="pop-pin" type="button" class="tbtn strong" title="Pin as question context">📌 Context</button>
+            <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text or image">Copy</button>
+            <button id="pop-delete" type="button" class="icon-btn danger" title="Delete note" aria-label="Delete">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
+            </button>
+          </div>
+          <img id="pop-img" class="pop-img hidden" alt="Area capture">
+          <textarea id="pop-comment" class="pop-comment" rows="2" placeholder="Add a comment… (⌘Enter to save, Esc to close)"></textarea>
+        </div>
+
+        <!-- ===== page note editor (positioned near top-center, away from bottom Ask pill) ===== -->
+        <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="Page note">
+          <div class="pn-head" id="pn-head-label">📝 Page <span id="pn-page">1</span> Note</div>
+          <textarea id="pn-text" class="pop-comment" rows="4" placeholder="Write takeaways, summary, or open questions for this page… (⌘Enter to save)"></textarea>
+          <div class="pn-actions">
+            <button id="pn-cancel" type="button" class="ghost-btn small">Cancel</button>
+            <button id="pn-save" type="button" class="primary-btn small">Save</button>
+          </div>
+        </div>
+
+        <!-- ===== menus ===== -->
+        <div id="library-menu" class="floating menu library-menu hidden" role="menu">
+          <div class="menu-head" id="lib-menu-head">Recent PDFs</div>
+          <div id="library-list" class="menu-list"></div>
+          <div class="menu-sep"></div>
+          <button id="btn-pick" type="button" class="menu-item">Open Local PDF…</button>
+          <button id="btn-open-notes-root" type="button" class="menu-item">Open Notes Folder</button>
+        </div>
+
+        <div id="more-menu" class="floating menu more-menu hidden" role="menu">
+          <button type="button" class="menu-item" data-act="night" id="mi-night">Dark Pages</button>
+          <button type="button" class="menu-item" data-act="auto-hide" id="mi-autohide">Auto-hide Top Bar</button>
+          <button type="button" class="menu-item" data-act="native-annots" id="mi-native">Show Native PDF Annotations</button>
+          <button type="button" class="menu-item" data-act="lang" id="mi-lang">Language: English / 中文</button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-act="export" id="mi-export">Open Notes in Typora</button>
+          <button type="button" class="menu-item" data-act="export-pdf" id="mi-export-pdf">Export Annotated PDF</button>
+          <button type="button" class="menu-item" data-act="reveal" id="mi-reveal">Show PDF in Finder</button>
+          <button type="button" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
+          <div class="menu-sep"></div>
+          <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Note · ⌘[/] Back/Fwd · ⌘F Find</div>
+        </div>
+
+        <!-- ===== internal link hover peek (320x180) ===== -->
+        <div id="link-peek" class="floating link-peek hidden" role="tooltip" aria-label="Link target preview">
+          <div class="link-peek-head">
+            <span id="link-peek-label" class="link-peek-label"></span>
+            <span id="link-peek-cta" class="link-peek-cta">Click to jump</span>
+          </div>
+          <div class="link-peek-body">
+            <canvas id="link-peek-canvas" class="link-peek-canvas"></canvas>
+          </div>
+        </div>
+
+        <!-- ===== 1-step area marquee overlay ===== -->
+        <div id="crop-overlay" class="crop-overlay hidden" role="application" aria-label="Drag to select area">
+          <div class="crop-hint" id="crop-hint">Drag to select an equation, figure, or region (Esc to cancel)</div>
+          <div id="crop-box" class="crop-box hidden"></div>
+        </div>
+        <div id="area-draft-box" class="area-draft-box hidden"></div>
+
+        <div id="drop-overlay" class="drop-overlay hidden"><div id="drop-label">Drop PDF to Open</div></div>
+
+        <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
+          <div class="modal-card">
+            <div id="modal-title" class="modal-title"></div>
+            <input id="modal-input" type="password" class="modal-input" autocomplete="off">
+            <div class="pn-actions">
+              <button id="modal-cancel" type="button" class="ghost-btn small">Cancel</button>
+              <button id="modal-ok" type="button" class="primary-btn small">OK</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="toast" class="toast hidden"></div>
+      </div>
+
+      <!-- ===== responsive drawer (docked 280px when stage >= 680px, overlay when < 680px) ===== -->
+      <aside id="drawer" class="drawer hidden" aria-label="Contents and Notes">
         <div class="drawer-head">
           <div class="tabs" role="tablist">
             <button type="button" class="tab" data-tab="toc"><span id="tab-toc-label">Contents</span></button>
             <button type="button" class="tab active" data-tab="notes"><span id="tab-notes-label">Notes</span> <span id="tab-notes-count" class="tab-count"></span></button>
-            <button type="button" class="tab" data-tab="qa"><span id="tab-qa-label">Q&amp;A</span> <span id="tab-qa-count" class="tab-count"></span></button>
           </div>
           <button id="drawer-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
@@ -104,140 +285,18 @@
           <button type="button" class="fchip" data-filter="red"><i class="dot dot-red"></i><span id="fchip-red">Hard</span></button>
           <button type="button" class="fchip" data-filter="green"><i class="dot dot-green"></i><span id="fchip-green">Concept</span></button>
           <button type="button" class="fchip" data-filter="blue"><i class="dot dot-blue"></i><span id="fchip-blue">Question</span></button>
-          <button type="button" class="fchip" data-filter="note" id="fchip-note">📝 Page Notes</button>
-          <button id="drawer-add-note" type="button" class="fchip add-chip" title="Add a note to the current page (N)">＋ Page Note</button>
+          <button type="button" class="fchip" data-filter="area" id="fchip-area">⬚ Area</button>
+          <button type="button" class="fchip" data-filter="note" id="fchip-note">📝 Notes</button>
+          <button type="button" class="fchip hidden" data-filter="qa" id="fchip-qa">❓ Q&amp;A</button>
+          <button type="button" class="fchip hidden" data-filter="native" id="fchip-native">PDF</button>
+          <button id="drawer-add-note" type="button" class="fchip add-chip" title="Add a note to the current page (N)">＋ Note</button>
         </div>
         <div id="drawer-body" class="drawer-body"></div>
         <div class="drawer-foot">
           <button id="btn-export" type="button" class="primary-btn small">Open Notes in Typora</button>
-          <button id="btn-export-finder" type="button" class="ghost-btn small">Show in Finder</button>
+          <button id="btn-export-pdf" type="button" class="ghost-btn small">Export PDF</button>
         </div>
       </aside>
-
-      <!-- floating selection toolbar -->
-      <div id="sel-toolbar" class="floating sel-toolbar hidden" role="toolbar" aria-label="Selection actions">
-        <div class="swatches">
-          <button type="button" class="swatch sw-yellow" data-color="yellow" title="Highlight: Key Point"></button>
-          <button type="button" class="swatch sw-red" data-color="red" title="Highlight: Hard"></button>
-          <button type="button" class="swatch sw-green" data-color="green" title="Highlight: Concept"></button>
-          <button type="button" class="swatch sw-blue" data-color="blue" title="Highlight: Question"></button>
-        </div>
-        <span class="sep"></span>
-        <button type="button" class="tbtn" data-act="comment" title="Highlight and add comment" id="sel-comment">Note</button>
-        <button type="button" class="tbtn strong" data-act="ask" title="Quote in composer" id="sel-ask">Ask</button>
-        <button type="button" class="tbtn" data-act="explain" title="Ask Antigravity to explain this" id="sel-explain">Explain</button>
-        <button type="button" class="tbtn" data-act="translate" title="Translate this passage" id="sel-translate">Translate</button>
-        <button type="button" class="tbtn" data-act="copy" title="Copy text" id="sel-copy">Copy</button>
-      </div>
-
-      <!-- popover for an existing highlight -->
-      <div id="hl-popover" class="floating popover hidden" role="dialog" aria-label="Edit highlight">
-        <div class="pop-row">
-          <div class="swatches">
-            <button type="button" class="swatch sw-yellow" data-color="yellow" title="Key Point"></button>
-            <button type="button" class="swatch sw-red" data-color="red" title="Hard"></button>
-            <button type="button" class="swatch sw-green" data-color="green" title="Concept"></button>
-            <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
-          </div>
-          <button id="pop-ask" type="button" class="tbtn strong" title="Quote this highlight to ask a follow-up">Ask</button>
-          <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text">Copy</button>
-          <button id="pop-delete" type="button" class="icon-btn danger" title="Delete highlight" aria-label="Delete">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
-          </button>
-        </div>
-        <textarea id="pop-comment" class="pop-comment" rows="2" placeholder="Add a comment… (⌘Enter to save, Esc to close)"></textarea>
-      </div>
-
-      <!-- page note editor -->
-      <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="Page note">
-        <div class="pn-head" id="pn-head-label">📝 Page <span id="pn-page">1</span> Note</div>
-        <textarea id="pn-text" class="pop-comment" rows="4" placeholder="Write takeaways, summary, or open questions for this page… (⌘Enter to save)"></textarea>
-        <div class="pn-actions">
-          <button id="pn-cancel" type="button" class="ghost-btn small">Cancel</button>
-          <button id="pn-save" type="button" class="primary-btn small">Save</button>
-        </div>
-      </div>
-
-      <!-- menus -->
-      <div id="library-menu" class="floating menu library-menu hidden" role="menu">
-        <div class="menu-head" id="lib-menu-head">Recent PDFs</div>
-        <div id="library-list" class="menu-list"></div>
-        <div class="menu-sep"></div>
-        <button id="btn-pick" type="button" class="menu-item">Open Local PDF…</button>
-        <button id="btn-open-notes-root" type="button" class="menu-item">Open Notes Folder</button>
-      </div>
-
-      <div id="more-menu" class="floating menu more-menu hidden" role="menu">
-        <button type="button" class="menu-item" data-act="page-note">Add Page Note (N)</button>
-        <button type="button" class="menu-item" data-act="pin-bar">Pin Top Bar (Don't Auto-Hide)</button>
-        <button type="button" class="menu-item" data-act="night">Dark Pages</button>
-        <div class="menu-sep"></div>
-        <button type="button" class="menu-item" data-act="export">Open Notes in Typora</button>
-        <button type="button" class="menu-item" data-act="reveal">Show PDF in Finder</button>
-        <button type="button" class="menu-item" data-act="external">Open PDF in Default App</button>
-        <div class="menu-sep"></div>
-        <div class="menu-tip">/ Ask · H Pen · N Page Note · ⌘F Find · ⌘Z Undo · ←/→ Page</div>
-      </div>
-
-      <!-- pen mode palette (only while the highlighter is on) -->
-      <div id="pen-palette" class="pen-float hidden" role="toolbar" aria-label="Highlighter colors (Esc to close)">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
-        <div class="swatches palette">
-          <button type="button" class="swatch sw-yellow active" data-color="yellow" title="Key Point (Yellow)"></button>
-          <button type="button" class="swatch sw-red" data-color="red" title="Hard (Red)"></button>
-          <button type="button" class="swatch sw-green" data-color="green" title="Concept (Green)"></button>
-          <button type="button" class="swatch sw-blue" data-color="blue" title="Question (Blue)"></button>
-        </div>
-      </div>
-
-      <!-- ask: a small button that opens a floating composer -->
-      <button id="ask-fab" type="button" class="fab" title="Ask about this PDF (/)" aria-label="Ask">
-        <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.6 2.2c-.7.4-1.1.9-1.1 1.6M12 16.5h.01"/></svg>
-        <span id="fab-badge" class="fab-badge hidden"></span>
-      </button>
-
-      <div id="composer" class="composer-float hidden" role="dialog" aria-label="Ask about this PDF">
-        <div id="quote-bar" class="quote-bar hidden">
-          <span id="quote-preview" class="quote-preview"></span>
-          <button id="quote-clear" type="button" class="quote-clear" title="Clear quote" aria-label="Clear quote">×</button>
-        </div>
-        <div id="shot-bar" class="shot-bar hidden">
-          <img id="shot-thumb" class="shot-thumb" alt="Captured region">
-          <span id="shot-meta" class="shot-meta"></span>
-          <button id="shot-crop" type="button" class="tbtn shot-act" title="Drag on the page to crop a specific area">Crop</button>
-          <button id="shot-clear" type="button" class="quote-clear" title="Remove capture" aria-label="Remove capture">×</button>
-        </div>
-        <div class="composer-row">
-          <textarea id="chat-input" class="chat-input" rows="1" placeholder="Ask about this PDF… (Enter to send, Shift+Enter newline, Esc close)"></textarea>
-          <button id="btn-capture" type="button" class="cap-btn" title="Capture visible region into prompt" aria-label="Capture visible region">
-            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><circle cx="12" cy="12" r="3"/></svg>
-            <span id="btn-capture-label">Capture</span>
-          </button>
-          <button id="chat-send" type="button" class="send-btn" disabled title="Send to conversation (Enter)" aria-label="Send">
-            <svg class="ico" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div id="crop-overlay" class="crop-overlay hidden" role="application" aria-label="Drag to crop region">
-        <div class="crop-hint" id="crop-hint">Drag to select the region to ask about (Esc to cancel)</div>
-        <div id="crop-box" class="crop-box hidden"></div>
-      </div>
-
-      <div id="drop-overlay" class="drop-overlay hidden"><div id="drop-label">Drop PDF to Open</div></div>
-
-      <div id="modal" class="modal hidden" role="dialog" aria-modal="true">
-        <div class="modal-card">
-          <div id="modal-title" class="modal-title"></div>
-          <input id="modal-input" type="password" class="modal-input" autocomplete="off">
-          <div class="pn-actions">
-            <button id="modal-cancel" type="button" class="ghost-btn small">Cancel</button>
-            <button id="modal-ok" type="button" class="primary-btn small">OK</button>
-          </div>
-        </div>
-      </div>
-
-      <div id="toast" class="toast hidden"></div>
     </main>
   </div>
 

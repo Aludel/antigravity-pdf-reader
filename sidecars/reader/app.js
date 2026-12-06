@@ -1,22 +1,27 @@
 /**
- * PDF Reader front-end: pdf.js viewer + highlighter + notes drawer + "ask the agent" composer.
- * Talks only to its own sidecar backend (main.mjs) and to the host through window.sidecar.
+ * PDF Reader v2 front-end — Pure Context Supply Mode.
  *
- * Loaded by loader.js from a blob: URL (no network imports here — see loader.js for why);
- * loader.js has already put pdf.js on globalThis.
+ * Features:
+ * - Zero built-in chat composer (all questions flow through the host's native Ask input).
+ * - Focus-safe automatic selection + explicit pinned context chip (text or high-res area crop).
+ * - 1-step Area Marquee (A or Option/Alt + drag) with 2.5x-3x pdf.js crop & `kind:"area"` notes.
+ * - Slimmed selection toolbar with 2.5s inline follow-up (Add Note / Undo).
+ * - Academic navigation: Back/Forward stack (⌘[/⌘]), 350ms internal link hover peek,
+ *   3.5s `navRequest` spotlight, Book Page Offset + PDF Page Labels, 90° rotate.
+ * - Responsive docked/overlay drawer, legacy `kind:"qa"` + native PDF annots, OCR overlay, auto i18n.
+ *
+ * Loaded by loader.js from a blob: URL; loader.js has already put pdf.js on globalThis.
  */
 const { pdfjsLib, pdfjsViewer } = globalThis;
 
-// The pane may be served from http://127.0.0.1:<port>/ or the host's plugin:// scheme; resolve against the page.
 const asset = (path) => new URL(path, location.href).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = globalThis.__pdfReaderWorkerUrl;
 try {
-  // A blob: module worker needs no authenticated network fetch; pdf.js falls back to its own
-  // (main-thread) worker from workerSrc if this throws.
   pdfjsLib.GlobalWorkerOptions.workerPort = new Worker(globalThis.__pdfReaderWorkerUrl, { type: 'module' });
 } catch (err) {
   globalThis.__pdfReaderReport?.('warn', `module worker unavailable: ${err.message}`);
 }
+
 const DOC_OPTIONS = {
   cMapUrl: asset('/vendor/pdfjs/cmaps/'),
   cMapPacked: true,
@@ -31,7 +36,6 @@ const DOC_OPTIONS = {
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const COLORS = ['yellow', 'red', 'green', 'blue'];
-const COLOR_LABELS = { yellow: 'Key Point', red: 'Hard', green: 'Concept', blue: 'Question' };
 const SWATCH = { yellow: '#facc15', red: '#fb7185', green: '#34d399', blue: '#60a5fa' };
 const PEN_SELECT = {
   yellow: 'rgba(255, 221, 40, 0.5)',
@@ -39,43 +43,299 @@ const PEN_SELECT = {
   green: 'rgba(84, 214, 128, 0.42)',
   blue: 'rgba(96, 160, 255, 0.4)',
 };
-const QUICK = {
-  explain: 'Please explain this passage clearly: what it says, why it matters, and walk through any key terms or equations.',
-  translate: 'Translate this passage into English (or into Simplified Chinese if the original is already in English), keeping technical terms in parentheses.',
+
+// ---------------------------------------------------------------------------
+// i18n (zh-CN / en, auto-detected from navigator.language, toggleable in More)
+// ---------------------------------------------------------------------------
+
+const I18N = {
+  zh: {
+    openPdf: '打开 PDF',
+    recentPdfs: '最近打开',
+    openLocalPdf: '打开本地 PDF…',
+    openNotesFolder: '打开笔记目录',
+    noRecent: '暂无最近打开的 PDF',
+    emptyTitle: '边读 PDF，边无感同步上下文',
+    emptyDesc: '选词高亮、按住 Option 框选公式或图表，直接在主对话框自然提问；笔记实时同步为 Markdown。',
+    emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
+    dropLabel: '松开鼠标打开 PDF',
+    opening: (n) => `正在打开 ${n}…`,
+    importing: (n) => `正在导入 ${n}…`,
+    width: '适宽',
+    pageFit: '整页',
+    toc: '目录',
+    notes: '笔记',
+    all: '全部',
+    yellow: '重点',
+    red: '难点',
+    green: '概念',
+    blue: '疑问',
+    areaChip: '⬚ 框选',
+    noteChip: '📝 页笔记',
+    qaChip: '❓ 历史问答',
+    nativeChip: 'PDF 原生',
+    addNoteChip: '＋ 页笔记',
+    noteBtn: '批注',
+    pinBtn: '📌 引用提问',
+    areaPinBtn: '📌 设为提问上下文',
+    copyBtn: '复制',
+    copyImgBtn: '复制图片',
+    copied: '已复制',
+    copiedImg: '已复制截图到剪贴板',
+    copyImgFail: '复制图片失败，请尝试设为提问上下文',
+    highlighted: '✓ 已标注',
+    addComment: '写批注',
+    undo: '撤销',
+    undone: '已撤销',
+    redone: '已重做',
+    nothingUndo: '没有可撤销的操作',
+    nothingRedo: '没有可重做的操作',
+    deletedUndo: '已删除（⌘Z 撤销）',
+    openFirst: '请先打开一个 PDF',
+    penOn: '荧光笔已开启（拖选即高亮，Esc 退出）',
+    penOff: '荧光笔已关闭',
+    areaOn: '框选模式已开启（拖拽拉框，Esc 退出）',
+    areaOff: '框选模式已关闭',
+    areaSaved: '已保存区域截图笔记',
+    areaOutside: '框选区域不在页面内',
+    ctxPinnedSel: (p) => `已挂载上下文: ${p} 选区`,
+    ctxPinnedArea: (p) => `已挂载上下文: ${p} 框选图`,
+    ctxPinnedToast: '已挂载提问上下文，直接在对话框提问即可',
+    ctxPinnedStandalone: '已挂载上下文并复制引用提示，切回对话提问即可',
+    ctxCleared: '已清除挂载上下文',
+    ctxPreview: '预览',
+    ctxTip: '直接在宿主主对话框提问，Agent 会自动读取此挂载内容。',
+    darkPages: '深色护眼页面',
+    autoHideBar: '自动隐藏顶栏',
+    showNativeAnnots: '显示 PDF 原生批注',
+    langToggle: '语言: 中文 / EN',
+    openTypora: '在 Typora 打开笔记',
+    openMd: '打开 Markdown 笔记',
+    exportPdf: '导出带批注 PDF',
+    exportPdfShort: '导出 PDF',
+    showFinder: '在 Finder 显示 PDF',
+    openExternal: '用默认应用打开',
+    menuTip: 'H 荧光笔 · A/⌥拖拽 框选 · N 页笔记 · ⌘[/] 回退/前进 · ⌘F 搜索',
+    findPlaceholder: '在文档中搜索…（Enter 下一个，Shift+Enter 上一个）',
+    noResults: '0 结果',
+    cropHint: '拖拽框选公式、图表或任意区域（Esc 取消）',
+    pageNoteTitle: (p) => `📝 第 ${p} 页笔记`,
+    pageNotePlaceholder: '记录本页要点、推导或待查问题…（⌘Enter 保存）',
+    commentPlaceholder: '添加批注…（⌘Enter 保存，Esc 关闭）',
+    cancel: '取消',
+    save: '保存',
+    apply: '应用',
+    resetZero: '重置为 0',
+    offsetTitle: '印刷书页码映射',
+    offsetPrefix: (p) => `当前物理第 ${p} 页 = 书本第`,
+    offsetSuffix: '页',
+    offsetHintZero: '当前无页码偏移（物理页 = 书本页）',
+    offsetHintVal: (off) => `当前偏移 pdf_offset = ${off}（书页 = 物理页 ${off > 0 ? `- ${off}` : `+ ${-off}`}）`,
+    offsetSaved: (off) => (off ? `已保存书页偏移（offset = ${off}）` : '已重置书页偏移'),
+    backTitle: (p) => (p ? `返回第 ${p} 页 (⌘[)` : '跳转后退 (⌘[)'),
+    fwdTitle: (p) => (p ? `前进到第 ${p} 页 (⌘])` : '跳转前进 (⌘])'),
+    linkPeekCta: '点击跳转',
+    linkPeekPage: (p) => `预览 · ${p}`,
+    tocLoading: '正在加载目录…',
+    tocEmpty: '此 PDF 无内置目录',
+    noDoc: '尚未打开 PDF',
+    notesEmpty: '暂无笔记。拖选文字高亮、按 H 用荧光笔，或按 A / Option+拖拽 框选公式图表。',
+    notesCatEmpty: '此分类下暂无笔记',
+    pageLabel: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp} (PDF p.${p})` : `第 ${p} 页`),
+    shortPage: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp}` : `p.${p}`),
+    jump: '跳转',
+    pinCtx: '📌 提问',
+    copy: '复制',
+    copyAns: '复制回答',
+    del: '删除',
+    showMore: '展开',
+    showLess: '收起',
+    pageNoteBadge: '📝 页笔记',
+    areaBadge: '⬚ 区域摘录',
+    qaBadge: '❓ 历史问答',
+    nativeBadge: 'PDF 原生',
+    byAgent: '· Agent',
+    addCommentHint: '点击添加批注…',
+    unanchorable: '⚠️ 无法在页面精准定位原文，已保存在笔记中',
+    exportTyporaOk: '已在 Typora 中打开笔记',
+    exportDefaultOk: '未检测到 Typora，已用默认应用打开',
+    exportPdfOk: (name) => `已导出带批注 PDF: ${name}`,
+    fileMoved: '原文件已移动或删除，请重新打开',
+    savedNote: (p) => `已保存第 ${p} 页笔记`,
+    rotated: (deg) => `已旋转至 ${deg}°`,
+    pwPrompt: '此 PDF 已加密，请输入密码',
+    pwRetry: '密码错误，请重试',
+    ok: '确定',
+    justNow: '刚刚',
+    mAgo: (n) => `${n}分钟前`,
+    hAgo: (n) => `${n}小时前`,
+    dAgo: (n) => `${n}天前`,
+  },
+  en: {
+    openPdf: 'Open PDF',
+    recentPdfs: 'Recent PDFs',
+    openLocalPdf: 'Open Local PDF…',
+    openNotesFolder: 'Open Notes Folder',
+    noRecent: 'No recent PDFs yet',
+    emptyTitle: 'Read PDFs with Live Context',
+    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — notes sync live to Markdown.',
+    emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
+    dropLabel: 'Drop PDF to Open',
+    opening: (n) => `Opening ${n}…`,
+    importing: (n) => `Importing ${n}…`,
+    width: 'Width',
+    pageFit: 'Page',
+    toc: 'Contents',
+    notes: 'Notes',
+    all: 'All',
+    yellow: 'Key',
+    red: 'Hard',
+    green: 'Concept',
+    blue: 'Question',
+    areaChip: '⬚ Area',
+    noteChip: '📝 Notes',
+    qaChip: '❓ Q&A',
+    nativeChip: 'PDF Native',
+    addNoteChip: '＋ Note',
+    noteBtn: 'Note',
+    pinBtn: '📌 Pin Context',
+    areaPinBtn: '📌 Pin Context',
+    copyBtn: 'Copy',
+    copyImgBtn: 'Copy Image',
+    copied: 'Copied',
+    copiedImg: 'Image copied to clipboard',
+    copyImgFail: 'Could not copy image; use Pin Context instead',
+    highlighted: '✓ Highlighted',
+    addComment: 'Add Note',
+    undo: 'Undo',
+    undone: 'Undone',
+    redone: 'Redone',
+    nothingUndo: 'Nothing to undo',
+    nothingRedo: 'Nothing to redo',
+    deletedUndo: 'Deleted (⌘Z to undo)',
+    openFirst: 'Open a PDF first',
+    penOn: 'Highlighter pen ON (drag to highlight, Esc to exit)',
+    penOff: 'Highlighter pen OFF',
+    areaOn: 'Area marquee ON (drag to crop, Esc to exit)',
+    areaOff: 'Area marquee OFF',
+    areaSaved: 'Saved area capture note',
+    areaOutside: 'Selected area is outside the page',
+    ctxPinnedSel: (p) => `Pinned context: ${p} selection`,
+    ctxPinnedArea: (p) => `Pinned context: ${p} area crop`,
+    ctxPinnedToast: 'Context pinned — ask directly in the main chat',
+    ctxPinnedStandalone: 'Context pinned & ref copied — ask in your chat',
+    ctxCleared: 'Cleared pinned context',
+    ctxPreview: 'Preview',
+    ctxTip: 'Ask naturally in the main chat — the agent reads this pinned context automatically.',
+    darkPages: 'Dark Pages',
+    autoHideBar: 'Auto-hide Top Bar',
+    showNativeAnnots: 'Show Native PDF Annotations',
+    langToggle: 'Language: EN / 中文',
+    openTypora: 'Open Notes in Typora',
+    openMd: 'Open Markdown Notes',
+    exportPdf: 'Export Annotated PDF',
+    exportPdfShort: 'Export PDF',
+    showFinder: 'Show PDF in Finder',
+    openExternal: 'Open in Default App',
+    menuTip: 'H Pen · A/⌥Drag Area · N Note · ⌘[/] Back/Fwd · ⌘F Find',
+    findPlaceholder: 'Find in document… (Enter next, Shift+Enter previous)',
+    noResults: '0 results',
+    cropHint: 'Drag to select an equation, figure, or region (Esc to cancel)',
+    pageNoteTitle: (p) => `📝 Page ${p} Note`,
+    pageNotePlaceholder: 'Write takeaways, summary, or open questions for this page… (⌘Enter to save)',
+    commentPlaceholder: 'Add a comment… (⌘Enter to save, Esc to close)',
+    cancel: 'Cancel',
+    save: 'Save',
+    apply: 'Apply',
+    resetZero: 'Reset (0)',
+    offsetTitle: 'Book Page Numbering',
+    offsetPrefix: (p) => `Physical p. ${p} = Book p.`,
+    offsetSuffix: '',
+    offsetHintZero: 'No offset (physical page = book page)',
+    offsetHintVal: (off) => `Current pdf_offset = ${off} (book = physical ${off > 0 ? `- ${off}` : `+ ${-off}`})`,
+    offsetSaved: (off) => (off ? `Saved book page offset (${off})` : 'Reset book page offset'),
+    backTitle: (p) => (p ? `Back to p. ${p} (⌘[)` : 'Jump back (⌘[)'),
+    fwdTitle: (p) => (p ? `Forward to p. ${p} (⌘])` : 'Jump forward (⌘])'),
+    linkPeekCta: 'Click to jump',
+    linkPeekPage: (p) => `Peek · ${p}`,
+    tocLoading: 'Loading table of contents…',
+    tocEmpty: 'No built-in table of contents in this PDF',
+    noDoc: 'No PDF open yet',
+    notesEmpty: 'No notes yet. Select text to highlight, press H for Pen, or A / Option+drag to crop an area.',
+    notesCatEmpty: 'No notes in this category',
+    pageLabel: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp} (PDF p.${p})` : `Page ${p}`),
+    shortPage: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp}` : `p.${p}`),
+    jump: 'Jump',
+    pinCtx: '📌 Pin',
+    copy: 'Copy',
+    copyAns: 'Copy Answer',
+    del: 'Delete',
+    showMore: 'Show more',
+    showLess: 'Show less',
+    pageNoteBadge: '📝 Page Note',
+    areaBadge: '⬚ Area',
+    qaBadge: '❓ Q&A',
+    nativeBadge: 'PDF',
+    byAgent: '· Agent',
+    addCommentHint: 'Add comment…',
+    unanchorable: '⚠️ Quote could not be anchored on page; saved in notes only',
+    exportTyporaOk: 'Opened notes in Typora',
+    exportDefaultOk: 'Typora not found; opened in default app',
+    exportPdfOk: (name) => `Exported annotated PDF: ${name}`,
+    fileMoved: 'Original PDF file was moved or deleted; please reopen it',
+    savedNote: (p) => `Saved note to page ${p}`,
+    rotated: (deg) => `Rotated to ${deg}°`,
+    pwPrompt: 'This PDF is password-protected',
+    pwRetry: 'Incorrect password, please try again',
+    ok: 'OK',
+    justNow: 'just now',
+    mAgo: (n) => `${n}m ago`,
+    hAgo: (n) => `${n}h ago`,
+    dAgo: (n) => `${n}d ago`,
+  },
 };
 
 const S = {
   cid: window.sidecar?.conversationId || params.get('conversationId') || '',
+  lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
   doc: null,
   pdf: null,
   items: [],
+  nativeAnnots: [],
+  showNativeAnnots: false,
   sig: '',
   page: 1,
   pages: 0,
+  pageLabels: null,
   defaultZoom: 'page-width',
   zoomMode: 'page-width',
   customScale: 1,
   docZoom: {},
   pen: false,
+  areaMode: false,
   color: 'yellow',
-  quote: null,
-  capture: null,
-  cropping: false,
+  activeContext: null, // { kind:'selection'|'area', doc_id, page, book_page, quote, bbox, dataUrl?, image?, updated_at }
   drawerTab: 'notes',
   filter: 'all',
   activeId: null,
   popId: null,
   openSeq: 0,
+  navSeq: 0,
   loadToken: 0,
   initialPage: 1,
   outline: null,
   library: [],
   typora: false,
-  pendingQa: 0,
   unanchorable: new Set(),
+  ocrChecked: new Set(),
   night: false,
-  barPinned: false,
+  autoHideBar: false, // Fixed top bar by default (opt-in Auto-hide in More menu)
+  backStack: [],
+  forwardStack: [],
 };
+
+const T = () => I18N[S.lang] || I18N.en;
+const colorLabel = (c) => T()[c] || T().yellow;
 
 // ---------------------------------------------------------------------------
 // utils
@@ -117,11 +377,26 @@ function relTime(iso) {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   const s = (Date.now() - d.getTime()) / 1000;
-  if (s < 60) return 'just now';
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
+  if (s < 60) return T().justNow;
+  if (s < 3600) return T().mAgo(Math.floor(s / 60));
+  if (s < 86400) return T().hAgo(Math.floor(s / 3600));
+  if (s < 86400 * 30) return T().dAgo(Math.floor(s / 86400));
   return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+}
+
+function bookPageFor(pdfPage) {
+  const p = parseInt(pdfPage, 10) || 0;
+  if (p <= 0) return '';
+  const off = Number(S.doc?.pdf_offset) || 0;
+  if (off !== 0) {
+    const bp = p - off;
+    if (bp > 0) return String(bp);
+    const lbl = S.pageLabels?.[p - 1];
+    return lbl ? String(lbl) : (S.lang === 'zh' ? `前言${p}` : `front-${p}`);
+  }
+  const lbl = S.pageLabels?.[p - 1];
+  if (lbl && String(lbl).trim()) return String(lbl).trim();
+  return String(p);
 }
 
 function loadPrefs() {
@@ -142,7 +417,9 @@ function loadPrefs() {
       }
     }
     S.night = Boolean(p.night);
-    S.barPinned = Boolean(p.barPinned);
+    S.autoHideBar = Boolean(p.autoHideBar);
+    S.showNativeAnnots = Boolean(p.showNativeAnnots);
+    if (p.lang === 'zh' || p.lang === 'en') S.lang = p.lang;
   } catch {}
 }
 
@@ -151,15 +428,15 @@ function savePrefs() {
     localStorage.setItem('pdf-reader-prefs', JSON.stringify({
       color: S.color,
       defaultZoom: S.defaultZoom,
-      zoomMode: S.defaultZoom,
       docZoom: S.docZoom,
       night: S.night,
-      barPinned: S.barPinned,
+      autoHideBar: S.autoHideBar,
+      showNativeAnnots: S.showNativeAnnots,
+      lang: S.lang,
     }));
   } catch {}
 }
 
-/** Book title without the download-site / author clutter: "Title (Author) (z-library.sk, …).pdf" -> "Title". */
 function cleanTitle(name) {
   const full = String(name || '').replace(/\.pdf$/i, '').trim();
   let t = full.replace(/\s*[(\uff08][^()\uff08\uff09]*(?:z-?lib|1lib|libgen|anna'?s[ -]archive)[^()\uff08\uff09]*[)\uff09]/gi, '').trim();
@@ -177,7 +454,7 @@ function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 
-async function copyText(text) {
+async function copyText(text, silent = false) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -189,7 +466,86 @@ async function copyText(text) {
     document.execCommand('copy');
     ta.remove();
   }
-  toast('Copied');
+  if (!silent) toast(T().copied);
+}
+
+async function copyPngDataUrl(dataUrl) {
+  try {
+    const res = await fetch(dataUrl);
+    const blob = await res.blob();
+    if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      toast(T().copiedImg);
+      return true;
+    }
+  } catch {}
+  toast(T().copyImgFail);
+  return false;
+}
+
+function applyI18n() {
+  const t = T();
+  document.documentElement.lang = S.lang === 'zh' ? 'zh-CN' : 'en';
+  $('empty-title').textContent = t.emptyTitle;
+  $('empty-desc').textContent = t.emptyDesc;
+  $('empty-hint').textContent = t.emptyHint;
+  $('btn-empty-open').textContent = t.openLocalPdf;
+  $('lib-menu-head').textContent = t.recentPdfs;
+  $('btn-pick').textContent = t.openLocalPdf;
+  $('btn-open-notes-root').textContent = t.openNotesFolder;
+  $('drop-label').textContent = t.dropLabel;
+  $('tab-toc-label').textContent = t.toc;
+  $('tab-notes-label').textContent = t.notes;
+  $('fchip-all').textContent = t.all;
+  $('fchip-yellow').textContent = t.yellow;
+  $('fchip-red').textContent = t.red;
+  $('fchip-green').textContent = t.green;
+  $('fchip-blue').textContent = t.blue;
+  $('fchip-area').textContent = t.areaChip;
+  $('fchip-note').textContent = t.noteChip;
+  $('fchip-qa').textContent = t.qaChip;
+  $('fchip-native').textContent = t.nativeChip;
+  $('drawer-add-note').textContent = t.addNoteChip;
+  $('sel-comment').textContent = t.noteBtn;
+  $('sel-pin').textContent = t.pinBtn;
+  $('sel-copy').textContent = t.copyBtn;
+  $('sel-followup-label').textContent = t.highlighted;
+  $('sel-followup-comment').textContent = t.addComment;
+  $('sel-followup-undo').textContent = t.undo;
+  $('area-pin').textContent = t.areaPinBtn;
+  $('area-copy').textContent = t.copyImgBtn;
+  $('pop-pin').textContent = t.pinCtx;
+  $('pop-copy').textContent = t.copyBtn;
+  $('pop-comment').placeholder = t.commentPlaceholder;
+  $('pn-text').placeholder = t.pageNotePlaceholder;
+  $('pn-cancel').textContent = t.cancel;
+  $('pn-save').textContent = t.save;
+  $('modal-cancel').textContent = t.cancel;
+  $('modal-ok').textContent = t.ok;
+  $('ctx-preview-btn').textContent = t.ctxPreview;
+  $('ctx-preview-tip').textContent = t.ctxTip;
+  $('offset-title').textContent = t.offsetTitle;
+  $('offset-reset').textContent = t.resetZero;
+  $('offset-save').textContent = t.apply;
+  $('find-input').placeholder = t.findPlaceholder;
+  $('crop-hint').textContent = t.cropHint;
+  $('link-peek-cta').textContent = t.linkPeekCta;
+  $('mi-night').textContent = t.darkPages;
+  $('mi-autohide').textContent = t.autoHideBar;
+  $('mi-native').textContent = t.showNativeAnnots;
+  $('mi-lang').textContent = t.langToggle;
+  $('mi-export').textContent = S.typora ? t.openTypora : t.openMd;
+  $('mi-export-pdf').textContent = t.exportPdf;
+  $('mi-reveal').textContent = t.showFinder;
+  $('mi-external').textContent = t.openExternal;
+  $('mi-tip').textContent = t.menuTip;
+  $('btn-export').textContent = S.typora ? t.openTypora : t.openMd;
+  $('btn-export-pdf').textContent = t.exportPdfShort;
+  updateDocUI();
+  updateZoomLabel();
+  updateNavHistoryUI();
+  renderContextChip();
+  if (drawerOpen()) renderDrawer();
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +605,8 @@ new MutationObserver(syncTheme).observe(document.documentElement, { attributes: 
 // pdf.js viewer
 // ---------------------------------------------------------------------------
 
+const stage = $('stage');
+const viewerShell = $('viewer-shell');
 const container = $('viewer-container');
 const eventBus = new pdfjsViewer.EventBus();
 const linkService = new pdfjsViewer.PDFLinkService({ eventBus, externalLinkTarget: pdfjsViewer.LinkTarget.BLANK });
@@ -267,22 +625,97 @@ const pdfViewer = new pdfjsViewer.PDFViewer({
 });
 linkService.setViewer(pdfViewer);
 
-// pdf.js' goToDestination() also focuses the target page's text layer the next time it
-// renders. When that page is already rendered the listener lingers and later yanks the
-// view back to it (e.g. after a TOC jump, the next page jump bounces back). Same
-// navigation, without the deferred focus; keeps the user's zoom mode.
-linkService.goToDestination = async (dest) => {
+// ---- Academic Navigation: Back / Forward History Stack (max 50) ----
+
+let navSuppressHistory = false;
+
+function currentScrollPos() {
+  return {
+    page: S.page || 1,
+    topRatio: container.scrollHeight > 0 ? container.scrollTop / container.scrollHeight : 0,
+  };
+}
+
+function pushNavHistory(entry = currentScrollPos()) {
+  if (navSuppressHistory || !S.pdf) return;
+  const top = S.backStack[S.backStack.length - 1];
+  if (top && top.page === entry.page && Math.abs(top.topRatio - entry.topRatio) < 0.002) return;
+  S.backStack.push(entry);
+  if (S.backStack.length > 50) S.backStack.shift();
+  S.forwardStack.length = 0;
+  updateNavHistoryUI();
+}
+
+function restoreScrollPos(pos) {
+  if (!S.pdf || !pos) return;
+  navSuppressHistory = true;
+  pdfViewer.currentPageNumber = clamp(pos.page || 1, 1, S.pages);
+  requestAnimationFrame(() => {
+    if (Number.isFinite(pos.topRatio) && container.scrollHeight > 0) {
+      container.scrollTop = Math.max(0, Math.round(pos.topRatio * container.scrollHeight));
+    }
+    setTimeout(() => { navSuppressHistory = false; }, 60);
+  });
+}
+
+function navBack() {
+  if (!S.backStack.length || !S.pdf) return;
+  const cur = currentScrollPos();
+  const prev = S.backStack.pop();
+  S.forwardStack.push(cur);
+  if (S.forwardStack.length > 50) S.forwardStack.shift();
+  restoreScrollPos(prev);
+  updateNavHistoryUI();
+}
+
+function navForward() {
+  if (!S.forwardStack.length || !S.pdf) return;
+  const cur = currentScrollPos();
+  const next = S.forwardStack.pop();
+  S.backStack.push(cur);
+  if (S.backStack.length > 50) S.backStack.shift();
+  restoreScrollPos(next);
+  updateNavHistoryUI();
+}
+
+function updateNavHistoryUI() {
+  const bBack = $('btn-back');
+  const bFwd = $('btn-forward');
+  const lastBack = S.backStack[S.backStack.length - 1];
+  const lastFwd = S.forwardStack[S.forwardStack.length - 1];
+  bBack.disabled = !S.pdf || !S.backStack.length;
+  bFwd.disabled = !S.pdf || !S.forwardStack.length;
+  bBack.title = T().backTitle(lastBack?.page || 0);
+  bFwd.title = T().fwdTitle(lastFwd?.page || 0);
+}
+
+$('btn-back').addEventListener('click', navBack);
+$('btn-forward').addEventListener('click', navForward);
+
+// Override goToDestination so internal links & TOC push history cleanly and avoid deferred focus bugs.
+async function resolveDestTarget(dest) {
   const pdf = S.pdf;
-  if (!pdf) return;
+  if (!pdf || !dest) return null;
+  const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : await dest;
+  if (!Array.isArray(explicit) || !explicit.length) return null;
+  const [ref] = explicit;
+  let pageNumber = 0;
+  if (ref && typeof ref === 'object') pageNumber = pdf.cachedPageNumber?.(ref) || (await pdf.getPageIndex(ref)) + 1;
+  else if (Number.isInteger(ref)) pageNumber = ref + 1;
+  if (pdf !== S.pdf || pageNumber < 1 || pageNumber > S.pages) return null;
+  return { pageNumber, explicit };
+}
+
+linkService.goToDestination = async (dest) => {
   try {
-    const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : await dest;
-    if (!Array.isArray(explicit)) return;
-    const [ref] = explicit;
-    let pageNumber = 0;
-    if (ref && typeof ref === 'object') pageNumber = pdf.cachedPageNumber?.(ref) || (await pdf.getPageIndex(ref)) + 1;
-    else if (Number.isInteger(ref)) pageNumber = ref + 1;
-    if (pdf !== S.pdf || pageNumber < 1 || pageNumber > S.pages) return;
-    pdfViewer.scrollPageIntoView({ pageNumber, destArray: explicit, ignoreDestinationZoom: true });
+    const resolved = await resolveDestTarget(dest);
+    if (!resolved) return;
+    pushNavHistory();
+    pdfViewer.scrollPageIntoView({
+      pageNumber: resolved.pageNumber,
+      destArray: resolved.explicit,
+      ignoreDestinationZoom: true,
+    });
   } catch (err) {
     console.error('goToDestination failed:', err);
   }
@@ -334,10 +767,16 @@ eventBus.on('scalechanging', ({ scale, presetValue }) => {
     savePrefs();
   }
 });
-eventBus.on('pagerendered', ({ pageNumber }) => renderPageHighlights(pageNumber));
+
+eventBus.on('pagerendered', ({ pageNumber }) => {
+  renderPageHighlights(pageNumber);
+  maybeInjectOcrLayer(pageNumber);
+});
+
 eventBus.on('textlayerrendered', ({ pageNumber }) => {
   renderPageHighlights(pageNumber);
   anchorPageItems(pageNumber);
+  maybeInjectOcrLayer(pageNumber);
 });
 
 const saveLastPage = debounce(() => {
@@ -348,14 +787,17 @@ function updatePageUI() {
   const input = $('page-input');
   if (document.activeElement !== input) input.value = S.pdf ? String(S.page) : '–';
   $('page-count').textContent = S.pdf ? String(S.pages) : '–';
-  $('btn-prev').disabled = !S.pdf || S.page <= 1;
-  $('btn-next').disabled = !S.pdf || S.page >= S.pages;
+  const pill = $('book-page-pill');
+  const bp = S.pdf ? bookPageFor(S.page) : '';
+  const showBook = Boolean(S.pdf && bp && bp !== String(S.page));
+  pill.textContent = showBook ? (S.lang === 'zh' ? `书${bp}` : `bk ${bp}`) : '';
+  pill.classList.toggle('hidden', !showBook);
 }
 
 function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.currentScaleValue) {
   const label = $('btn-zoom-mode');
-  if (preset === 'page-width') label.textContent = 'Width';
-  else if (preset === 'page-fit') label.textContent = 'Page';
+  if (preset === 'page-width') label.textContent = T().width;
+  else if (preset === 'page-fit') label.textContent = T().pageFit;
   else label.textContent = `${Math.round((scale || 1) * 100)}%`;
 }
 
@@ -371,6 +813,13 @@ function zoomBy(factor, origin) {
   if (!S.pdf) return;
   S.zoomMode = 'custom';
   pdfViewer.updateScale({ scaleFactor: factor, drawingDelay: 250, ...(origin ? { origin } : {}) });
+}
+
+function rotatePages() {
+  if (!S.pdf) return;
+  const next = ((pdfViewer.pagesRotation || 0) + 90) % 360;
+  pdfViewer.pagesRotation = next;
+  toast(T().rotated(next));
 }
 
 let pinchAcc = 1;
@@ -390,65 +839,252 @@ container.addEventListener('wheel', (e) => {
   });
 }, { passive: false });
 
+// Responsive layout: >= 680px docks drawer side-by-side, compact hides zoom on narrow panes
 let resizeRaf = 0;
+function syncResponsiveLayout() {
+  const sw = stage.clientWidth;
+  stage.classList.toggle('wide', sw >= 680);
+  const vw = viewerShell.clientWidth;
+  viewerShell.classList.toggle('compact', vw < 540);
+  viewerShell.classList.toggle('ultra-compact', vw < 380);
+}
 new ResizeObserver(() => {
+  syncResponsiveLayout();
   hideSelToolbar();
+  hideLinkPeek();
   if (!S.pdf || (S.zoomMode !== 'page-width' && S.zoomMode !== 'page-fit')) return;
   cancelAnimationFrame(resizeRaf);
   resizeRaf = requestAnimationFrame(() => {
     pdfViewer.currentScaleValue = S.zoomMode;
   });
-}).observe(container);
+}).observe(stage);
+new ResizeObserver(() => {
+  syncResponsiveLayout();
+  if (!S.pdf || (S.zoomMode !== 'page-width' && S.zoomMode !== 'page-fit')) return;
+  cancelAnimationFrame(resizeRaf);
+  resizeRaf = requestAnimationFrame(() => {
+    pdfViewer.currentScaleValue = S.zoomMode;
+  });
+}).observe(viewerShell);
 
-// ---- immersive reading: chrome tucks away while the user scrolls down ----
+// ---- Fixed 38px top bar (opt-in Auto-hide when S.autoHideBar === true) ----
+
 const topbar = $('topbar');
 
 function barLocked() {
-  return S.barPinned || !S.pdf
+  return !S.autoHideBar || !S.pdf
     || !$('findbar').classList.contains('hidden')
     || !$('library-menu').classList.contains('hidden')
     || !$('more-menu').classList.contains('hidden')
+    || !$('offset-popover').classList.contains('hidden')
     || topbar.contains(document.activeElement)
     || topbar.matches(':hover');
 }
 
-let pointerTravel = 0;
 function showBar() {
   topbar.classList.remove('tucked');
-  document.body.classList.remove('reading');
+  document.body.classList.remove('bar-tucked');
 }
 
 function tuckBar() {
   if (barLocked()) return;
   topbar.classList.add('tucked');
-  document.body.classList.add('reading');
-  pointerTravel = 0;
+  document.body.classList.add('bar-tucked');
 }
 
 container.addEventListener('scroll', () => {
   hideSelToolbar();
+  hideLinkPeek();
   if (container.scrollTop < 40) showBar();
 }, { passive: true });
 
-// Only the user's own scrolling (wheel / trackpad) tucks the chrome; jumps made by the
-// reader itself (resume position, TOC, search) leave it alone.
 container.addEventListener('wheel', (e) => {
-  if (e.ctrlKey || e.metaKey) return; // pinch zoom
-  if (e.deltaY > 2) tuckBar();
-  else if (e.deltaY < -8) showBar();
+  if (!S.autoHideBar || e.ctrlKey || e.metaKey) return;
+  if (e.deltaY > 12) tuckBar();
+  else if (e.deltaY < -10) showBar();
 }, { passive: true });
 
-let lastPointer = null;
-$('stage').addEventListener('pointermove', (e) => {
-  const top = $('stage').getBoundingClientRect().top;
-  if (e.clientY - top < 52) {
-    showBar();
-  } else if (document.body.classList.contains('reading') && lastPointer) {
-    pointerTravel += Math.hypot(e.clientX - lastPointer[0], e.clientY - lastPointer[1]);
-    if (pointerTravel > 80) document.body.classList.remove('reading'); // bring the ask button back
-  }
-  lastPointer = [e.clientX, e.clientY];
+viewerShell.addEventListener('pointermove', (e) => {
+  if (!S.autoHideBar) return;
+  const top = viewerShell.getBoundingClientRect().top;
+  if (e.clientY - top < 44) showBar();
 });
+
+// ---------------------------------------------------------------------------
+// Internal Link Hover Peek (350ms, 320x180 offscreen canvas preview)
+// ---------------------------------------------------------------------------
+
+let peekTimer = 0;
+let peekDest = null;
+let peekActiveAnchor = null;
+let peekRenderTask = null;
+
+function hideLinkPeek() {
+  clearTimeout(peekTimer);
+  peekTimer = 0;
+  peekDest = null;
+  peekActiveAnchor = null;
+  if (peekRenderTask) {
+    try { peekRenderTask.cancel(); } catch {}
+    peekRenderTask = null;
+  }
+  $('link-peek').classList.add('hidden');
+}
+
+function extractInternalDest(anchorEl) {
+  if (!anchorEl) return null;
+  const rawHref = anchorEl.getAttribute('href') || '';
+  if (!rawHref.startsWith('#')) return null;
+  const hash = rawHref.slice(1);
+  if (!hash) return null;
+  try {
+    const decoded = decodeURIComponent(hash);
+    if (decoded.startsWith('[')) {
+      const parsed = JSON.parse(decoded);
+      if (Array.isArray(parsed)) return parsed;
+    }
+    return decoded;
+  } catch {
+    return hash;
+  }
+}
+
+async function showLinkPeek(anchorEl, dest) {
+  const pdf = S.pdf;
+  if (!pdf) return;
+  const resolved = await resolveDestTarget(dest);
+  if (!resolved || pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+  const { pageNumber, explicit } = resolved;
+  const page = await pdf.getPage(pageNumber);
+  if (pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+
+  const peek = $('link-peek');
+  const canvas = $('link-peek-canvas');
+  const cssW = 320;
+  const cssH = 152;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+
+  const baseVp = page.getViewport({ scale: 1 });
+  const scale = (cssW * dpr) / Math.max(1, baseVp.width);
+  const vp = page.getViewport({ scale });
+
+  // Estimate vertical offset from explicit dest array (XYZ / FitH / FitR)
+  let destTopPx = 0;
+  const fitType = explicit[1]?.name;
+  if (fitType === 'XYZ' && typeof explicit[3] === 'number') {
+    const [, vy] = vp.convertToViewportPoint(0, explicit[3]);
+    destTopPx = clamp(vy - 24 * dpr, 0, Math.max(0, vp.height - cssH * dpr));
+  } else if ((fitType === 'FitH' || fitType === 'FitBH') && typeof explicit[2] === 'number') {
+    const [, vy] = vp.convertToViewportPoint(0, explicit[2]);
+    destTopPx = clamp(vy - 20 * dpr, 0, Math.max(0, vp.height - cssH * dpr));
+  } else if (fitType === 'FitR' && typeof explicit[5] === 'number') {
+    const [, vy] = vp.convertToViewportPoint(0, explicit[5]);
+    destTopPx = clamp(vy - 16 * dpr, 0, Math.max(0, vp.height - cssH * dpr));
+  }
+
+  canvas.width = Math.round(cssW * dpr);
+  canvas.height = Math.round(cssH * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (peekRenderTask) {
+    try { peekRenderTask.cancel(); } catch {}
+  }
+  const renderTask = page.render({
+    canvasContext: ctx,
+    viewport: vp,
+    transform: [1, 0, 0, 1, 0, -destTopPx],
+  });
+  peekRenderTask = renderTask;
+  try {
+    await renderTask.promise;
+  } catch {
+    return;
+  }
+  if (pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+
+  peekDest = dest;
+  $('link-peek-label').textContent = T().linkPeekPage(T().shortPage(pageNumber, bookPageFor(pageNumber)));
+  const ar = anchorEl.getBoundingClientRect();
+  placeFloating(peek, { x: (ar.left + ar.right) / 2, top: ar.top, bottom: ar.bottom });
+}
+
+container.addEventListener('pointerover', (e) => {
+  const a = e.target.closest?.('.annotationLayer a');
+  if (!a || a === peekActiveAnchor) return;
+  const dest = extractInternalDest(a);
+  if (!dest) return;
+  clearTimeout(peekTimer);
+  peekActiveAnchor = a;
+  peekTimer = setTimeout(() => {
+    showLinkPeek(a, dest).catch(() => {});
+  }, 350);
+});
+
+container.addEventListener('pointerout', (e) => {
+  const a = e.target.closest?.('.annotationLayer a');
+  if (!a || a !== peekActiveAnchor) return;
+  const rel = e.relatedTarget;
+  if (rel && (a.contains(rel) || $('link-peek').contains(rel))) return;
+  clearTimeout(peekTimer);
+  peekTimer = setTimeout(() => {
+    if (!$('link-peek').matches(':hover')) hideLinkPeek();
+  }, 160);
+});
+
+$('link-peek').addEventListener('pointerleave', (e) => {
+  if (peekActiveAnchor && e.relatedTarget && peekActiveAnchor.contains(e.relatedTarget)) return;
+  hideLinkPeek();
+});
+
+$('link-peek').addEventListener('click', () => {
+  const dest = peekDest;
+  hideLinkPeek();
+  if (dest) linkService.goToDestination(dest);
+});
+
+// ---------------------------------------------------------------------------
+// OCR cached transparent text layer (for scanned PDFs)
+// ---------------------------------------------------------------------------
+
+async function maybeInjectOcrLayer(pageNumber) {
+  if (!S.doc || !S.pdf || S.ocrChecked.has(pageNumber)) return;
+  const div = pageView(pageNumber)?.div;
+  if (!div) return;
+  const tl = div.querySelector(':scope > .textLayer');
+  if (tl && (tl.textContent || '').replace(/\s+/g, '').length >= 4) {
+    S.ocrChecked.add(pageNumber);
+    return;
+  }
+  S.ocrChecked.add(pageNumber);
+  const { doc, pdf } = S;
+  try {
+    const r = await api('/api/doc/ocr', { doc: doc.id, page: pageNumber });
+    if (S.pdf !== pdf || !r.cached || !Array.isArray(r.blocks) || !r.blocks.length) return;
+    const curDiv = pageView(pageNumber)?.div;
+    if (!curDiv) return;
+    let layer = curDiv.querySelector(':scope > .pr-ocr-layer');
+    if (!layer) {
+      layer = el('div', 'pr-ocr-layer');
+      curDiv.append(layer);
+    }
+    const frag = document.createDocumentFragment();
+    for (const b of r.blocks) {
+      const box = b.bbox || b.rect;
+      const text = String(b.text || '').trim();
+      if (!text || !Array.isArray(box) || box.length !== 4) continue;
+      const span = el('span', 'pr-ocr-span', text);
+      span.style.left = `${box[0] * 100}%`;
+      span.style.top = `${box[1] * 100}%`;
+      span.style.width = `${box[2] * 100}%`;
+      span.style.height = `${box[3] * 100}%`;
+      span.style.fontSize = `${Math.max(8, Math.round(box[3] * curDiv.clientHeight * 0.85))}px`;
+      frag.append(span);
+    }
+    layer.replaceChildren(frag);
+  } catch {}
+}
 
 // ---------------------------------------------------------------------------
 // documents
@@ -467,7 +1103,7 @@ function showEmpty() {
   list.replaceChildren();
   const recent = S.library.filter((d) => !d.missing).slice(0, 6);
   if (recent.length) {
-    list.append(el('div', 'menu-head', 'Recent PDFs'));
+    list.append(el('div', 'menu-head', T().recentPdfs));
     for (const d of recent) list.append(libraryButton(d));
   }
   $('empty').classList.remove('hidden');
@@ -477,18 +1113,18 @@ function hideEmpty() {
 }
 
 function updateDocUI() {
-  $('doc-title').textContent = S.doc ? cleanTitle(S.doc.name) : 'Open PDF';
-  $('btn-library').title = S.doc ? `${S.doc.name}\n${S.doc.path}\nClick to switch PDF` : 'Library: Recent PDFs / Open PDF';
+  $('doc-title').textContent = S.doc ? cleanTitle(S.doc.name) : T().openPdf;
+  $('btn-library').title = S.doc ? `${S.doc.name}\n${S.doc.path}` : T().recentPdfs;
   updatePageUI();
   updateCounts();
-  updateComposer();
+  updateNavHistoryUI();
 }
 
 function askPassword(retry) {
   return new Promise((resolve) => {
     const modal = $('modal');
     const input = $('modal-input');
-    $('modal-title').textContent = retry ? 'Incorrect password, please try again' : 'This PDF is password-protected';
+    $('modal-title').textContent = retry ? T().pwRetry : T().pwPrompt;
     input.value = '';
     modal.classList.remove('hidden');
     input.focus();
@@ -510,15 +1146,8 @@ function askPassword(retry) {
 
 const LAZY_LOAD_BYTES = 16 * 1024 * 1024;
 const RANGE_CHUNK = 1024 * 1024;
-const SCAN_BLOCK = 8 * RANGE_CHUNK; // also the backend's per-request limit
+const SCAN_BLOCK = 8 * RANGE_CHUNK;
 
-/**
- * Small PDFs are fetched whole; large ones (textbooks of hundreds of MB) are read in ranges
- * on demand. Some books make pdf.js touch most of the file before page 1 (a flat page tree
- * spread over the whole book, which pdf.js walks to check the last page): when requests come
- * in quick succession, switch to big aligned blocks so it costs a handful of round trips
- * through the host's proxy instead of hundreds.
- */
 async function pdfSource(doc, token) {
   const { size } = await api('/api/pdf/info', { doc: doc.id });
   if (size <= LAZY_LOAD_BYTES) return { data: await apiBytes('/api/pdf', { doc: doc.id }) };
@@ -542,9 +1171,6 @@ async function pdfSource(doc, token) {
     return out;
   };
 
-  // pdf.js matches each answer to its request by `begin`. When it walks the file chunk after
-  // chunk (forwards or backwards), fetch one 8 MB window in that direction and answer the
-  // following requests from it; scattered requests are fetched as asked.
   const windows = [];
   let last = null;
   let dir = 0;
@@ -570,7 +1196,6 @@ async function pdfSource(doc, token) {
       }, 3000));
     }
     last = { begin, end };
-    // a forward read-ahead is handed over whole (pdf.js keeps the extra chunks); otherwise exactly what was asked
     const upto = owner && dir > 0 ? win.e : end;
     win.promise
       .then((data) => {
@@ -585,12 +1210,13 @@ async function pdfSource(doc, token) {
 async function openDoc(doc, { page = 0 } = {}) {
   if (!doc) return;
   if (S.doc && S.pdf && doc.id === S.doc.id && doc.fp === S.doc.fp) {
-    if (page) goToPage(page);
+    if (page) goToPage(page, { recordHistory: true });
     return;
   }
   const token = ++S.loadToken;
   closeFloating();
-  showLoading(`Opening ${cleanTitle(doc.name)}…`);
+  cancelAreaDraft();
+  showLoading(T().opening(cleanTitle(doc.name)));
   let source;
   try {
     source = await pdfSource(doc, token);
@@ -598,7 +1224,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     globalThis.__pdfReaderReport?.('error', `open ${doc.name}: ${err.message}`, err.stack);
     if (token === S.loadToken) {
       hideLoading();
-      toast(`Cannot open: ${err.message}`);
+      toast(err.message);
       if (!S.pdf) showEmpty();
     }
     return;
@@ -618,7 +1244,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     globalThis.__pdfReaderReport?.('error', `parse ${doc.name}: ${err?.message || err}`, err?.stack);
     if (token === S.loadToken) {
       hideLoading();
-      if (!/destroyed|cancel/i.test(String(err?.message))) toast(`Failed to parse PDF: ${err?.message || err}`);
+      if (!/destroyed|cancel/i.test(String(err?.message))) toast(err?.message || String(err));
       if (!S.pdf) showEmpty();
     }
     return;
@@ -642,21 +1268,28 @@ async function openDoc(doc, { page = 0 } = {}) {
     doc,
     pages: pdf.numPages,
     page: 1,
+    pageLabels: null,
     items: [],
+    nativeAnnots: [],
     sig: '',
-    quote: null,
     activeId: null,
     popId: null,
     outline: null,
     initialPage: clamp(page || doc.last_page || 1, 1, pdf.numPages),
+    backStack: [],
+    forwardStack: [],
   });
   lastSelection = null;
   anchoring = new Set();
   S.unanchorable.clear();
+  S.ocrChecked.clear();
   undoStack.length = 0;
   redoStack.length = 0;
-  setQuote(null);
-  setCapture(null);
+  // Clear pinned context from previous document
+  if (S.activeContext && S.activeContext.doc_id !== doc.id) {
+    S.activeContext = null;
+    renderContextChip();
+  }
   pdfViewer.setDocument(pdf);
   linkService.setDocument(pdf, null);
   if (old) old.destroy();
@@ -664,16 +1297,31 @@ async function openDoc(doc, { page = 0 } = {}) {
   hideLoading();
   updateDocUI();
   container.focus({ preventScroll: true });
+
   try {
     await refreshItems();
   } catch (err) {
-    toast(`Failed to load notes: ${err.message}`);
+    toast(err.message);
   }
   if (pdf !== S.pdf) return;
+
   api('/api/doc/meta', { doc: doc.id, fp: doc.fp, pages: pdf.numPages }).catch(() => {});
+
   pdf.getMetadata().then(({ info }) => {
     if (pdf === S.pdf && info?.Title) api('/api/doc/meta', { doc: doc.id, fp: doc.fp, meta_title: String(info.Title) }).catch(() => {});
   }).catch(() => {});
+
+  // Auto-read embedded PDF page labels (Roman numerals / printed numbers)
+  pdf.getPageLabels().then((labels) => {
+    if (pdf !== S.pdf) return;
+    if (Array.isArray(labels) && labels.some((l, idx) => l && String(l).trim() !== String(idx + 1))) {
+      S.pageLabels = labels;
+      updatePageUI();
+      if (drawerOpen()) renderDrawer();
+      reportState();
+    }
+  }).catch(() => {});
+
   pdf.getOutline().then((o) => {
     if (pdf !== S.pdf) return;
     S.outline = o || [];
@@ -681,7 +1329,9 @@ async function openDoc(doc, { page = 0 } = {}) {
   }).catch(() => {
     if (pdf === S.pdf) S.outline = [];
   });
-  reportState();
+
+  if (S.showNativeAnnots) loadNativeAnnots();
+  reportState({ immediate: true, sendActiveContext: true });
   loadLibrary().catch(() => {});
 }
 
@@ -702,7 +1352,7 @@ async function pickAndOpen() {
     if (r.cancelled) return;
     await openDoc(r.doc);
   } catch (err) {
-    toast(`Failed to open: ${err.message}`);
+    toast(err.message);
   }
 }
 
@@ -710,13 +1360,172 @@ async function loadLibrary() {
   const r = await api('/api/library');
   S.library = r.docs || [];
   S.typora = Boolean(r.typora);
-  $('btn-export').textContent = S.typora ? 'Open Notes in Typora' : 'Open Markdown Notes';
+  $('btn-export').textContent = S.typora ? T().openTypora : T().openMd;
+  $('mi-export').textContent = S.typora ? T().openTypora : T().openMd;
 }
 
-function goToPage(n) {
-  if (!S.pdf) return;
-  pdfViewer.currentPageNumber = clamp(Math.round(n) || 1, 1, S.pages);
+async function loadNativeAnnots() {
+  if (!S.doc) return;
+  const pdf = S.pdf;
+  try {
+    const r = await api('/api/doc/native-annots', { doc: S.doc.id });
+    if (S.pdf !== pdf) return;
+    S.nativeAnnots = Array.isArray(r.items) ? r.items : [];
+    renderAllHighlights();
+    updateCounts();
+    if (drawerOpen()) renderDrawer();
+  } catch {}
 }
+
+function goToPage(n, { recordHistory = false } = {}) {
+  if (!S.pdf) return;
+  const target = clamp(Math.round(n) || 1, 1, S.pages);
+  if (recordHistory && target !== S.page) pushNavHistory();
+  pdfViewer.currentPageNumber = target;
+}
+
+// ---------------------------------------------------------------------------
+// Book Page Offset Popover
+// ---------------------------------------------------------------------------
+
+function openOffsetPopover() {
+  if (!S.doc || !S.pdf) return;
+  const pop = $('offset-popover');
+  if (!pop.classList.contains('hidden')) {
+    pop.classList.add('hidden');
+    return;
+  }
+  closeFloating();
+  const phys = S.page || 1;
+  const curOffset = Number(S.doc.pdf_offset) || 0;
+  const suggestedBook = Math.max(1, phys - curOffset);
+  $('offset-prefix').innerHTML = `${esc(T().offsetPrefix(phys))} `;
+  $('offset-input').value = String(curOffset === 0 ? 1 : suggestedBook);
+  $('offset-hint').textContent = curOffset === 0 ? T().offsetHintZero : T().offsetHintVal(curOffset);
+  const btn = $('btn-page-offset').getBoundingClientRect();
+  placeFloating(pop, { x: (btn.left + btn.right) / 2, top: btn.top, bottom: btn.bottom });
+  $('offset-input').focus();
+  $('offset-input').select();
+}
+
+async function savePageOffset(newOffset) {
+  if (!S.doc) return;
+  const off = parseInt(newOffset, 10) || 0;
+  try {
+    const r = await api('/api/doc/meta', { doc: S.doc.id, fp: S.doc.fp, pdf_offset: off });
+    if (r.doc) S.doc = { ...S.doc, ...r.doc };
+    else S.doc.pdf_offset = off;
+    $('offset-popover').classList.add('hidden');
+    updatePageUI();
+    renderContextChip();
+    if (drawerOpen()) renderDrawer();
+    reportState({ immediate: true });
+    toast(T().offsetSaved(off));
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+$('btn-page-offset').addEventListener('click', openOffsetPopover);
+$('offset-save').addEventListener('click', () => {
+  const bookNum = parseInt($('offset-input').value, 10);
+  if (!Number.isFinite(bookNum)) return;
+  const newOffset = (S.page || 1) - bookNum;
+  savePageOffset(newOffset);
+});
+$('offset-reset').addEventListener('click', () => savePageOffset(0));
+$('offset-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('offset-save').click();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    $('offset-popover').classList.add('hidden');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Pinned Context Chip (Pure Context Supply Mode)
+// ---------------------------------------------------------------------------
+
+function renderContextChip() {
+  const chip = $('ctx-chip');
+  const ac = S.activeContext;
+  if (!ac || !S.doc || (ac.doc_id && ac.doc_id !== S.doc.id)) {
+    chip.classList.add('hidden');
+    $('ctx-preview').classList.add('hidden');
+    return;
+  }
+  const pageText = T().shortPage(ac.page, bookPageFor(ac.page));
+  $('ctx-chip-text').textContent = ac.kind === 'area' ? T().ctxPinnedArea(pageText) : T().ctxPinnedSel(pageText);
+  chip.classList.remove('hidden');
+}
+
+function toggleContextPreview() {
+  const box = $('ctx-preview');
+  const ac = S.activeContext;
+  if (!ac || !box.classList.contains('hidden')) {
+    box.classList.add('hidden');
+    return;
+  }
+  const pageText = T().pageLabel(ac.page, bookPageFor(ac.page));
+  $('ctx-preview-title').textContent = ac.kind === 'area' ? `⬚ ${pageText}` : `📌 ${pageText}`;
+  const img = $('ctx-preview-img');
+  const qEl = $('ctx-preview-quote');
+  if (ac.kind === 'area') {
+    qEl.classList.add('hidden');
+    img.classList.remove('hidden');
+    if (ac.dataUrl) {
+      img.src = ac.dataUrl;
+    } else if (ac.image) {
+      loadCaptureThumb(img, ac.image);
+    } else {
+      loadCaptureThumb(img, '__context__', { noCache: true });
+    }
+  } else {
+    img.classList.add('hidden');
+    qEl.classList.remove('hidden');
+    qEl.textContent = ac.quote || '';
+  }
+  box.classList.remove('hidden');
+}
+
+async function setActiveContext(ctx) {
+  if (!ctx || !S.doc) {
+    S.activeContext = null;
+    renderContextChip();
+    await reportState({ immediate: true, sendActiveContext: true });
+    toast(T().ctxCleared);
+    return;
+  }
+  const page = ctx.page || S.page || 1;
+  const bp = bookPageFor(page);
+  S.activeContext = {
+    kind: ctx.kind === 'area' ? 'area' : 'selection',
+    doc_id: S.doc.id,
+    page,
+    book_page: bp,
+    quote: String(ctx.quote || '').slice(0, 4000),
+    bbox: ctx.bbox || null,
+    dataUrl: ctx.dataUrl || '',
+    image: ctx.image || '',
+    updated_at: new Date().toISOString(),
+  };
+  renderContextChip();
+  await reportState({ immediate: true, sendActiveContext: true, includeImageUpload: Boolean(ctx.dataUrl) });
+  // In standalone mode, also put a concise hint on clipboard so user can paste or just ask
+  if (window.__PDF_READER_STANDALONE__) {
+    const ref = `[PDF: ${cleanTitle(S.doc.name)}, ${T().shortPage(page, bp)}]${ctx.quote ? ` "${ctx.quote.slice(0, 140)}"` : ' [Area capture pinned]'}`;
+    copyText(ref, true).catch(() => {});
+    toast(T().ctxPinnedStandalone, 3200);
+  } else {
+    toast(T().ctxPinnedToast, 2600);
+  }
+}
+
+$('ctx-preview-btn').addEventListener('click', toggleContextPreview);
+$('ctx-preview-close').addEventListener('click', () => $('ctx-preview').classList.add('hidden'));
+$('ctx-clear-btn').addEventListener('click', () => setActiveContext(null));
 
 // ---------------------------------------------------------------------------
 // annotations: local state
@@ -729,7 +1538,6 @@ async function refreshItems() {
   if (S.pdf !== pdf || S.sig !== sig) return;
   S.items = r.items || [];
   S.sig = r.sig || '';
-  S.pendingQa = r.pendingQa || 0;
   if (r.doc && r.doc.fp === S.doc.fp) S.doc = { ...S.doc, ...r.doc };
   afterItemsChanged();
 }
@@ -755,43 +1563,23 @@ function afterItemsChanged() {
   renderAllHighlights();
   anchorAllRendered();
   updateCounts();
-  updateQaStatus();
   if (drawerOpen()) renderDrawer();
 }
 
 function updateCounts() {
-  const notes = S.items.filter((x) => x.kind !== 'qa').length;
-  const qa = S.items.filter((x) => x.kind === 'qa').length;
-  $('tab-notes-count').textContent = notes ? String(notes) : '';
-  $('tab-qa-count').textContent = qa ? String(qa) : '';
+  const total = S.items.length + (S.showNativeAnnots ? S.nativeAnnots.length : 0);
+  const hasQa = S.items.some((x) => x.kind === 'qa');
+  const hasNative = S.showNativeAnnots && S.nativeAnnots.length > 0;
+  $('fchip-qa').classList.toggle('hidden', !hasQa);
+  $('fchip-native').classList.toggle('hidden', !hasNative);
+  $('tab-notes-count').textContent = total ? String(total) : '';
   const badge = $('badge-count');
-  badge.textContent = String(notes + qa);
-  badge.classList.toggle('hidden', notes + qa === 0);
-}
-
-function updateQaStatus() {
-  const n = S.items.filter((x) => x.kind === 'qa' && x.answer_status === 'pending').length;
-  const badge = $('fab-badge');
-  badge.textContent = n ? String(n) : '';
-  badge.classList.toggle('hidden', n === 0);
-  $('ask-fab').classList.toggle('busy', n > 0);
-  $('ask-fab').title = n ? `${n} pending question(s) (answers auto-save to Q&A) · Ask (/)` : 'Ask about this PDF (/)';
-}
-
-function updateComposer() {
-  const input = $('chat-input');
-  input.placeholder = !S.doc
-    ? 'Open a PDF first to ask questions…'
-    : S.cid
-      ? 'Ask about this PDF… (Enter to send, Shift+Enter newline, Esc close)'
-      : window.__PDF_READER_STANDALONE__
-        ? 'Ask about this PDF… (Enter copies & queues prompt for your agent, Esc close)'
-        : 'Ask about this PDF… (starts a new chat, Esc close)';
-  $('chat-send').disabled = !S.doc || (!input.value.trim() && !S.capture);
+  badge.textContent = String(total);
+  badge.classList.toggle('hidden', total === 0);
 }
 
 // ---------------------------------------------------------------------------
-// highlight layer
+// highlight, area, native & spotlight layer
 // ---------------------------------------------------------------------------
 
 function renderPageHighlights(n) {
@@ -799,7 +1587,10 @@ function renderPageHighlights(n) {
   if (!div) return;
   let layer = div.querySelector(':scope > .pr-hl-layer');
   const items = S.items.filter((it) => it.page === n && Array.isArray(it.rects) && it.rects.length);
-  if (!items.length) {
+  const natives = S.showNativeAnnots
+    ? S.nativeAnnots.filter((it) => it.page === n && Array.isArray(it.rects) && it.rects.length)
+    : [];
+  if (!items.length && !natives.length) {
     layer?.remove();
     return;
   }
@@ -810,17 +1601,29 @@ function renderPageHighlights(n) {
     else div.prepend(layer);
   }
   const frag = document.createDocumentFragment();
+  for (const it of natives) {
+    for (const r of it.rects) {
+      const box = el('div', 'pr-native');
+      box.dataset.id = it.id;
+      box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
+      frag.append(box);
+    }
+  }
   for (const it of items) {
     const active = it.id === S.activeId ? ' active' : '';
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
-    const cls = it.kind === 'qa' ? `pr-qa${active}` : `pr-hl c-${color}${active}`;
+    const cls = it.kind === 'qa'
+      ? `pr-qa${active}`
+      : it.kind === 'area'
+        ? `pr-area c-${color}${active}`
+        : `pr-hl c-${color}${active}`;
     for (const r of it.rects) {
       const box = el('div', cls);
       box.dataset.id = it.id;
       box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
       frag.append(box);
     }
-    if (it.kind === 'highlight' && String(it.comment || '').trim()) {
+    if ((it.kind === 'highlight' || it.kind === 'area') && String(it.comment || '').trim()) {
       const last = it.rects[it.rects.length - 1];
       const badge = el('div', `pr-badge c-${color}`);
       badge.dataset.id = it.id;
@@ -839,11 +1642,27 @@ function renderAllHighlights() {
 }
 
 function flashItem(id) {
-  for (const node of container.querySelectorAll(`.pr-hl[data-id="${CSS.escape(id)}"]`)) {
+  for (const node of container.querySelectorAll(`[data-id="${CSS.escape(id)}"]`)) {
     node.classList.remove('flash');
     void node.offsetWidth;
     node.classList.add('flash');
   }
+}
+
+function showSpotlight(pageNum, rects) {
+  const div = pageView(pageNum)?.div;
+  if (!div || !rects?.length) return;
+  for (const old of container.querySelectorAll('.pr-spotlight')) old.remove();
+  const nodes = [];
+  for (const r of rects) {
+    const box = el('div', 'pr-spotlight');
+    box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
+    div.append(box);
+    nodes.push(box);
+  }
+  setTimeout(() => {
+    for (const n of nodes) n.remove();
+  }, 3500);
 }
 
 // ---- geometry ----
@@ -881,7 +1700,6 @@ function mergeRects(rects) {
   return out.map((r) => r.map((v) => Math.round(v * 10000) / 10000));
 }
 
-/** Normalised [x, y, w, h] boxes (0..1 of the page) of the text inside `range`. */
 function rangeRects(range, pageDiv) {
   const pr = pageDiv.getBoundingClientRect();
   if (!pr.width || !pr.height) return [];
@@ -903,7 +1721,7 @@ function rangeRects(range, pageDiv) {
       const y0 = clamp((c.top - pr.top) / pr.height, 0, 1);
       const x1 = clamp((c.right - pr.left) / pr.width, 0, 1);
       const y1 = clamp((c.bottom - pr.top) / pr.height, 0, 1);
-      if (x1 - x0 <= 0 || y1 - y0 <= 0 || y1 - y0 > 0.2) continue;
+      if (x1 - x0 <= 0 || y1 - y0 <= 0 || y1 - y0 > 0.25) continue;
       rects.push([x0, y0, x1 - x0, y1 - y0]);
     }
   }
@@ -930,7 +1748,6 @@ function cleanQuote(s) {
   return out.slice(0, 4000);
 }
 
-/** Split the current selection into per-page parts: { page, quote, prefix, suffix, rects }. */
 function captureSelection() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount || !S.pdf) return [];
@@ -940,7 +1757,7 @@ function captureSelection() {
   const subs = [];
   for (let n = 1; n <= S.pages; n += 1) {
     const div = pageView(n)?.div;
-    const tl = div?.querySelector(':scope > .textLayer');
+    const tl = div?.querySelector(':scope > .textLayer') || div?.querySelector(':scope > .pr-ocr-layer');
     if (!tl || !range.intersectsNode(tl)) continue;
     const tlr = document.createRange();
     tlr.selectNodeContents(tl);
@@ -955,7 +1772,6 @@ function captureSelection() {
   for (const { n, div, tl, tlr, sub } of subs) {
     const rects = rangeRects(sub, div);
     if (!rects.length) continue;
-    // Selection#toString keeps the line breaks pdf.js marks with <br>; Range#toString does not.
     sel.removeAllRanges();
     sel.addRange(sub);
     const quote = cleanQuote(sel.toString());
@@ -979,7 +1795,7 @@ function captureSelection() {
   return parts;
 }
 
-// ---- lazy anchoring of agent-made highlights (quote but no rects) ----
+// ---- lazy anchoring of agent-made highlights ----
 
 const SKIP_CHAR = /[\s\u00ad\u2010\u2011-]/;
 function compactStr(s) {
@@ -1088,9 +1904,11 @@ function pushHistory(entry) {
   redoStack.length = 0;
 }
 
-async function saveItem(item) {
+async function saveItem(item, imageBase64 = '') {
   const pdf = S.pdf;
-  const r = await api('/api/annot/upsert', { doc: S.doc.id, item });
+  const payload = { doc: S.doc.id, item };
+  if (imageBase64) payload.image_base64 = imageBase64;
+  const r = await api('/api/annot/upsert', payload);
   if (S.pdf !== pdf) return null;
   upsertLocal(r.item);
   if (r.sig) S.sig = r.sig;
@@ -1122,7 +1940,7 @@ async function applyHistory(entry, direction) {
       await saveItem(clone(forward ? entry.after : entry.before));
     }
   } catch (err) {
-    toast(`Undo failed: ${err.message}`);
+    toast(err.message);
   }
   if (S.pdf !== pdf) return;
   closePopover(false);
@@ -1131,45 +1949,67 @@ async function applyHistory(entry, direction) {
 
 async function undo() {
   const e = undoStack.pop();
-  if (!e) return toast('Nothing to undo');
+  if (!e) return toast(T().nothingUndo);
   const pdf = S.pdf;
   await applyHistory(e, 'undo');
   if (S.pdf !== pdf) return;
   redoStack.push(e);
-  toast('Undone');
+  toast(T().undone);
 }
 
 async function redo() {
   const e = redoStack.pop();
-  if (!e) return toast('Nothing to redo');
+  if (!e) return toast(T().nothingRedo);
   const pdf = S.pdf;
   await applyHistory(e, 'redo');
   if (S.pdf !== pdf) return;
   undoStack.push(e);
-  toast('Redone');
+  toast(T().redone);
 }
 
-async function createFromSelection(color, { withComment = false } = {}) {
+let followupTimer = 0;
+let lastFollowupItem = null;
+
+function showFollowupBar(item, anchor) {
+  clearTimeout(followupTimer);
+  lastFollowupItem = item;
+  $('sel-main-row').classList.add('hidden');
+  $('sel-followup-row').classList.remove('hidden');
+  const bar = $('sel-toolbar');
+  placeFloating(bar, anchor);
+  followupTimer = setTimeout(() => {
+    hideSelToolbar();
+  }, 2500);
+}
+
+async function createFromSelection(color, { withComment = false, showFollowup = false } = {}) {
   if (!S.doc) return;
+  const anchor = selectionAnchor();
   const parts = captureSelection();
   window.getSelection()?.removeAllRanges();
-  hideSelToolbar();
-  if (!parts.length) return;
+  if (!showFollowup) hideSelToolbar();
+  if (!parts.length) return hideSelToolbar();
   const pdf = S.pdf;
   const created = [];
   for (const p of parts) {
     try {
-      created.push(await saveItem({ kind: 'highlight', color, ...p }));
+      const saved = await saveItem({ kind: 'highlight', color, ...p });
+      if (saved) created.push(saved);
     } catch (err) {
-      toast(`Save failed: ${err.message}`);
+      toast(err.message);
     }
     if (S.pdf !== pdf) return;
   }
-  if (!created.length) return;
+  if (!created.length) return hideSelToolbar();
   pushHistory({ type: 'create', items: created.map(clone) });
   afterItemsChanged();
   reportState();
-  if (withComment) openPopover(created[0], { focus: true });
+  if (withComment) {
+    hideSelToolbar();
+    openPopover(created[0], { focus: true });
+  } else if (showFollowup && anchor) {
+    showFollowupBar(created[0], anchor);
+  }
 }
 
 async function updateItem(id, patch) {
@@ -1182,7 +2022,7 @@ async function updateItem(id, patch) {
     afterItemsChanged();
     return after;
   } catch (err) {
-    toast(`Save failed: ${err.message}`);
+    toast(err.message);
     return null;
   }
 }
@@ -1197,27 +2037,39 @@ async function deleteItems(ids) {
       await removeItem(id);
       gone.push(clone(it));
     } catch (err) {
-      toast(`Delete failed: ${err.message}`);
+      toast(err.message);
     }
     if (S.pdf !== pdf) return;
   }
   if (gone.length) {
     pushHistory({ type: 'delete', items: gone });
     afterItemsChanged();
-    toast('Deleted (⌘Z to undo)');
+    toast(T().deletedUndo);
   }
 }
 
 // ---------------------------------------------------------------------------
-// pen / colours
+// pen / area mode / colours
 // ---------------------------------------------------------------------------
 
 function setPen(on) {
   S.pen = Boolean(on) && Boolean(S.doc);
+  if (S.pen) setAreaMode(false);
   document.body.classList.toggle('pen-on', S.pen);
   $('btn-pen').classList.toggle('active', S.pen);
   $('pen-palette').classList.toggle('hidden', !S.pen);
   if (S.pen) hideSelToolbar();
+}
+
+function setAreaMode(on) {
+  S.areaMode = Boolean(on) && Boolean(S.doc);
+  if (S.areaMode) setPen(false);
+  document.body.classList.toggle('area-on', S.areaMode);
+  $('btn-area').classList.toggle('active', S.areaMode);
+  if (S.areaMode) {
+    hideSelToolbar();
+    closePopover(true);
+  }
 }
 
 function setColor(c) {
@@ -1230,12 +2082,22 @@ function setColor(c) {
 }
 
 function togglePen() {
-  if (!S.doc) return toast('Open a PDF first');
+  if (!S.doc) return toast(T().openFirst);
   setPen(!S.pen);
-  toast(S.pen ? 'Highlighter pen ON' : 'Highlighter pen OFF');
+  toast(S.pen ? T().penOn : T().penOff);
+}
+
+function toggleAreaMode() {
+  if (!S.doc) return toast(T().openFirst);
+  setAreaMode(!S.areaMode);
+  toast(S.areaMode ? T().areaOn : T().areaOff);
 }
 
 $('btn-pen').addEventListener('click', togglePen);
+$('pen-close').addEventListener('click', () => setPen(false));
+$('btn-area').addEventListener('click', toggleAreaMode);
+$('btn-page-note').addEventListener('click', openPageNote);
+$('btn-rotate').addEventListener('click', rotatePages);
 
 for (const b of document.querySelectorAll('.palette .swatch')) {
   b.addEventListener('click', () => {
@@ -1245,19 +2107,215 @@ for (const b of document.querySelectorAll('.palette .swatch')) {
 }
 
 // ---------------------------------------------------------------------------
-// floating UI: selection toolbar, highlight popover, page note, menus
+// 1-Step Area Marquee Tool (A or Option/Alt + drag anywhere)
+// ---------------------------------------------------------------------------
+
+let areaDrag = null;
+let areaDraft = null; // { page, bbox: [x,y,w,h], dataUrl, anchor }
+
+function cancelAreaDraft() {
+  areaDraft = null;
+  $('area-draft-box').classList.add('hidden');
+  $('area-toolbar').classList.add('hidden');
+}
+
+/** High-res 2.5x-3x crop of a normalized bbox [x,y,w,h] on `pageNumber` using pdf.js page render (with HiDPI canvas fallback). */
+async function renderHighResCrop(pageNumber, pageDiv, bbox) {
+  const [nx, ny, nw, nh] = bbox;
+  try {
+    const page = await S.pdf.getPage(pageNumber);
+    const rotation = (page.rotate + (pdfViewer.pagesRotation || 0)) % 360;
+    const baseVp = page.getViewport({ scale: 1, rotation });
+    const rawW = Math.max(1, baseVp.width * nw);
+    const rawH = Math.max(1, baseVp.height * nh);
+    const maxScaleForCap = 2200 / Math.max(rawW, rawH);
+    const targetScale = clamp(Math.min(2.8, maxScaleForCap), 1.5, 3.0);
+    const vp = page.getViewport({ scale: targetScale, rotation });
+
+    const out = document.createElement('canvas');
+    out.width = Math.max(2, Math.round(vp.width * nw));
+    out.height = Math.max(2, Math.round(vp.height * nh));
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+
+    const tx = -vp.width * nx;
+    const ty = -vp.height * ny;
+    await page.render({
+      canvasContext: ctx,
+      viewport: vp,
+      transform: [1, 0, 0, 1, tx, ty],
+    }).promise;
+    return out.toDataURL('image/png');
+  } catch {
+    // Fallback: slice existing HiDPI rendered canvas
+    const canvas = pageDiv.querySelector('.canvasWrapper canvas') || pageDiv.querySelector('canvas');
+    if (!canvas || !canvas.width || !canvas.height) return '';
+    const sx = nx * canvas.width;
+    const sy = ny * canvas.height;
+    const sw = Math.max(2, nw * canvas.width);
+    const sh = Math.max(2, nh * canvas.height);
+    const out = document.createElement('canvas');
+    out.width = Math.round(sw);
+    out.height = Math.round(sh);
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return out.toDataURL('image/png');
+  }
+}
+
+container.addEventListener('pointerdown', (e) => {
+  if (!S.pdf || e.button !== 0) return;
+  const triggerByAlt = e.altKey && !e.metaKey && !e.ctrlKey;
+  if (!S.areaMode && !triggerByAlt) return;
+  if (e.target.closest?.('button, input, textarea, .floating')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  hideSelToolbar();
+  closePopover(true);
+  cancelAreaDraft();
+  const sh = viewerShell.getBoundingClientRect();
+  areaDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sh };
+  const box = $('crop-box');
+  box.style.cssText = `left:${e.clientX - sh.left}px;top:${e.clientY - sh.top}px;width:0;height:0`;
+  box.classList.remove('hidden');
+  $('crop-overlay').classList.remove('hidden');
+  $('crop-hint').classList.add('hidden');
+}, true);
+
+window.addEventListener('pointermove', (e) => {
+  if (!areaDrag) return;
+  areaDrag.x1 = e.clientX;
+  areaDrag.y1 = e.clientY;
+  const { x0, y0, sh } = areaDrag;
+  const left = Math.min(x0, e.clientX) - sh.left;
+  const top = Math.min(y0, e.clientY) - sh.top;
+  const w = Math.abs(e.clientX - x0);
+  const h = Math.abs(e.clientY - y0);
+  $('crop-box').style.cssText = `left:${left}px;top:${top}px;width:${w}px;height:${h}px`;
+});
+
+window.addEventListener('pointerup', async (e) => {
+  if (!areaDrag) return;
+  const drag = areaDrag;
+  areaDrag = null;
+  $('crop-overlay').classList.add('hidden');
+  $('crop-box').classList.add('hidden');
+  $('crop-hint').classList.remove('hidden');
+
+  const rect = {
+    left: Math.min(drag.x0, e.clientX),
+    top: Math.min(drag.y0, e.clientY),
+    right: Math.max(drag.x0, e.clientX),
+    bottom: Math.max(drag.y0, e.clientY),
+  };
+  if (rect.right - rect.left < 12 || rect.bottom - rect.top < 12) return;
+
+  // Find the page with the largest intersection with rect
+  let best = null;
+  for (const pageDiv of container.querySelectorAll('.page')) {
+    const pr = pageDiv.getBoundingClientRect();
+    const ix0 = Math.max(rect.left, pr.left);
+    const iy0 = Math.max(rect.top, pr.top);
+    const ix1 = Math.min(rect.right, pr.right);
+    const iy1 = Math.min(rect.bottom, pr.bottom);
+    if (ix1 - ix0 < 6 || iy1 - iy0 < 6) continue;
+    const area = (ix1 - ix0) * (iy1 - iy0);
+    if (!best || area > best.area) {
+      best = { pageDiv, pr, ix0, iy0, ix1, iy1, area, page: Number(pageDiv.dataset.pageNumber) || S.page };
+    }
+  }
+  if (!best) {
+    toast(T().areaOutside);
+    return;
+  }
+
+  const bbox = [
+    Math.round(clamp((best.ix0 - best.pr.left) / best.pr.width, 0, 1) * 10000) / 10000,
+    Math.round(clamp((best.iy0 - best.pr.top) / best.pr.height, 0, 1) * 10000) / 10000,
+    Math.round(clamp((best.ix1 - best.ix0) / best.pr.width, 0, 1) * 10000) / 10000,
+    Math.round(clamp((best.iy1 - best.iy0) / best.pr.height, 0, 1) * 10000) / 10000,
+  ];
+  const dataUrl = await renderHighResCrop(best.page, best.pageDiv, bbox);
+  if (!dataUrl) {
+    toast(T().areaOutside);
+    return;
+  }
+
+  const sh = viewerShell.getBoundingClientRect();
+  const draftBox = $('area-draft-box');
+  draftBox.style.cssText = `left:${best.ix0 - sh.left}px;top:${best.iy0 - sh.top}px;width:${best.ix1 - best.ix0}px;height:${best.iy1 - best.iy0}px`;
+  draftBox.classList.remove('hidden');
+
+  const anchor = { x: (best.ix0 + best.ix1) / 2, top: best.iy0, bottom: best.iy1 };
+  areaDraft = { page: best.page, bbox, dataUrl, anchor };
+  placeFloating($('area-toolbar'), anchor);
+});
+
+$('area-toolbar').addEventListener('mousedown', (e) => e.preventDefault());
+$('area-toolbar').addEventListener('click', async (e) => {
+  const color = e.target.closest('[data-area-color]')?.dataset.areaColor;
+  const act = e.target.closest('[data-area-act]')?.dataset.areaAct;
+  const draft = areaDraft;
+  if (!draft) return;
+
+  if (color) {
+    cancelAreaDraft();
+    try {
+      const b64 = draft.dataUrl.replace(/^data:image\/png;base64,/i, '');
+      const saved = await saveItem({
+        kind: 'area',
+        page: draft.page,
+        color,
+        rects: [draft.bbox],
+        comment: '',
+      }, b64);
+      if (saved) {
+        pushHistory({ type: 'create', items: [clone(saved)] });
+        afterItemsChanged();
+        toast(T().areaSaved);
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+    return;
+  }
+  if (act === 'pin') {
+    cancelAreaDraft();
+    await setActiveContext({
+      kind: 'area',
+      page: draft.page,
+      bbox: draft.bbox,
+      dataUrl: draft.dataUrl,
+    });
+    return;
+  }
+  if (act === 'copy') {
+    cancelAreaDraft();
+    await copyPngDataUrl(draft.dataUrl);
+    return;
+  }
+  if (act === 'cancel') {
+    cancelAreaDraft();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// floating UI: selection toolbar, highlight/area popover, page note, menus
 // ---------------------------------------------------------------------------
 
 function placeFloating(node, anchor) {
-  const st = $('stage').getBoundingClientRect();
+  const st = viewerShell.getBoundingClientRect();
   node.classList.remove('hidden');
   const w = node.offsetWidth;
   const h = node.offsetHeight;
   let x = anchor.x - st.left - w / 2;
   let y = anchor.top - st.top - h - 8;
-  const minTop = $('topbar').classList.contains('tucked') ? 6 : 46; // stay clear of the floating top bar
+  const minTop = topbar.classList.contains('tucked') ? 6 : 44;
   if (y < minTop) y = anchor.bottom - st.top + 8;
-  y = clamp(y, 6, Math.max(6, st.height - h - 6));
+  y = clamp(y, minTop, Math.max(minTop, st.height - h - 8));
   x = clamp(x, 6, Math.max(6, st.width - w - 6));
   node.style.left = `${x}px`;
   node.style.top = `${y}px`;
@@ -1266,7 +2324,7 @@ function placeFloating(node, anchor) {
 function selectionAnchor() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const rects = [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 1 && r.height > 1 && r.height < 120);
+  const rects = [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 1 && r.height > 1 && r.height < 140);
   if (!rects.length) return null;
   const left = Math.min(...rects.map((r) => r.left));
   const right = Math.max(...rects.map((r) => r.right));
@@ -1278,17 +2336,28 @@ function selectionInViewer() {
   if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
   const node = sel.getRangeAt(0).commonAncestorContainer;
   const elNode = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
-  return Boolean(elNode && container.contains(elNode) && (elNode.closest('.textLayer') || elNode.querySelector?.('.textLayer') || elNode.closest('.pdfViewer')));
+  return Boolean(elNode && container.contains(elNode) && (
+    elNode.closest('.textLayer') || elNode.closest('.pr-ocr-layer') || elNode.querySelector?.('.textLayer') || elNode.closest('.pdfViewer')
+  ));
 }
 
 function showSelToolbar() {
   const anchor = selectionAnchor();
   if (!anchor) return hideSelToolbar();
+  clearTimeout(followupTimer);
+  lastFollowupItem = null;
+  $('sel-main-row').classList.remove('hidden');
+  $('sel-followup-row').classList.add('hidden');
   placeFloating($('sel-toolbar'), anchor);
 }
 
 function hideSelToolbar() {
+  clearTimeout(followupTimer);
+  followupTimer = 0;
+  lastFollowupItem = null;
   $('sel-toolbar').classList.add('hidden');
+  $('sel-main-row').classList.remove('hidden');
+  $('sel-followup-row').classList.add('hidden');
 }
 
 function itemAnchor(it) {
@@ -1306,6 +2375,14 @@ function openPopover(it, { focus = false, anchor = null } = {}) {
   renderPageHighlights(it.page);
   const pop = $('hl-popover');
   for (const b of pop.querySelectorAll('.swatch')) b.classList.toggle('active', b.dataset.color === it.color);
+  const img = $('pop-img');
+  if (it.kind === 'area' && it.image) {
+    img.classList.remove('hidden');
+    loadCaptureThumb(img, it.image);
+  } else {
+    img.classList.add('hidden');
+    img.removeAttribute('src');
+  }
   const ta = $('pop-comment');
   ta.value = it.comment || '';
   ta.dataset.original = ta.value;
@@ -1361,14 +2438,27 @@ $('pop-comment').addEventListener('keydown', (e) => {
     closePopover(true);
   }
 });
-$('pop-ask').addEventListener('click', () => {
+$('pop-pin').addEventListener('click', async () => {
   const it = itemById(S.popId);
   closePopover(true);
-  if (it) quoteItem(it);
+  if (!it) return;
+  await pinItemAsContext(it);
 });
-$('pop-copy').addEventListener('click', () => {
+$('pop-copy').addEventListener('click', async () => {
   const it = itemById(S.popId);
-  if (it) copyText(it.quote || it.comment || '');
+  if (!it) return;
+  if (it.kind === 'area' && it.image) {
+    try {
+      const bytes = await apiBytes('/api/capture', { image: it.image });
+      const blob = new Blob([bytes], { type: 'image/png' });
+      if (navigator.clipboard?.write && typeof ClipboardItem !== 'undefined') {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+        toast(T().copiedImg);
+        return;
+      }
+    } catch {}
+  }
+  copyText(it.quote || it.comment || '');
 });
 $('pop-delete').addEventListener('click', () => {
   const id = S.popId;
@@ -1376,14 +2466,44 @@ $('pop-delete').addEventListener('click', () => {
   if (id) deleteItems([id]);
 });
 
-// selection toolbar
-$('sel-toolbar').addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection
+async function pinItemAsContext(it) {
+  if (!it) return;
+  if (it.kind === 'area' && it.image) {
+    await setActiveContext({
+      kind: 'area',
+      page: it.page,
+      bbox: it.rects?.[0] || null,
+      image: it.image,
+      quote: it.comment || '',
+    });
+  } else {
+    await setActiveContext({
+      kind: 'selection',
+      page: it.page,
+      quote: it.quote || it.comment || it.question || '',
+    });
+  }
+}
+
+// selection toolbar (slimmed + 2.5s inline follow-up)
+$('sel-toolbar').addEventListener('mousedown', (e) => e.preventDefault());
 for (const b of $('sel-toolbar').querySelectorAll('.swatch')) {
-  b.addEventListener('click', () => createFromSelection(b.dataset.color));
+  b.addEventListener('click', () => createFromSelection(b.dataset.color, { showFollowup: true }));
 }
 $('sel-toolbar').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
+  if (act === 'followup-comment') {
+    const it = lastFollowupItem;
+    hideSelToolbar();
+    if (it) openPopover(it, { focus: true });
+    return;
+  }
+  if (act === 'followup-undo') {
+    hideSelToolbar();
+    await undo();
+    return;
+  }
   if (act === 'comment') return createFromSelection(S.color, { withComment: true });
   const parts = captureSelection();
   if (!parts.length) return hideSelToolbar();
@@ -1394,13 +2514,10 @@ $('sel-toolbar').addEventListener('click', async (e) => {
     hideSelToolbar();
     return;
   }
-  window.getSelection()?.removeAllRanges();
-  hideSelToolbar();
-  if (act === 'ask') {
-    setQuote(q);
-    openComposer();
-  } else if (QUICK[act]) {
-    await ask(QUICK[act], q);
+  if (act === 'pin') {
+    window.getSelection()?.removeAllRanges();
+    hideSelToolbar();
+    await setActiveContext({ kind: 'selection', page: q.page, quote: q.quote });
   }
 });
 
@@ -1415,18 +2532,19 @@ function mergeParts(parts) {
   };
 }
 
-// page note
+// page note (positioned near top-center, clear of bottom Ask pill)
 function openPageNote() {
-  if (!S.doc) return toast('Open a PDF first');
+  if (!S.doc) return toast(T().openFirst);
   closeFloating();
-  $('pn-page').textContent = String(S.page);
+  const bp = bookPageFor(S.page);
+  $('pn-head-label').textContent = T().pageNoteTitle(T().shortPage(S.page, bp));
   $('pn-text').value = '';
   const box = $('page-note');
   box.dataset.page = String(S.page);
   box.classList.remove('hidden');
-  const st = $('stage').getBoundingClientRect();
+  const st = viewerShell.getBoundingClientRect();
   box.style.left = `${Math.max(6, (st.width - box.offsetWidth) / 2)}px`;
-  box.style.top = `${Math.max(6, st.height - box.offsetHeight - 12)}px`;
+  box.style.top = '52px';
   $('pn-text').focus();
 }
 
@@ -1439,10 +2557,10 @@ async function savePageNote() {
     if (!it) return;
     pushHistory({ type: 'create', items: [clone(it)] });
     afterItemsChanged();
-    toast(`Saved note to page ${page}`);
+    toast(T().savedNote(page));
     closePageNote();
   } catch (err) {
-    toast(`Save failed: ${err.message}`);
+    toast(err.message);
   }
 }
 
@@ -1470,18 +2588,18 @@ function libraryButton(d) {
   b.type = 'button';
   b.title = d.path;
   const c = d.counts || {};
-  const n = (c.highlights || 0) + (c.notes || 0) + (c.questions || 0);
+  const n = (c.highlights || 0) + (c.areas || 0) + (c.notes || 0) + (c.questions || 0);
   const meta = [
     d.pages ? `${d.pages} pp` : '',
     d.last_page > 1 ? `p. ${d.last_page}` : '',
-    n ? `${n} notes` : '',
-    d.missing ? 'File moved' : relTime(d.opened_at),
+    n ? `${n} ${T().notes}` : '',
+    d.missing ? T().fileMoved : relTime(d.opened_at),
   ].filter(Boolean).join(' · ');
   b.append(el('span', 'mi-title', cleanTitle(d.name)), el('span', 'mi-meta', meta));
   b.addEventListener('click', () => {
     closeFloating();
-    if (d.missing) return toast('Original PDF file was moved or deleted; please reopen it');
-    openDocById(d.id).catch((err) => toast(`Failed to open: ${err.message}`));
+    if (d.missing) return toast(T().fileMoved);
+    openDocById(d.id).catch((err) => toast(err.message));
   });
   return b;
 }
@@ -1495,13 +2613,13 @@ async function toggleLibraryMenu() {
   } catch {}
   const list = $('library-list');
   list.replaceChildren();
-  if (!S.library.length) list.append(el('div', 'menu-empty', 'No recent PDFs yet'));
+  if (!S.library.length) list.append(el('div', 'menu-empty', T().noRecent));
   for (const d of S.library.slice(0, 50)) list.append(libraryButton(d));
   menu.classList.remove('hidden');
   const btn = $('btn-library').getBoundingClientRect();
-  const st = $('stage').getBoundingClientRect();
+  const st = viewerShell.getBoundingClientRect();
   menu.style.left = `${clamp(btn.left - st.left, 6, Math.max(6, st.width - menu.offsetWidth - 6))}px`;
-  menu.style.top = '44px';
+  menu.style.top = '42px';
 }
 
 function toggleMoreMenu() {
@@ -1509,19 +2627,23 @@ function toggleMoreMenu() {
   if (!menu.classList.contains('hidden')) return closeFloating();
   closeFloating();
   menu.querySelector('[data-act="night"]').classList.toggle('checked', S.night);
-  menu.querySelector('[data-act="pin-bar"]').classList.toggle('checked', S.barPinned);
+  menu.querySelector('[data-act="auto-hide"]').classList.toggle('checked', S.autoHideBar);
+  menu.querySelector('[data-act="native-annots"]').classList.toggle('checked', S.showNativeAnnots);
   menu.classList.remove('hidden');
-  const st = $('stage').getBoundingClientRect();
+  const st = viewerShell.getBoundingClientRect();
   menu.style.left = `${Math.max(6, st.width - menu.offsetWidth - 6)}px`;
-  menu.style.top = '44px';
+  menu.style.top = '42px';
 }
 
 function closeFloating() {
   hideSelToolbar();
   closePopover(true);
   closePageNote();
+  hideLinkPeek();
   $('library-menu').classList.add('hidden');
   $('more-menu').classList.add('hidden');
+  $('offset-popover').classList.add('hidden');
+  $('ctx-preview').classList.add('hidden');
 }
 
 $('btn-library').addEventListener('click', toggleLibraryMenu);
@@ -1543,17 +2665,33 @@ $('more-menu').addEventListener('click', async (e) => {
     savePrefs();
     return;
   }
-  if (act === 'pin-bar') {
-    S.barPinned = !S.barPinned;
+  if (act === 'auto-hide') {
+    S.autoHideBar = !S.autoHideBar;
     savePrefs();
     showBar();
-    toast(S.barPinned ? 'Top bar pinned' : 'Top bar auto-hides while reading; hover top edge to show');
     return;
   }
-  if (act === 'page-note') return openPageNote();
-  if (!S.doc) return toast('Open a PDF first');
+  if (act === 'native-annots') {
+    S.showNativeAnnots = !S.showNativeAnnots;
+    savePrefs();
+    if (S.showNativeAnnots && S.doc) await loadNativeAnnots();
+    else {
+      renderAllHighlights();
+      updateCounts();
+      if (drawerOpen()) renderDrawer();
+    }
+    return;
+  }
+  if (act === 'lang') {
+    S.lang = S.lang === 'zh' ? 'en' : 'zh';
+    savePrefs();
+    applyI18n();
+    return;
+  }
+  if (!S.doc) return toast(T().openFirst);
   try {
-    if (act === 'export') await exportNotes('typora');
+    if (act === 'export') await exportNotes('markdown', 'typora');
+    else if (act === 'export-pdf') await exportNotes('annotated_pdf', 'finder');
     else if (act === 'reveal') await api('/api/reveal', { doc: S.doc.id, what: 'pdf' });
     else if (act === 'external') await api('/api/reveal', { doc: S.doc.id, what: 'external' });
   } catch (err) {
@@ -1565,13 +2703,16 @@ document.addEventListener('pointerdown', (e) => {
   const t = e.target;
   if (!t.closest?.('#library-menu, #btn-library')) $('library-menu').classList.add('hidden');
   if (!t.closest?.('#more-menu, #btn-more')) $('more-menu').classList.add('hidden');
+  if (!t.closest?.('#offset-popover, #btn-page-offset')) $('offset-popover').classList.add('hidden');
+  if (!t.closest?.('#ctx-preview, #ctx-preview-btn')) $('ctx-preview').classList.add('hidden');
   if (!t.closest?.('#hl-popover') && !$('hl-popover').classList.contains('hidden') && !t.closest?.('.pdfViewer')) closePopover(true);
   if (!t.closest?.('#sel-toolbar') && t.closest?.('.pdfViewer')) hideSelToolbar();
+  if (areaDraft && !t.closest?.('#area-toolbar')) cancelAreaDraft();
 }, true);
 
 // pointer interaction with the pages
 container.addEventListener('pointerup', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || S.areaMode || e.altKey) return;
   setTimeout(() => {
     if (!selectionInViewer()) return;
     if (S.pen) createFromSelection(S.color);
@@ -1580,6 +2721,7 @@ container.addEventListener('pointerup', (e) => {
 });
 
 container.addEventListener('click', (e) => {
+  if (S.areaMode || e.altKey) return;
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;
   if (e.target.closest('a, .annotationLayer section')) return;
@@ -1589,7 +2731,7 @@ container.addEventListener('click', (e) => {
   const pr = pageDiv.getBoundingClientRect();
   const x = (e.clientX - pr.left) / pr.width;
   const y = (e.clientY - pr.top) / pr.height;
-  const pad = 0.004;
+  const pad = 0.006;
   const hits = S.items.filter((it) => it.page === n && it.rects?.some((r) => (
     x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad
   )));
@@ -1597,11 +2739,11 @@ container.addEventListener('click', (e) => {
     if (S.popId) closePopover(true);
     return;
   }
-  const hl = hits.filter((it) => it.kind !== 'qa');
-  if (hl.length) {
-    openPopover(hl[hl.length - 1], { anchor: { x: e.clientX, top: e.clientY - 6, bottom: e.clientY + 6 } });
+  const editable = hits.filter((it) => it.kind === 'highlight' || it.kind === 'area');
+  if (editable.length) {
+    openPopover(editable[editable.length - 1], { anchor: { x: e.clientX, top: e.clientY - 6, bottom: e.clientY + 6 } });
   } else {
-    openDrawer('qa', hits[hits.length - 1].id);
+    openDrawer('notes', hits[hits.length - 1].id);
   }
 });
 
@@ -1610,13 +2752,13 @@ document.addEventListener('selectionchange', () => {
   clearTimeout(selReportTimer);
   selReportTimer = setTimeout(() => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) hideSelToolbar();
+    if ((!sel || sel.isCollapsed) && !lastFollowupItem) hideSelToolbar();
     reportState();
-  }, 300);
+  }, 250);
 });
 
 // ---------------------------------------------------------------------------
-// drawer: toc / notes / Q&A
+// drawer: Contents (TOC) & Notes (highlights, areas, page notes, legacy Q&A, native PDF)
 // ---------------------------------------------------------------------------
 
 function drawerOpen() {
@@ -1649,6 +2791,7 @@ for (const c of document.querySelectorAll('#notes-filter .fchip[data-filter]')) 
 
 function goToItem(it) {
   if (!S.pdf || !it) return;
+  pushNavHistory();
   goToPage(it.page);
   requestAnimationFrame(() => {
     const div = pageView(it.page)?.div;
@@ -1668,11 +2811,6 @@ function goToItem(it) {
   });
 }
 
-function quoteItem(it) {
-  setQuote({ page: it.page, quote: it.quote || it.comment || '', prefix: it.prefix || '', suffix: it.suffix || '', rects: it.rects || [] });
-  openComposer();
-}
-
 function inlineEditor(card, it, field, placeholder) {
   const ta = el('textarea', 'pop-comment');
   ta.rows = 3;
@@ -1683,7 +2821,7 @@ function inlineEditor(card, it, field, placeholder) {
     if (done) return;
     done = true;
     const v = ta.value.trim();
-    ta.blur(); // renderDrawer() skips re-rendering while a drawer textarea has focus
+    ta.blur();
     if (save && v !== String(it[field] || '').trim()) {
       if (field === 'comment' && it.kind === 'note' && !v) await deleteItems([it.id]);
       else await updateItem(it.id, { [field]: v });
@@ -1716,47 +2854,7 @@ function actionBtn(label, fn, title = '') {
   return b;
 }
 
-function noteCard(it) {
-  const card = el('div', `card${it.id === S.activeId ? ' active' : ''}`);
-  card.dataset.id = it.id;
-  const head = el('div', 'card-head');
-  if (it.kind === 'note') {
-    head.append(el('span', 'label', '📝 Page Note'));
-  } else {
-    const color = COLORS.includes(it.color) ? it.color : 'yellow';
-    head.append(el('i', `dot dot-${color}`), el('span', 'label', COLOR_LABELS[color]));
-  }
-  if (it.author === 'agent') head.append(el('span', '', '· by Agent'));
-  head.append(el('span', 'grow'), el('span', '', hm(it.created_at)));
-  card.append(head);
-
-  if (it.kind === 'highlight') {
-    const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '(Region highlight)');
-    q.title = 'Jump to passage';
-    q.addEventListener('click', () => goToItem(it));
-    card.append(q);
-    if (!it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', '⚠️ Quote could not be anchored on page; saved in notes only'));
-  }
-  const commentText = it.comment || '';
-  const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}`, commentText || (it.kind === 'note' ? '' : 'Add comment…'));
-  cm.title = 'Click to edit';
-  cm.addEventListener('click', () => {
-    const ta = inlineEditor(card, it, 'comment', it.kind === 'note' ? 'Page note…' : 'Add comment… (⌘Enter to save)');
-    cm.replaceWith(ta);
-    ta.focus();
-  });
-  card.append(cm);
-
-  const actions = el('div', 'card-actions');
-  actions.append(actionBtn('Jump', () => goToItem(it)));
-  if (it.kind === 'highlight') actions.append(actionBtn('Ask', () => quoteItem(it), 'Quote in composer'));
-  actions.append(actionBtn('Copy', () => copyText(it.kind === 'note' ? it.comment : it.quote)));
-  actions.append(actionBtn('Delete', () => deleteItems([it.id])));
-  card.append(actions);
-  return card;
-}
-
-// --- tiny, escaping Markdown renderer for answers ---
+// --- tiny, escaping Markdown renderer for legacy Q&A answers ---
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -1873,81 +2971,129 @@ function renderMd(src) {
 }
 
 const captureUrlCache = new Map();
-function loadCaptureThumb(imgEl, relPath) {
-  const cached = captureUrlCache.get(relPath);
-  if (cached) {
-    imgEl.src = cached;
-    return;
+function loadCaptureThumb(imgEl, relPath, { noCache = false } = {}) {
+  if (!noCache) {
+    const cached = captureUrlCache.get(relPath);
+    if (cached) {
+      imgEl.src = cached;
+      return;
+    }
   }
   apiBytes('/api/capture', { image: relPath })
     .then((bytes) => {
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-      captureUrlCache.set(relPath, url);
+      if (!noCache) captureUrlCache.set(relPath, url);
       imgEl.src = url;
     })
-    .catch(() => imgEl.remove());
+    .catch(() => imgEl.classList.add('hidden'));
 }
 
-function qaCard(it) {
-  const card = el('div', `card${it.id === S.activeId ? ' active' : ''}`);
+function noteCard(it) {
+  const isNative = it.source === 'pdf_native';
+  const card = el('div', `card${it.id === S.activeId ? ' active' : ''}${isNative ? ' native-card' : ''}`);
   card.dataset.id = it.id;
   const head = el('div', 'card-head');
-  head.append(el('span', 'label', '❓ Q&A'), el('span', '', `· Page ${it.page}`), el('span', 'grow'), el('span', '', hm(it.created_at)));
-  card.append(head);
-  card.append(el('div', 'qa-question', it.question || ''));
-  if (it.image) {
-    const shot = el('img', 'qa-shot');
-    shot.alt = 'Captured region';
-    shot.title = 'Jump to page';
-    shot.addEventListener('click', () => goToItem(it));
-    loadCaptureThumb(shot, it.image);
-    card.append(shot);
-  }
-  if (it.quote) {
-    const q = el('div', 'card-quote c-blue muted', it.quote);
-    q.title = 'Jump to passage';
-    q.addEventListener('click', () => goToItem(it));
-    card.append(q);
-  }
-  const status = it.answer_status || 'pending';
-  if (status === 'done' && it.answer) {
-    const ans = el('div', 'qa-answer md');
-    ans.innerHTML = renderMd(it.answer);
-    card.append(ans);
-    if (it.answer.length > 700) {
-      ans.classList.add('collapsed');
-      const more = actionBtn('Show more', () => {
-        ans.classList.toggle('collapsed');
-        more.textContent = ans.classList.contains('collapsed') ? 'Show more' : 'Show less';
-      });
-      card.append(more);
-    }
-  } else if (status === 'error') {
-    card.append(el('div', 'qa-wait', '⚠️ Could not sync answer; check conversation'));
-  } else if (status === 'untracked') {
-    card.append(el('div', 'qa-wait', 'See conversation for answer'));
+
+  if (it.kind === 'qa') {
+    head.append(el('span', 'label', T().qaBadge));
+  } else if (it.kind === 'note') {
+    head.append(el('span', 'label', T().pageNoteBadge));
+  } else if (it.kind === 'area') {
+    const color = COLORS.includes(it.color) ? it.color : 'yellow';
+    head.append(el('i', `dot dot-${color}`), el('span', 'label', `${colorLabel(color)} · ${T().areaBadge}`));
   } else {
-    card.append(el('div', 'qa-wait', '⏳ Waiting for agent answer… (auto-saves here)'));
+    const color = COLORS.includes(it.color) ? it.color : 'yellow';
+    head.append(el('i', `dot dot-${color}`), el('span', 'label', colorLabel(color)));
   }
+
+  if (isNative) head.append(el('span', 'source-badge', T().nativeBadge));
+  else if (it.author === 'agent') head.append(el('span', '', T().byAgent));
+  head.append(el('span', 'grow'), el('span', '', hm(it.created_at)));
+  card.append(head);
+
+  if (it.kind === 'qa') {
+    if (it.question) card.append(el('div', 'qa-question', it.question));
+    if (it.image) {
+      const shot = el('img', 'qa-shot');
+      shot.alt = 'Captured region';
+      shot.addEventListener('click', () => goToItem(it));
+      loadCaptureThumb(shot, it.image);
+      card.append(shot);
+    }
+    if (it.quote) {
+      const q = el('div', 'card-quote c-blue muted', it.quote);
+      q.addEventListener('click', () => goToItem(it));
+      card.append(q);
+    }
+    if (it.answer) {
+      const ans = el('div', 'qa-answer md');
+      ans.innerHTML = renderMd(it.answer);
+      card.append(ans);
+      if (it.answer.length > 600) {
+        ans.classList.add('collapsed');
+        const more = actionBtn(T().showMore, () => {
+          ans.classList.toggle('collapsed');
+          more.textContent = ans.classList.contains('collapsed') ? T().showMore : T().showLess;
+        });
+        card.append(more);
+      }
+    }
+  } else if (it.kind === 'area') {
+    if (it.image) {
+      const shot = el('img', 'qa-shot');
+      shot.alt = 'Area capture';
+      shot.addEventListener('click', () => goToItem(it));
+      loadCaptureThumb(shot, it.image);
+      card.append(shot);
+    }
+    const commentText = it.comment || '';
+    const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || (isNative ? '' : T().addCommentHint));
+    if (!isNative) {
+      cm.addEventListener('click', () => {
+        const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
+        cm.replaceWith(ta);
+        ta.focus();
+      });
+    }
+    if (commentText || !isNative) card.append(cm);
+  } else {
+    if (it.kind === 'highlight') {
+      const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '(Highlight)');
+      q.addEventListener('click', () => goToItem(it));
+      card.append(q);
+      if (!isNative && !it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', T().unanchorable));
+    }
+    const commentText = it.comment || '';
+    if (commentText || !isNative) {
+      const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || (it.kind === 'note' ? '' : T().addCommentHint));
+      if (!isNative) {
+        cm.addEventListener('click', () => {
+          const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
+          cm.replaceWith(ta);
+          ta.focus();
+        });
+      }
+      card.append(cm);
+    }
+  }
+
   const actions = el('div', 'card-actions');
-  actions.append(actionBtn('Jump', () => goToItem(it)));
-  if (it.answer) actions.append(actionBtn('Copy Answer', () => copyText(it.answer)));
-  actions.append(actionBtn('Follow up', () => {
-    setQuote({ page: it.page, quote: it.quote || it.question, prefix: '', suffix: '', rects: it.rects || [] });
-    openComposer();
-  }));
-  actions.append(actionBtn('Delete', () => deleteItems([it.id])));
+  actions.append(actionBtn(T().jump, () => goToItem(it)));
+  actions.append(actionBtn(T().pinCtx, () => pinItemAsContext(it)));
+  if (it.kind === 'qa' && it.answer) actions.append(actionBtn(T().copyAns, () => copyText(it.answer)));
+  else actions.append(actionBtn(T().copy, () => copyText(it.quote || it.comment || it.question || '')));
+  if (!isNative) actions.append(actionBtn(T().del, () => deleteItems([it.id])));
   card.append(actions);
   return card;
 }
 
 function renderToc(body) {
   if (S.outline === null) {
-    body.append(el('div', 'drawer-empty', 'Loading table of contents…'));
+    body.append(el('div', 'drawer-empty', T().tocLoading));
     return;
   }
   if (!S.outline.length) {
-    body.append(el('div', 'drawer-empty', 'No built-in table of contents in this PDF'));
+    body.append(el('div', 'drawer-empty', T().tocEmpty));
     return;
   }
   const walk = (items, level) => {
@@ -1959,6 +3105,8 @@ function renderToc(body) {
       b.addEventListener('click', () => {
         if (item.dest) linkService.goToDestination(item.dest);
         else if (item.url) window.open(item.url, '_blank', 'noreferrer');
+        // Auto-close overlay drawer on narrow panes after TOC jump
+        if (!stage.classList.contains('wide')) closeDrawer();
       });
       body.append(b);
       if (item.items?.length && level < 4) walk(item.items, level + 1);
@@ -1974,37 +3122,39 @@ function renderDrawer(focusId = null) {
   for (const c of document.querySelectorAll('#notes-filter .fchip[data-filter]')) c.classList.toggle('active', c.dataset.filter === S.filter);
   const body = $('drawer-body');
   const keepScroll = body.scrollTop;
-  if (body.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return; // don't clobber an edit
+  if (body.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return;
   body.replaceChildren();
   if (!S.doc) {
-    body.append(el('div', 'drawer-empty', 'No PDF open yet'));
+    body.append(el('div', 'drawer-empty', T().noDoc));
     return;
   }
   if (S.drawerTab === 'toc') {
     renderToc(body);
-  } else if (S.drawerTab === 'qa') {
-    const qa = S.items.filter((x) => x.kind === 'qa').sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    if (!qa.length) body.append(el('div', 'drawer-empty', 'No Q&A yet. Select text and click "Ask", or press / to open the prompt composer — answers save here automatically.'));
-    for (const it of qa) body.append(qaCard(it));
   } else {
-    const list = S.items.filter((x) => x.kind !== 'qa' && (
-      S.filter === 'all'
-      || (S.filter === 'note' ? x.kind === 'note' : x.kind === 'highlight' && x.color === S.filter)
-    ));
+    const combined = [
+      ...S.items,
+      ...(S.showNativeAnnots ? S.nativeAnnots : []),
+    ];
+    const list = combined.filter((x) => {
+      if (S.filter === 'all') return true;
+      if (S.filter === 'note') return x.kind === 'note';
+      if (S.filter === 'area') return x.kind === 'area';
+      if (S.filter === 'qa') return x.kind === 'qa';
+      if (S.filter === 'native') return x.source === 'pdf_native';
+      return (x.kind === 'highlight' || x.kind === 'area') && x.color === S.filter;
+    });
     const top = (it) => (it.rects?.length ? Math.min(...it.rects.map((r) => r[1])) : 2);
-    list.sort((a, b) => a.page - b.page || top(a) - top(b) || String(a.created_at).localeCompare(String(b.created_at)));
+    list.sort((a, b) => a.page - b.page || top(a) - top(b) || String(a.created_at || '').localeCompare(String(b.created_at || '')));
     if (!list.length) {
-      body.append(el('div', 'drawer-empty', S.filter === 'all'
-        ? 'No notes yet. Select text and pick a color, or press H for Highlighter Pen mode.'
-        : 'No notes in this category'));
+      body.append(el('div', 'drawer-empty', S.filter === 'all' ? T().notesEmpty : T().notesCatEmpty));
     }
     let page = null;
     for (const it of list) {
       if (it.page !== page) {
         page = it.page;
-        const t = el('div', 'page-group-title', `Page ${page}`);
         const p = page;
-        t.addEventListener('click', () => goToPage(p));
+        const t = el('div', 'page-group-title', T().pageLabel(p, bookPageFor(p)));
+        t.addEventListener('click', () => goToPage(p, { recordHistory: true }));
         body.append(t);
       }
       body.append(noteCard(it));
@@ -2021,355 +3171,28 @@ function renderDrawer(focusId = null) {
   }
 }
 
-async function exportNotes(open) {
-  if (!S.doc) return;
+async function exportNotes(format = 'markdown', open = 'typora') {
+  if (!S.doc) return toast(T().openFirst);
   try {
-    const r = await api('/api/export', { doc: S.doc.id, open });
-    if (open === 'typora') toast(r.typora ? 'Opened notes in Typora' : 'Typora not found; opened in default app');
+    const r = await api('/api/export', { doc: S.doc.id, format, open });
+    if (format === 'annotated_pdf') {
+      const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
+      toast(T().exportPdfOk(name), 3200);
+    } else if (open === 'typora') {
+      toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
+    }
   } catch (err) {
     toast(err.message);
   }
 }
 
-$('btn-export').addEventListener('click', () => exportNotes('typora'));
-$('btn-export-finder').addEventListener('click', () => exportNotes('finder'));
-
-// ---------------------------------------------------------------------------
-// composer: ask the agent
-// ---------------------------------------------------------------------------
-
-const chatInput = $('chat-input');
-
-function autoresize() {
-  chatInput.style.height = 'auto';
-  chatInput.style.height = `${Math.min(140, chatInput.scrollHeight)}px`;
-  $('chat-send').disabled = !S.doc || (!chatInput.value.trim() && !S.capture);
-}
-
-function setQuote(q) {
-  S.quote = q && String(q.quote || '').trim() ? q : null;
-  const bar = $('quote-bar');
-  if (S.quote) {
-    $('quote-preview').textContent = `Page ${S.quote.page}: "${S.quote.quote}"`;
-    bar.classList.remove('hidden');
-  } else {
-    $('quote-preview').textContent = '';
-    bar.classList.add('hidden');
-  }
-  reportState();
-}
-
-function setCapture(cap) {
-  S.capture = cap && cap.dataUrl ? cap : null;
-  const bar = $('shot-bar');
-  const btn = $('btn-capture');
-  if (S.capture) {
-    $('shot-thumb').src = S.capture.dataUrl;
-    $('shot-meta').textContent = S.capture.label || `Visible region · Page ${S.capture.page}`;
-    bar.classList.remove('hidden');
-    btn.classList.add('active');
-    btn.title = 'Recapture visible region';
-  } else {
-    $('shot-thumb').removeAttribute('src');
-    $('shot-meta').textContent = '';
-    bar.classList.add('hidden');
-    btn.classList.remove('active');
-    btn.title = 'Capture visible region into prompt';
-  }
-  autoresize();
-}
-
-/** Render the visible (or cropped) slice of PDF page canvases into a clean PNG data URL. */
-async function capturePdfRegion(cropRect = null) {
-  if (!S.pdf) return null;
-  const cr = container.getBoundingClientRect();
-  const target = cropRect ? {
-    left: Math.max(cr.left, cropRect.left),
-    top: Math.max(cr.top, cropRect.top),
-    right: Math.min(cr.right, cropRect.right),
-    bottom: Math.min(cr.bottom, cropRect.bottom),
-  } : { left: cr.left, top: cr.top, right: cr.right, bottom: cr.bottom };
-  if (target.right - target.left < 8 || target.bottom - target.top < 8) return null;
-
-  const collectHits = () => {
-    const list = [];
-    for (const pageDiv of container.querySelectorAll('.page')) {
-      const pr = pageDiv.getBoundingClientRect();
-      const ix0 = Math.max(target.left, pr.left);
-      const iy0 = Math.max(target.top, pr.top);
-      const ix1 = Math.min(target.right, pr.right);
-      const iy1 = Math.min(target.bottom, pr.bottom);
-      if (ix1 - ix0 < 2 || iy1 - iy0 < 2) continue;
-      const canvas = pageDiv.querySelector('.canvasWrapper canvas') || pageDiv.querySelector('canvas');
-      list.push({
-        page: Number(pageDiv.dataset.pageNumber) || S.page,
-        pr,
-        canvas,
-        ix0,
-        iy0,
-        ix1,
-        iy1,
-        area: (ix1 - ix0) * (iy1 - iy0),
-      });
-    }
-    return list;
-  };
-
-  let hits = collectHits();
-  if (hits.length && hits.some((h) => !h.canvas || !h.canvas.width)) {
-    pdfViewer.forceRendering();
-    for (let i = 0; i < 10; i += 1) {
-      await new Promise((r) => setTimeout(r, 60));
-      hits = collectHits();
-      if (hits.every((h) => h.canvas && h.canvas.width)) break;
-    }
-  }
-  hits = hits.filter((h) => h.canvas && h.canvas.width && h.canvas.height);
-  if (!hits.length) return null;
-
-  const bx0 = Math.min(...hits.map((h) => h.ix0));
-  const by0 = Math.min(...hits.map((h) => h.iy0));
-  const bx1 = Math.max(...hits.map((h) => h.ix1));
-  const by1 = Math.max(...hits.map((h) => h.iy1));
-  const bw = bx1 - bx0;
-  const bh = by1 - by0;
-  if (bw < 4 || bh < 4) return null;
-
-  const maxDpr = Math.max(...hits.map((h) => h.canvas.width / Math.max(1, h.pr.width)), window.devicePixelRatio || 2);
-  const scale = Math.min(Math.min(2.5, Math.max(1.5, maxDpr)), 1600 / Math.max(bw, bh));
-  const out = document.createElement('canvas');
-  out.width = Math.max(1, Math.round(bw * scale));
-  out.height = Math.max(1, Math.round(bh * scale));
-  const ctx = out.getContext('2d');
-  ctx.fillStyle = '#f3f4f6';
-  ctx.fillRect(0, 0, out.width, out.height);
-
-  for (const h of hits) {
-    const sx = ((h.ix0 - h.pr.left) / h.pr.width) * h.canvas.width;
-    const sy = ((h.iy0 - h.pr.top) / h.pr.height) * h.canvas.height;
-    const sw = ((h.ix1 - h.ix0) / h.pr.width) * h.canvas.width;
-    const sh = ((h.iy1 - h.iy0) / h.pr.height) * h.canvas.height;
-    const dx = (h.ix0 - bx0) * scale;
-    const dy = (h.iy0 - by0) * scale;
-    const dw = (h.ix1 - h.ix0) * scale;
-    const dh = (h.iy1 - h.iy0) * scale;
-    ctx.drawImage(h.canvas, sx, sy, sw, sh, dx, dy, dw, dh);
-  }
-
-  const main = [...hits].sort((a, b) => b.area - a.area)[0];
-  const pages = [...new Set(hits.map((h) => h.page))].sort((a, b) => a - b);
-  const pageText = pages.length > 1 ? `Pages ${pages[0]}–${pages[pages.length - 1]}` : `Page ${main.page}`;
-  const rects = cropRect ? [[
-    Math.round(clamp((main.ix0 - main.pr.left) / main.pr.width, 0, 1) * 10000) / 10000,
-    Math.round(clamp((main.iy0 - main.pr.top) / main.pr.height, 0, 1) * 10000) / 10000,
-    Math.round(clamp((main.ix1 - main.ix0) / main.pr.width, 0, 1) * 10000) / 10000,
-    Math.round(clamp((main.iy1 - main.iy0) / main.pr.height, 0, 1) * 10000) / 10000,
-  ]] : [];
-  return {
-    page: main.page,
-    rects,
-    label: `${cropRect ? 'Cropped region' : 'Visible region'} · ${pageText}`,
-    dataUrl: out.toDataURL('image/png'),
-  };
-}
-
-let cropOrigin = null;
-function startCropCapture() {
-  if (!S.pdf) return;
-  S.cropping = true;
-  $('composer').classList.add('hidden');
-  $('crop-box').classList.add('hidden');
-  $('crop-overlay').classList.remove('hidden');
-}
-
-function stopCropCapture(restoreComposer = true) {
-  if (!S.cropping) return;
-  S.cropping = false;
-  cropOrigin = null;
-  $('crop-overlay').classList.add('hidden');
-  $('crop-box').classList.add('hidden');
-  if (restoreComposer && S.doc) openComposer();
-}
-
-const cropOverlay = $('crop-overlay');
-const cropBox = $('crop-box');
-cropOverlay.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
-  e.preventDefault();
-  cropOverlay.setPointerCapture(e.pointerId);
-  const st = $('stage').getBoundingClientRect();
-  cropOrigin = { x: e.clientX, y: e.clientY, st };
-  cropBox.style.cssText = `left:${e.clientX - st.left}px;top:${e.clientY - st.top}px;width:0;height:0`;
-  cropBox.classList.remove('hidden');
-});
-cropOverlay.addEventListener('pointermove', (e) => {
-  if (!cropOrigin) return;
-  const { x, y, st } = cropOrigin;
-  const x0 = Math.min(x, e.clientX) - st.left;
-  const y0 = Math.min(y, e.clientY) - st.top;
-  const w = Math.abs(e.clientX - x);
-  const h = Math.abs(e.clientY - y);
-  cropBox.style.cssText = `left:${x0}px;top:${y0}px;width:${w}px;height:${h}px`;
-});
-cropOverlay.addEventListener('pointerup', async (e) => {
-  if (!cropOrigin) return;
-  const { x, y } = cropOrigin;
-  const rect = { left: Math.min(x, e.clientX), top: Math.min(y, e.clientY), right: Math.max(x, e.clientX), bottom: Math.max(y, e.clientY) };
-  stopCropCapture(false);
-  if (rect.right - rect.left >= 12 && rect.bottom - rect.top >= 12) {
-    const cap = await capturePdfRegion(rect);
-    if (cap) setCapture(cap);
-    else toast('Selected area is outside the page');
-  }
-  openComposer();
-});
-
-async function ask(question, quote, capture = null) {
-  if (!S.doc) {
-    toast('Open a PDF first');
-    return false;
-  }
-  const { pdf, doc } = S;
-  const q = quote || null;
-  const hostCanSend = Boolean(
-    (S.cid && window.sidecar?.agent?.sendMessage) || window.sidecar?.agent?.startConversation,
-  );
-  let r;
-  try {
-    r = await api('/api/qa/create', {
-      doc: S.doc.id,
-      page: q?.page || capture?.page || S.page || 1,
-      quote: q?.quote || '',
-      prefix: q?.prefix || '',
-      suffix: q?.suffix || '',
-      rects: q?.rects?.length ? q.rects : (capture?.rects || []),
-      image: capture?.dataUrl || '',
-      question,
-      cid: S.cid,
-      standalone: !hostCanSend,
-    });
-  } catch (err) {
-    toast(`Failed to record question: ${err.message}`);
-    return false;
-  }
-  if (S.pdf === pdf) {
-    upsertLocal(r.item);
-    if (r.sig) S.sig = r.sig;
-    afterItemsChanged();
-  }
-  if (!hostCanSend) {
-    try {
-      await navigator.clipboard.writeText(r.message);
-      toast('Question saved & copied! Paste (⌘V) into Claude Desktop or DeepSeek Harness', 4500);
-    } catch {
-      toast('Question queued! Ask your agent in Claude Desktop or DeepSeek Harness to answer it', 4500);
-    }
-    return true;
-  }
-  try {
-    if (S.cid && window.sidecar?.agent?.sendMessage) {
-      await window.sidecar.agent.sendMessage(r.message, S.cid);
-    } else if (window.sidecar?.agent?.startConversation) {
-      await window.sidecar.agent.startConversation(r.message, `PDF: ${doc.name}`);
-    }
-  } catch (err) {
-    try {
-      if (S.pdf === pdf) await removeItem(r.item.id);
-      else await api('/api/annot/delete', { doc: doc.id, id: r.item.id });
-    } catch {}
-    if (S.pdf === pdf) afterItemsChanged();
-    toast(`Send failed: ${err.message}`);
-    return false;
-  }
-  toast(S.cid ? 'Sent to chat — answer will auto-save to Q&A' : 'Started new conversation');
-  return true;
-}
-
-function composerOpen() {
-  return !$('composer').classList.contains('hidden');
-}
-
-function openComposer() {
-  if (!S.doc) {
-    toast('Open a PDF first');
-    return;
-  }
-  hideSelToolbar();
-  $('composer').classList.remove('hidden');
-  document.body.classList.add('composer-open');
-  autoresize();
-  chatInput.focus();
-  setTimeout(() => chatInput.focus(), 0);
-}
-
-/** Hides the composer; the draft, quote and capture stay for next time. */
-function closeComposer() {
-  $('composer').classList.add('hidden');
-  document.body.classList.remove('composer-open');
-  if (document.activeElement === chatInput) chatInput.blur();
-  container.focus({ preventScroll: true });
-}
-
-async function submitComposer() {
-  const rawText = chatInput.value.trim();
-  if ((!rawText && !S.capture) || !S.doc) return;
-  const text = rawText || 'Please explain what is shown in this captured region.';
-  const quote = S.quote;
-  const capture = S.capture;
-  chatInput.value = '';
-  setQuote(null);
-  setCapture(null);
-  autoresize();
-  const pdf = S.pdf;
-  const ok = await ask(text, quote, capture);
-  if (S.pdf !== pdf) return;
-  if (ok) {
-    closeComposer();
-  } else {
-    chatInput.value = rawText;
-    setQuote(quote);
-    setCapture(capture);
-    autoresize();
-  }
-}
-
-chatInput.addEventListener('input', autoresize);
-chatInput.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
-    submitComposer();
-  }
-});
-$('chat-send').addEventListener('click', submitComposer);
-$('btn-capture').addEventListener('click', async () => {
-  if (!S.doc) return toast('Open a PDF first');
-  const cap = await capturePdfRegion(null);
-  if (!cap) return toast('No rendered PDF page in view');
-  setCapture(cap);
-  chatInput.focus();
-});
-$('shot-crop').addEventListener('click', startCropCapture);
-$('shot-clear').addEventListener('click', () => {
-  setCapture(null);
-  chatInput.focus();
-});
-$('quote-clear').addEventListener('click', () => {
-  setQuote(null);
-  chatInput.focus();
-});
-$('ask-fab').addEventListener('click', () => (composerOpen() ? closeComposer() : openComposer()));
-document.addEventListener('pointerdown', (e) => {
-  if (!composerOpen() || S.cropping || e.target.closest?.('#composer, #ask-fab, #sel-toolbar, #hl-popover, #drawer, #crop-overlay')) return;
-  if (!chatInput.value.trim() && !S.quote && !S.capture) closeComposer();
-}, true);
+$('btn-export').addEventListener('click', () => exportNotes('markdown', 'typora'));
+$('btn-export-pdf').addEventListener('click', () => exportNotes('annotated_pdf', 'finder'));
 
 // ---------------------------------------------------------------------------
 // toolbar controls, find, keyboard
 // ---------------------------------------------------------------------------
 
-$('btn-prev').addEventListener('click', () => S.pdf && pdfViewer.previousPage());
-$('btn-next').addEventListener('click', () => S.pdf && pdfViewer.nextPage());
 $('btn-zoom-in').addEventListener('click', () => zoomBy(1.15));
 $('btn-zoom-out').addEventListener('click', () => zoomBy(1 / 1.15));
 $('btn-zoom-mode').addEventListener('click', () => setZoomMode(S.zoomMode === 'page-width' ? 'page-fit' : 'page-width'));
@@ -2379,7 +3202,7 @@ pageInput.addEventListener('focus', () => pageInput.select());
 pageInput.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
-    goToPage(parseInt(pageInput.value, 10));
+    goToPage(parseInt(pageInput.value, 10), { recordHistory: true });
     pageInput.blur();
   } else if (e.key === 'Escape') {
     pageInput.blur();
@@ -2403,6 +3226,7 @@ function closeFind() {
   container.focus({ preventScroll: true });
 }
 
+let findStartPos = null;
 function dispatchFind(type, findPrevious = false) {
   const query = $('find-input').value;
   if (!query.trim()) {
@@ -2410,6 +3234,7 @@ function dispatchFind(type, findPrevious = false) {
     eventBus.dispatch('findbarclose', { source: window });
     return;
   }
+  findStartPos = currentScrollPos();
   eventBus.dispatch('find', {
     source: window,
     type,
@@ -2444,14 +3269,35 @@ $('find-next').addEventListener('click', () => dispatchFind('again', false));
 $('find-close').addEventListener('click', closeFind);
 eventBus.on('updatefindmatchescount', ({ matchesCount }) => showFindCount(matchesCount));
 eventBus.on('updatefindcontrolstate', ({ state, matchesCount }) => {
-  if (state === pdfjsViewer.FindState.NOT_FOUND) $('find-count').textContent = '0 results';
-  else showFindCount(matchesCount);
+  if (state === pdfjsViewer.FindState.NOT_FOUND) {
+    $('find-count').textContent = T().noResults;
+  } else {
+    showFindCount(matchesCount);
+    if (findStartPos && findStartPos.page !== S.page) {
+      pushNavHistory(findStartPos);
+      findStartPos = null;
+    }
+  }
 });
 
 function closeTopmost() {
   if (!$('modal').classList.contains('hidden')) return false;
-  if (S.cropping) {
-    stopCropCapture(true);
+  if (areaDrag) {
+    areaDrag = null;
+    $('crop-overlay').classList.add('hidden');
+    $('crop-box').classList.add('hidden');
+    return true;
+  }
+  if (areaDraft) {
+    cancelAreaDraft();
+    return true;
+  }
+  if (!$('ctx-preview').classList.contains('hidden')) {
+    $('ctx-preview').classList.add('hidden');
+    return true;
+  }
+  if (!$('offset-popover').classList.contains('hidden')) {
+    $('offset-popover').classList.add('hidden');
     return true;
   }
   if (!$('hl-popover').classList.contains('hidden')) {
@@ -2471,21 +3317,26 @@ function closeTopmost() {
     closeFloating();
     return true;
   }
-  if (composerOpen()) {
-    closeComposer();
-    return true;
-  }
   if (!$('findbar').classList.contains('hidden')) {
     closeFind();
     return true;
   }
-  if (drawerOpen()) {
+  if (drawerOpen() && !stage.classList.contains('wide')) {
     closeDrawer();
+    return true;
+  }
+  if (S.areaMode) {
+    setAreaMode(false);
+    toast(T().areaOff);
     return true;
   }
   if (S.pen) {
     setPen(false);
-    toast('Highlighter pen OFF');
+    toast(T().penOff);
+    return true;
+  }
+  if (drawerOpen()) {
+    closeDrawer();
     return true;
   }
   return false;
@@ -2500,11 +3351,24 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     e.stopPropagation();
   };
+  if (mod && !e.altKey && !e.shiftKey && key === '[') {
+    stop();
+    navBack();
+    return;
+  }
+  if (mod && !e.altKey && !e.shiftKey && key === ']') {
+    stop();
+    navForward();
+    return;
+  }
   if (mod && !e.altKey && !e.shiftKey && key === 'e') {
     stop();
     if (S.pen) {
       setPen(false);
-      toast('Highlighter pen OFF');
+      toast(T().penOff);
+    } else if (S.areaMode) {
+      setAreaMode(false);
+      toast(T().areaOff);
     }
     return;
   }
@@ -2548,9 +3412,9 @@ window.addEventListener('keydown', (e) => {
   } else if (key === 'h') {
     stop();
     togglePen();
-  } else if (e.key === '/') {
+  } else if (key === 'a') {
     stop();
-    openComposer();
+    toggleAreaMode();
   } else if (key === 'n') {
     stop();
     openPageNote();
@@ -2561,7 +3425,6 @@ window.addEventListener('keydown', (e) => {
 // drag & drop
 // ---------------------------------------------------------------------------
 
-const stage = $('stage');
 let dragDepth = 0;
 const hasFiles = (e) => [...(e.dataTransfer?.types || [])].some((t) => t === 'Files' || t === 'text/uri-list');
 
@@ -2594,7 +3457,7 @@ stage.addEventListener('drop', async (e) => {
     const f = [...(e.dataTransfer.files || [])].find((x) => /\.pdf$/i.test(x.name) || x.type === 'application/pdf');
     if (!f) return toast('Only PDF files are supported');
     if (f.size > 300 * 1024 * 1024) return toast('File too large (over 300 MB)');
-    showLoading(`Importing ${f.name}…`);
+    showLoading(T().importing(f.name));
     const data = await new Promise((resolve, reject) => {
       const fr = new FileReader();
       fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
@@ -2603,50 +3466,127 @@ stage.addEventListener('drop', async (e) => {
     });
     const r = await api('/api/upload', { name: f.name, data });
     hideLoading();
-    toast('Saved a copy to Imported PDFs');
     await openDoc(r.doc);
   } catch (err) {
     hideLoading();
-    toast(`Failed to open: ${err.message}`);
+    toast(err.message);
   }
 });
 
 // ---------------------------------------------------------------------------
-// state for the MCP tools + polling
+// state reporting (focus-protected selection + active_context) & polling
 // ---------------------------------------------------------------------------
 
 let stateTimer = 0;
 let lastSelection = null;
-function reportState() {
-  clearTimeout(stateTimer);
-  stateTimer = setTimeout(() => {
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && selectionInViewer()) {
-      const node = sel.getRangeAt(0).startContainer;
-      const pageDiv = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.('.page');
-      lastSelection = {
-        page: Number(pageDiv?.dataset.pageNumber) || S.page,
-        text: cleanQuote(sel.toString()),
-        at: new Date().toISOString(),
+
+async function sendStateNow({ sendActiveContext = false, includeImageUpload = false } = {}) {
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed && selectionInViewer()) {
+    const node = sel.getRangeAt(0).startContainer;
+    const pageDiv = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.('.page');
+    const sp = Number(pageDiv?.dataset.pageNumber) || S.page;
+    lastSelection = {
+      page: sp,
+      book_page: bookPageFor(sp),
+      text: cleanQuote(sel.toString()),
+      at: new Date().toISOString(),
+    };
+  } else if (sel && sel.isCollapsed && document.hasFocus()) {
+    // Only clear unpinned selection when user actively collapses inside focused reader;
+    // clicking outside onto host's Ask anything keeps `lastSelection` alive!
+    lastSelection = null;
+  }
+
+  const payload = {
+    cid: S.cid,
+    doc: S.doc?.id || '',
+    page: S.page,
+    book_page: bookPageFor(S.page),
+    pdf_offset: Number(S.doc?.pdf_offset) || 0,
+    visible: S.pdf ? visiblePages() : [],
+    selection: lastSelection,
+  };
+
+  if (sendActiveContext) {
+    if (!S.activeContext) {
+      payload.active_context = null;
+    } else {
+      const ac = S.activeContext;
+      payload.active_context = {
+        kind: ac.kind,
+        doc_id: ac.doc_id || S.doc?.id || '',
+        page: ac.page,
+        book_page: bookPageFor(ac.page),
+        quote: ac.quote || '',
+        ...(ac.bbox ? { bbox: ac.bbox } : {}),
+        ...(ac.image ? { image: ac.image } : {}),
+        ...(includeImageUpload && ac.dataUrl ? { image_data_url: ac.dataUrl } : {}),
+        updated_at: ac.updated_at,
       };
-    } else if (sel && sel.isCollapsed && document.hasFocus()) {
-      lastSelection = null;
     }
-    api('/api/state', {
-      cid: S.cid,
-      doc: S.doc?.id || '',
-      page: S.page,
-      visible: S.pdf ? visiblePages() : [],
-      selection: lastSelection,
-      quote: S.quote ? { page: S.quote.page, text: S.quote.quote } : null,
-    }).catch(() => {});
-  }, 350);
+  }
+  await api('/api/state', payload).catch(() => {});
+}
+
+function reportState({ immediate = false, sendActiveContext = false, includeImageUpload = false } = {}) {
+  clearTimeout(stateTimer);
+  if (immediate) return sendStateNow({ sendActiveContext, includeImageUpload });
+  stateTimer = setTimeout(() => {
+    sendStateNow({ sendActiveContext, includeImageUpload });
+  }, 250);
+  return undefined;
 }
 
 async function handleOpenRequest(req) {
   if (!req?.doc) return;
-  if (req.doc.missing) return toast(`File not found: ${req.doc.path}`);
+  if (req.doc.missing) return toast(`${T().fileMoved}: ${req.doc.path}`);
   await openDoc(req.doc, { page: req.page || 0 });
+}
+
+async function handleNavRequest(req) {
+  if (!req) return;
+  if (req.doc_id && (!S.doc || req.doc_id !== S.doc.id)) {
+    try {
+      await openDocById(req.doc_id, req.page || 1);
+    } catch {
+      return;
+    }
+  }
+  if (!S.pdf) return;
+  const targetPage = clamp(req.page || S.page || 1, 1, S.pages);
+  pushNavHistory();
+  pdfViewer.currentPageNumber = targetPage;
+
+  // Wait briefly for page & textLayer to render, then scroll & show 3.5s spotlight
+  const locateAndFlash = (attempt = 0) => {
+    const div = pageView(targetPage)?.div;
+    if (!div && attempt < 15) {
+      setTimeout(() => locateAndFlash(attempt + 1), 80);
+      return;
+    }
+    if (!div) return;
+
+    let rects = null;
+    if (Array.isArray(req.bbox) && req.bbox.length === 4) {
+      rects = [req.bbox];
+    } else if (req.quote) {
+      const tl = div.querySelector(':scope > .textLayer') || div.querySelector(':scope > .pr-ocr-layer');
+      if (tl && tl.textContent) {
+        rects = locateQuote(tl, div, req.quote);
+      } else if (attempt < 15) {
+        setTimeout(() => locateAndFlash(attempt + 1), 100);
+        return;
+      }
+    }
+    if (!rects || !rects.length) {
+      rects = [[0.06, 0.06, 0.88, 0.14]];
+    }
+    const top = div.offsetTop + Math.min(...rects.map((r) => r[1])) * div.clientHeight;
+    container.scrollTo({ top: Math.max(0, top - container.clientHeight * 0.28), behavior: 'smooth' });
+    if (req.spotlight !== false) showSpotlight(targetPage, rects);
+  };
+  requestAnimationFrame(() => locateAndFlash(0));
 }
 
 let bootUi = '';
@@ -2659,7 +3599,7 @@ async function poll() {
     const r = await api('/api/poll', { doc: S.doc?.id || '', sig });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
-      else if (r.uiVersion !== bootUi && !chatInput.value.trim() && !S.popId) {
+      else if (r.uiVersion !== bootUi && !S.popId) {
         location.reload();
         return;
       }
@@ -2668,17 +3608,28 @@ async function poll() {
       S.openSeq = r.openRequest.seq;
       await handleOpenRequest(r.openRequest);
     }
-    if (S.pdf !== pdf || S.sig !== sig) return;
+    if (r.navRequest && r.navRequest.seq > S.navSeq) {
+      S.navSeq = r.navRequest.seq;
+      await handleNavRequest(r.navRequest);
+    }
+    if (S.pdf !== pdf) return;
+    if (r.doc && S.doc && r.doc.id === S.doc.id) {
+      const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
+      S.doc = { ...S.doc, ...r.doc };
+      if (offsetChanged) {
+        updatePageUI();
+        renderContextChip();
+        if (drawerOpen()) renderDrawer();
+      }
+    }
+    if (S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
-      const wasPending = new Set(S.items.filter((x) => x.kind === 'qa' && x.answer_status === 'pending').map((x) => x.id));
       S.items = r.items;
       S.sig = r.sig;
       afterItemsChanged();
-      const answered = S.items.filter((x) => wasPending.has(x.id) && x.answer_status === 'done');
-      if (answered.length) toast(`Saved answer to Q&A: ${answered[0].question.slice(0, 28)}`);
     }
   } catch {
-    // backend restarting — try again next tick
+    // backend restarting — retry next tick
   } finally {
     polling = false;
   }
@@ -2692,7 +3643,8 @@ async function boot() {
   loadPrefs();
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);
-  updateDocUI();
+  syncResponsiveLayout();
+  applyI18n();
   try {
     await loadLibrary();
   } catch {}
@@ -2703,6 +3655,7 @@ async function boot() {
     const r = await api('/api/poll', {});
     const req = r.openRequest;
     S.openSeq = req?.seq || 0;
+    S.navSeq = r.navRequest?.seq || 0;
     bootUi = r.uiVersion || '';
     if (req && !file && !docParam && Date.now() - req.seq < 10000) await handleOpenRequest(req);
   } catch {}
@@ -2710,7 +3663,7 @@ async function boot() {
     if (!S.doc && file) await openPath(file, pageParam);
     else if (!S.doc && docParam) await openDocById(docParam, pageParam);
   } catch (err) {
-    toast(`Failed to open: ${err.message}`);
+    toast(err.message);
   }
   if (!S.doc) {
     const last = S.library.find((d) => !d.missing);

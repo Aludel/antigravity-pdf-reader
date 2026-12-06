@@ -1,20 +1,24 @@
 /**
- * Node.js test suite (`npm test` / `node --test`) for `@aludel/pdf-reader`.
+ * Node.js test suite (`npm test` / `node --test`) for `@aludel/pdf-reader` v2.
  *
  * Verifies:
- *   1. All 11 MCP tools (`pdf_current`, `pdf_open`, `pdf_read`, `pdf_search`,
- *      `pdf_outline`, `pdf_page_image`, `pdf_notes`, `pdf_add_note`,
- *      `pdf_edit_note`, `pdf_save_answer`, `pdf_export_notes`) and their
- *      explicit 4-hint annotations across `server/mcp_server.py` and `manifest.json`.
- *   2. Storage & Markdown rendering parity (`sidecars/reader/lib/store.mjs` vs `server/mcp_server.py`).
- *   3. Standalone HTTP reader startup self-test (`sidecars/reader/main.mjs --standalone --self-test`).
- *   4. DeepSeek Harness (`dsh`) Cordis plugin entry (`integrations/deepseek-harness/index.mjs`).
- *   5. Python `unittest` suite (`tests/test_mcp_server.py`) when Python + dependencies are installed.
+ *   1. All 14 MCP tools and their explicit 4-hint annotations across
+ *      `server/mcp_server.py` and `manifest.json`.
+ *   2. Version sync, packaging metadata (`pyproject.toml`, `server.json`, `README.md`),
+ *      and `skills/pdf-reader/SKILL.md` == `.agents/skills/pdf-reader/SKILL.md`.
+ *   3. Removal of legacy `store.mjs`, `transcript.mjs`, `#composer`, and `#ask-fab`,
+ *      plus `node --check` syntax checks on `sidecars/reader/main.mjs` and `app.js`.
+ *   4. Standalone HTTP reader startup self-test (`sidecars/reader/main.mjs --standalone --self-test`).
+ *   5. End-to-end roundtrip: `main.mjs` standalone HTTP + `pdf_store.py --stdio-worker`
+ *      <-> Python `mcp_server.py` (open, page offset, highlight, area note + PNG capture).
+ *   6. DeepSeek Harness (`dsh`) Cordis plugin entry (`integrations/deepseek-harness/index.mjs`).
+ *   7. Python `unittest` suite (`tests/test_mcp_server.py`) when Python + dependencies are installed.
  */
 
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -26,14 +30,17 @@ const ROOT = join(__dirname, '..');
 const EXPECTED_TOOLS = [
   'pdf_current',
   'pdf_open',
+  'pdf_navigate',
+  'pdf_set_page_offset',
   'pdf_read',
   'pdf_search',
   'pdf_outline',
   'pdf_page_image',
+  'pdf_crop_image',
+  'pdf_ocr',
   'pdf_notes',
   'pdf_add_note',
   'pdf_edit_note',
-  'pdf_save_answer',
   'pdf_export_notes',
 ];
 
@@ -44,7 +51,43 @@ const REQUIRED_HINTS = [
   'openWorldHint',
 ];
 
-test('manifest.json and server/mcp_server.py declare all 11 tools with 4 boolean hints', () => {
+// Minimal valid 1x1 transparent PNG (67 bytes)
+const TINY_PNG_B64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+function findPython(requiredImports) {
+  const pyCandidates = ['/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3', 'python3'];
+  return pyCandidates.find((bin) => {
+    const check = spawnSync(bin, ['-c', `import ${requiredImports}`], { stdio: 'ignore', timeout: 4000 });
+    return check.status === 0;
+  });
+}
+
+function httpRequest(port, path, headers, payload = null) {
+  return new Promise((resolve, reject) => {
+    const body = payload !== null ? JSON.stringify(payload) : null;
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path,
+        method: body !== null ? 'POST' : 'GET',
+        headers: body !== null ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...headers } : headers,
+        timeout: 8000,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf-8') }));
+      },
+    );
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+test('manifest.json and server/mcp_server.py declare all 14 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
   assert.deepEqual(manifestToolNames, EXPECTED_TOOLS);
@@ -52,7 +95,7 @@ test('manifest.json and server/mcp_server.py declare all 11 tools with 4 boolean
   const pySource = readFileSync(join(ROOT, 'server', 'mcp_server.py'), 'utf-8');
   for (const toolName of EXPECTED_TOOLS) {
     const fnPattern = new RegExp(
-      `@mcp\\.tool\\(\\s*annotations=\\{([\\s\\S]*?)\\}\\s*\\)\\s*def\\s+${toolName}\\b`,
+      `@mcp\\.tool\\(\\s*annotations=\\{([\\s\\S]*?)\\}\\s*\\)\\s*(?:async\\s+)?def\\s+${toolName}\\b`,
     );
     const match = pySource.match(fnPattern);
     assert.ok(match, `Expected @mcp.tool(annotations={...}) on ${toolName}`);
@@ -64,16 +107,25 @@ test('manifest.json and server/mcp_server.py declare all 11 tools with 4 boolean
   }
 });
 
-test('PRIVACY.md, SECURITY.md, LICENSE, and pyproject.toml exist and match version', () => {
+test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.json, and README.md', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
   const plugin = JSON.parse(readFileSync(join(ROOT, 'plugin.json'), 'utf-8'));
+  const claudePlugin = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf-8'));
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   assert.equal(pkg.version, plugin.version);
+  assert.equal(pkg.version, claudePlugin.version);
   assert.equal(pkg.version, manifest.version);
 
   for (const doc of ['PRIVACY.md', 'SECURITY.md', 'LICENSE', 'README.md', 'pyproject.toml', 'server.json']) {
     assert.ok(existsSync(join(ROOT, doc)), `${doc} should exist`);
   }
+
+  const pyproject = readFileSync(join(ROOT, 'pyproject.toml'), 'utf-8');
+  assert.match(pyproject, new RegExp(`version\\s*=\\s*"${pkg.version.replaceAll('.', '\\.')}"`));
+  for (const mod of ['mcp_server', 'pdf_store', 'pdf_layout', 'pdf_ocr_mac']) {
+    assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
+  }
+  assert.ok(!pyproject.includes('lib/*.mjs'), 'pyproject.toml should not reference removed lib/*.mjs');
 
   const serverJson = JSON.parse(readFileSync(join(ROOT, 'server.json'), 'utf-8'));
   assert.equal(serverJson.name, pkg.mcpName);
@@ -82,8 +134,28 @@ test('PRIVACY.md, SECURITY.md, LICENSE, and pyproject.toml exist and match versi
   for (const p of serverJson.packages) {
     assert.equal(p.version, pkg.version);
   }
+
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf-8');
   assert.ok(readme.includes(`mcp-name: ${serverJson.name}`), 'README.md must include mcp-name marker for PyPI verification');
+
+  const skillA = readFileSync(join(ROOT, 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
+  const skillB = readFileSync(join(ROOT, '.agents', 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
+  assert.equal(skillA, skillB, 'skills/pdf-reader/SKILL.md and .agents/skills/pdf-reader/SKILL.md must be identical');
+});
+
+test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and JS passes node --check', () => {
+  assert.ok(!existsSync(join(ROOT, 'sidecars', 'reader', 'lib', 'store.mjs')), 'store.mjs must be deleted');
+  assert.ok(!existsSync(join(ROOT, 'sidecars', 'reader', 'lib', 'transcript.mjs')), 'transcript.mjs must be deleted');
+
+  const html = readFileSync(join(ROOT, 'sidecars', 'reader', 'index.html'), 'utf-8');
+  assert.doesNotMatch(html, /id=["']composer["']/, 'index.html must not contain #composer');
+  assert.doesNotMatch(html, /id=["']ask-fab["']/, 'index.html must not contain #ask-fab');
+  assert.doesNotMatch(html, /id=["']chat-input["']/, 'index.html must not contain #chat-input');
+
+  for (const rel of ['sidecars/reader/main.mjs', 'sidecars/reader/app.js']) {
+    const chk = spawnSync(process.execPath, ['--check', join(ROOT, rel)], { encoding: 'utf-8', timeout: 8000 });
+    assert.equal(chk.status, 0, `node --check failed for ${rel}:\n${chk.stderr}`);
+  }
 });
 
 test('DeepSeek Harness Cordis plugin entry registers pdf-reader skill cleanly', async () => {
@@ -128,92 +200,179 @@ test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test',
   }
 });
 
-test('Node store.mjs and Python mcp_server.py render identical Markdown output', async (t) => {
-  const tmp = mkdtempSync(join(tmpdir(), 'pdf-reader-parity-'));
+test('main.mjs standalone HTTP + pdf_store.py --stdio-worker roundtrips identically with mcp_server.py', async (t) => {
+  const py = findPython('pymupdf, pydantic');
+  if (!py) {
+    t.skip('Python with pymupdf + pydantic not available in this environment');
+    return;
+  }
+
+  const tmp = mkdtempSync(join(tmpdir(), 'pdf-reader-e2e-http-'));
+  const notesDir = join(tmp, 'notes');
+  const runDir = join(tmp, 'run');
+  const pdfPath = join(tmp, 'sample.pdf');
+  let child = null;
+
   try {
-    process.env.PDF_READER_NOTES_DIR = join(tmp, 'notes');
-    const store = await import(`../sidecars/reader/lib/store.mjs?t=${Date.now()}`);
-
-    const samplePayload = {
-      now: '2026-12-02T11:00:00+08:00',
-      user: 'Summary note preserved across syncs.',
-      doc: {
-        id: 'a1b2c3d4e5f6',
-        name: 'attention.pdf',
-        title: 'Attention Paper',
-        path: '/tmp/attention.pdf',
-        pages: 12,
-      },
-      items: [
-        {
-          id: 'hl_20261202_110000_aa11',
-          kind: 'highlight',
-          page: 3,
-          color: 'yellow',
-          quote: 'Scaled Dot-Product Attention',
-          comment: 'Key mechanism',
-          rects: [[0.1, 0.2, 0.5, 0.03]],
-          created_at: '2026-12-02T11:00:00+08:00',
-        },
-        {
-          id: 'nt_20261202_110100_bb22',
-          kind: 'note',
-          page: 3,
-          comment: 'Compare complexity with recurrent layers.',
-          rects: [],
-          created_at: '2026-12-02T11:01:00+08:00',
-        },
-        {
-          id: 'qa_20261202_110200_cc33',
-          kind: 'qa',
-          page: 4,
-          quote: 'MultiHead(Q, K, V)',
-          question: 'Why multiple heads?',
-          answer: 'Each head attends to a distinct representation subspace.',
-          answer_status: 'done',
-          rects: [],
-          created_at: '2026-12-02T11:02:00+08:00',
-        },
+    // 1. Build a small 2-page PDF via PyMuPDF
+    const mkPdf = spawnSync(
+      py,
+      [
+        '-c',
+        `import pymupdf, sys
+doc = pymupdf.open()
+p1 = doc.new_page(width=595, height=842)
+p1.insert_text((72, 100), "Scaled dot-product attention is fundamental.", fontsize=12)
+p2 = doc.new_page(width=595, height=842)
+p2.insert_text((72, 100), "Second page text.", fontsize=12)
+doc.save(sys.argv[1])
+doc.close()`,
+        pdfPath,
       ],
-    };
-
-    const nodeMd = store.renderMarkdown(
-      samplePayload.doc,
-      samplePayload.items,
-      samplePayload.user,
-      new Date(samplePayload.now),
+      { encoding: 'utf-8', timeout: 8000 },
     );
+    assert.equal(mkPdf.status, 0, `Failed to build sample PDF: ${mkPdf.stderr}`);
 
-    const payloadPath = join(tmp, 'payload.json');
-    writeFileSync(payloadPath, JSON.stringify(samplePayload), 'utf-8');
-
-    const pyCandidates = ['/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3', 'python3'];
-    const py = pyCandidates.find((bin) => {
-      const check = spawnSync(bin, ['-c', 'import pydantic'], { stdio: 'ignore', timeout: 3000 });
-      return check.status === 0;
+    // 2. Launch standalone reader HTTP server
+    child = spawn(process.execPath, [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone'], {
+      env: {
+        ...process.env,
+        PDF_READER_NOTES_DIR: notesDir,
+        PDF_READER_RUN_DIR: runDir,
+        PDF_READER_PYTHON: py,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (!py) {
-      t.skip('Python with pydantic not available in this environment');
-      return;
-    }
 
-    const pyRender = spawnSync(py, [join(ROOT, 'server', 'mcp_server.py'), '--render-json', payloadPath], {
-      encoding: 'utf-8',
-      timeout: 8000,
+    const url = await new Promise((resolve, reject) => {
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => reject(new Error(`Timed out waiting for standalone server.\nstdout=${stdout}\nstderr=${stderr}`)), 10000);
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf-8');
+        const m = stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[0]);
+        }
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf-8');
+      });
+      child.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`standalone server exited early (${code}): ${stderr}`));
+      });
     });
-    assert.equal(pyRender.status, 0, pyRender.stderr);
-    assert.equal(pyRender.stdout, nodeMd);
+
+    const port = Number(new URL(url).port);
+
+    // 3. Fetch auth token from /preload.js
+    const preloadRes = await httpRequest(port, '/preload.js', {});
+    assert.equal(preloadRes.status, 200);
+    const tokenMatch = preloadRes.body.match(/'x-pdf-reader-token': '([a-f0-9]+)'/);
+    assert.ok(tokenMatch, 'Expected x-pdf-reader-token in /preload.js');
+    const headers = { 'x-pdf-reader-token': tokenMatch[1], Origin: url };
+
+    // 4. Open PDF via HTTP -> triggers lazy pdf_store.py --stdio-worker
+    const openRes = await httpRequest(port, '/api/open', headers, { path: pdfPath });
+    assert.equal(openRes.status, 200, openRes.body);
+    const doc = JSON.parse(openRes.body).doc;
+    assert.ok(doc && doc.id && doc.fp, 'Expected registered doc with id and fp');
+
+    // 5. Save page count + book page offset via /api/doc/meta
+    const metaRes = await httpRequest(port, '/api/doc/meta', headers, {
+      doc: doc.id,
+      fp: doc.fp,
+      pages: 2,
+      pdf_offset: 5,
+    });
+    assert.equal(metaRes.status, 200, metaRes.body);
+    assert.equal(JSON.parse(metaRes.body).ok, true);
+
+    // 6. Add highlight + area note via /api/annot/upsert
+    const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
+      doc: doc.id,
+      item: {
+        kind: 'highlight',
+        page: 1,
+        color: 'yellow',
+        quote: 'Scaled dot-product attention',
+        comment: 'Created via HTTP worker',
+        rects: [[0.1, 0.12, 0.5, 0.03]],
+      },
+    });
+    assert.equal(hlRes.status, 200, hlRes.body);
+    const hlItem = JSON.parse(hlRes.body).item;
+    assert.ok(hlItem.id.startsWith('hl_'));
+
+    const areaRes = await httpRequest(port, '/api/annot/upsert', headers, {
+      doc: doc.id,
+      item: {
+        kind: 'area',
+        page: 1,
+        color: 'blue',
+        rects: [[0.1, 0.2, 0.4, 0.2]],
+        comment: 'Area note via HTTP worker',
+      },
+      image_base64: TINY_PNG_B64,
+    });
+    assert.equal(areaRes.status, 200, areaRes.body);
+    const areaItem = JSON.parse(areaRes.body).item;
+    assert.ok(areaItem.id.startsWith('ar_'));
+    assert.ok(areaItem.image && areaItem.image.startsWith('.pdfnotes/captures/'));
+
+    // 7. Read back via Python mcp_server.py and verify exact parity
+    const pyCheck = spawnSync(
+      py,
+      [
+        '-c',
+        `import json, os, sys
+sys.path.insert(0, sys.argv[1])
+import mcp_server, pdf_store
+doc_id = sys.argv[2]
+outline = mcp_server.pdf_outline(doc=doc_id)
+notes = mcp_server.pdf_notes(doc=doc_id, include_native=False)
+doc = pdf_store.get_doc(doc_id)
+md_path = pdf_store.markdown_path(doc)
+md_text = md_path.read_text("utf-8") if md_path.exists() else ""
+print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], "md": md_text}))`,
+        join(ROOT, 'server'),
+        doc.id,
+      ],
+      {
+        env: {
+          ...process.env,
+          PDF_READER_NOTES_DIR: notesDir,
+          PDF_READER_RUN_DIR: runDir,
+        },
+        encoding: 'utf-8',
+        timeout: 10000,
+      },
+    );
+    assert.equal(pyCheck.status, 0, `Python read-back failed:\n${pyCheck.stderr}`);
+    const pyData = JSON.parse(pyCheck.stdout);
+    assert.equal(pyData.offset, 5);
+    assert.equal(pyData.items.length, 2);
+
+    const byId = Object.fromEntries(pyData.items.map((it) => [it.note_id || it.id, it]));
+    assert.equal(byId[hlItem.id].comment, 'Created via HTTP worker');
+    assert.equal(byId[areaItem.id].kind, 'area');
+    assert.equal(byId[areaItem.id].comment, 'Area note via HTTP worker');
+    assert.ok(existsSync(join(notesDir, byId[areaItem.id].image)), 'Area PNG capture file must exist on disk');
+    assert.ok(pyData.md.includes('Created via HTTP worker'), 'Markdown must include highlight comment');
+    assert.ok(pyData.md.includes('Area note via HTTP worker'), 'Markdown must include area comment');
+    assert.ok(pyData.md.includes(byId[areaItem.id].image), 'Markdown must link area capture image');
   } finally {
+    if (child && !child.killed) {
+      child.kill('SIGTERM');
+    }
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
 test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) => {
-  const pyCandidates = ['/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3', 'python3'];
-  const py = pyCandidates.find((bin) => {
-    const check = spawnSync(bin, ['-c', 'import mcp, pymupdf'], { stdio: 'ignore', timeout: 4000 });
-    return check.status === 0;
-  });
+  const py = findPython('mcp, pymupdf');
   if (!py) {
     t.skip('Python with mcp + pymupdf not installed in this environment');
     return;
@@ -221,7 +380,7 @@ test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) =>
 
   const run = spawnSync(py, ['-m', 'unittest', 'discover', '-s', join(ROOT, 'tests'), '-v'], {
     encoding: 'utf-8',
-    timeout: 30000,
+    timeout: 60000,
   });
   assert.equal(run.status, 0, `Python unittest failed:\n${run.stdout}\n${run.stderr}`);
 });
