@@ -25,7 +25,7 @@ classifiers = [
   "Topic :: Text Processing",
 ]
 dependencies = [
-  "mcp>=1.26.0",
+  "mcp>=1.26.0,<2",
   "pymupdf>=1.25.0",
 ]
 
@@ -44,8 +44,12 @@ Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
 "Privacy Policy" = "https://github.com/Aludel/antigravity-pdf-reader/blob/main/PRIVACY.md"
 
 [tool.setuptools]
-package-dir = { "" = "server" }
+package-dir = { "" = "server", antigravity_pdf_reader_assets = "sidecars/reader" }
+packages = ["antigravity_pdf_reader_assets"]
 py-modules = ["mcp_server"]
+
+[tool.setuptools.package-data]
+antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "lib/*.mjs", "vendor/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

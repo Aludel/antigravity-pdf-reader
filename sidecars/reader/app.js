@@ -341,7 +341,7 @@ eventBus.on('textlayerrendered', ({ pageNumber }) => {
 });
 
 const saveLastPage = debounce(() => {
-  if (S.doc) api('/api/doc/meta', { doc: S.doc.id, last_page: S.page }).catch(() => {});
+  if (S.doc) api('/api/doc/meta', { doc: S.doc.id, fp: S.doc.fp, last_page: S.page }).catch(() => {});
 }, 1500);
 
 function updatePageUI() {
@@ -584,7 +584,7 @@ async function pdfSource(doc, token) {
 
 async function openDoc(doc, { page = 0 } = {}) {
   if (!doc) return;
-  if (S.doc && S.pdf && doc.id === S.doc.id) {
+  if (S.doc && S.pdf && doc.id === S.doc.id && doc.fp === S.doc.fp) {
     if (page) goToPage(page);
     return;
   }
@@ -650,6 +650,8 @@ async function openDoc(doc, { page = 0 } = {}) {
     outline: null,
     initialPage: clamp(page || doc.last_page || 1, 1, pdf.numPages),
   });
+  lastSelection = null;
+  anchoring = new Set();
   S.unanchorable.clear();
   undoStack.length = 0;
   redoStack.length = 0;
@@ -667,15 +669,17 @@ async function openDoc(doc, { page = 0 } = {}) {
   } catch (err) {
     toast(`Failed to load notes: ${err.message}`);
   }
-  api('/api/doc/meta', { doc: doc.id, pages: pdf.numPages }).catch(() => {});
+  if (pdf !== S.pdf) return;
+  api('/api/doc/meta', { doc: doc.id, fp: doc.fp, pages: pdf.numPages }).catch(() => {});
   pdf.getMetadata().then(({ info }) => {
-    if (info?.Title) api('/api/doc/meta', { doc: doc.id, meta_title: String(info.Title) }).catch(() => {});
+    if (pdf === S.pdf && info?.Title) api('/api/doc/meta', { doc: doc.id, fp: doc.fp, meta_title: String(info.Title) }).catch(() => {});
   }).catch(() => {});
   pdf.getOutline().then((o) => {
+    if (pdf !== S.pdf) return;
     S.outline = o || [];
     if (drawerOpen() && S.drawerTab === 'toc') renderDrawer();
   }).catch(() => {
-    S.outline = [];
+    if (pdf === S.pdf) S.outline = [];
   });
   reportState();
   loadLibrary().catch(() => {});
@@ -720,11 +724,13 @@ function goToPage(n) {
 
 async function refreshItems() {
   if (!S.doc) return;
+  const { pdf, sig } = S;
   const r = await api('/api/doc', { doc: S.doc.id });
+  if (S.pdf !== pdf || S.sig !== sig) return;
   S.items = r.items || [];
   S.sig = r.sig || '';
   S.pendingQa = r.pendingQa || 0;
-  if (r.doc) S.doc = { ...S.doc, ...r.doc };
+  if (r.doc && r.doc.fp === S.doc.fp) S.doc = { ...S.doc, ...r.doc };
   afterItemsChanged();
 }
 
@@ -743,6 +749,9 @@ function itemById(id) {
 }
 
 function afterItemsChanged() {
+  for (const item of S.items) {
+    if (item.anchor_fp && item.anchor_fp !== S.doc?.fp) item.rects = [];
+  }
   renderAllHighlights();
   anchorAllRendered();
   updateCounts();
@@ -1025,7 +1034,7 @@ function locateQuote(tl, pageDiv, quote) {
   return rects.length ? rects : null;
 }
 
-const anchoring = new Set();
+let anchoring = new Set();
 function anchorPageItems(n) {
   if (!S.doc) return;
   const div = pageView(n)?.div;
@@ -1035,7 +1044,8 @@ function anchorPageItems(n) {
     && !(it.rects && it.rects.length) && String(it.quote || '').trim()
     && !anchoring.has(it.id) && !S.unanchorable.has(it.id));
   if (!todo.length) return;
-  const docId = S.doc.id;
+  const { doc, pdf } = S;
+  const pending = anchoring;
   for (const it of todo) {
     const rects = locateQuote(tl, div, it.quote);
     if (!rects) {
@@ -1043,13 +1053,16 @@ function anchorPageItems(n) {
       continue;
     }
     it.rects = rects;
-    anchoring.add(it.id);
-    api('/api/annot/upsert', { doc: docId, item: { id: it.id, rects } })
-      .then((r) => {
-        if (S.doc?.id === docId && r.sig) S.sig = r.sig;
+    it.anchor_fp = doc.fp;
+    pending.add(it.id);
+    api('/api/annot/anchor', { doc: doc.id, fp: doc.fp, id: it.id, rects })
+      .catch(() => {
+        if (S.pdf === pdf) {
+          S.unanchorable.add(it.id);
+          S.sig = '';
+        }
       })
-      .catch(() => {})
-      .finally(() => anchoring.delete(it.id));
+      .finally(() => pending.delete(it.id));
   }
   renderPageHighlights(n);
   if (drawerOpen()) renderDrawer();
@@ -1076,14 +1089,18 @@ function pushHistory(entry) {
 }
 
 async function saveItem(item) {
+  const pdf = S.pdf;
   const r = await api('/api/annot/upsert', { doc: S.doc.id, item });
+  if (S.pdf !== pdf) return null;
   upsertLocal(r.item);
   if (r.sig) S.sig = r.sig;
   return r.item;
 }
 
 async function removeItem(id) {
+  const pdf = S.pdf;
   const r = await api('/api/annot/delete', { doc: S.doc.id, id });
+  if (S.pdf !== pdf) return null;
   removeLocal(id);
   if (r.sig) S.sig = r.sig;
   return r.item;
@@ -1091,6 +1108,7 @@ async function removeItem(id) {
 
 async function applyHistory(entry, direction) {
   if (!S.doc) return;
+  const pdf = S.pdf;
   const forward = direction === 'redo';
   try {
     if (entry.type === 'create' || entry.type === 'delete') {
@@ -1098,6 +1116,7 @@ async function applyHistory(entry, direction) {
       for (const it of entry.items) {
         if (recreate) await saveItem(clone(it));
         else await removeItem(it.id);
+        if (S.pdf !== pdf) return;
       }
     } else if (entry.type === 'update') {
       await saveItem(clone(forward ? entry.after : entry.before));
@@ -1105,6 +1124,7 @@ async function applyHistory(entry, direction) {
   } catch (err) {
     toast(`Undo failed: ${err.message}`);
   }
+  if (S.pdf !== pdf) return;
   closePopover(false);
   afterItemsChanged();
 }
@@ -1112,7 +1132,9 @@ async function applyHistory(entry, direction) {
 async function undo() {
   const e = undoStack.pop();
   if (!e) return toast('Nothing to undo');
+  const pdf = S.pdf;
   await applyHistory(e, 'undo');
+  if (S.pdf !== pdf) return;
   redoStack.push(e);
   toast('Undone');
 }
@@ -1120,7 +1142,9 @@ async function undo() {
 async function redo() {
   const e = redoStack.pop();
   if (!e) return toast('Nothing to redo');
+  const pdf = S.pdf;
   await applyHistory(e, 'redo');
+  if (S.pdf !== pdf) return;
   undoStack.push(e);
   toast('Redone');
 }
@@ -1131,6 +1155,7 @@ async function createFromSelection(color, { withComment = false } = {}) {
   window.getSelection()?.removeAllRanges();
   hideSelToolbar();
   if (!parts.length) return;
+  const pdf = S.pdf;
   const created = [];
   for (const p of parts) {
     try {
@@ -1138,6 +1163,7 @@ async function createFromSelection(color, { withComment = false } = {}) {
     } catch (err) {
       toast(`Save failed: ${err.message}`);
     }
+    if (S.pdf !== pdf) return;
   }
   if (!created.length) return;
   pushHistory({ type: 'create', items: created.map(clone) });
@@ -1151,6 +1177,7 @@ async function updateItem(id, patch) {
   if (!before) return null;
   try {
     const after = await saveItem({ id, ...patch });
+    if (!after) return null;
     pushHistory({ type: 'update', before: clone(before), after: clone(after) });
     afterItemsChanged();
     return after;
@@ -1161,6 +1188,7 @@ async function updateItem(id, patch) {
 }
 
 async function deleteItems(ids) {
+  const pdf = S.pdf;
   const gone = [];
   for (const id of ids) {
     const it = itemById(id);
@@ -1171,6 +1199,7 @@ async function deleteItems(ids) {
     } catch (err) {
       toast(`Delete failed: ${err.message}`);
     }
+    if (S.pdf !== pdf) return;
   }
   if (gone.length) {
     pushHistory({ type: 'delete', items: gone });
@@ -1407,6 +1436,7 @@ async function savePageNote() {
   if (!text) return closePageNote();
   try {
     const it = await saveItem({ kind: 'note', page, comment: text });
+    if (!it) return;
     pushHistory({ type: 'create', items: [clone(it)] });
     afterItemsChanged();
     toast(`Saved note to page ${page}`);
@@ -2199,6 +2229,7 @@ async function ask(question, quote, capture = null) {
     toast('Open a PDF first');
     return false;
   }
+  const { pdf, doc } = S;
   const q = quote || null;
   const hostCanSend = Boolean(
     (S.cid && window.sidecar?.agent?.sendMessage) || window.sidecar?.agent?.startConversation,
@@ -2221,9 +2252,11 @@ async function ask(question, quote, capture = null) {
     toast(`Failed to record question: ${err.message}`);
     return false;
   }
-  upsertLocal(r.item);
-  if (r.sig) S.sig = r.sig;
-  afterItemsChanged();
+  if (S.pdf === pdf) {
+    upsertLocal(r.item);
+    if (r.sig) S.sig = r.sig;
+    afterItemsChanged();
+  }
   if (!hostCanSend) {
     try {
       await navigator.clipboard.writeText(r.message);
@@ -2237,13 +2270,14 @@ async function ask(question, quote, capture = null) {
     if (S.cid && window.sidecar?.agent?.sendMessage) {
       await window.sidecar.agent.sendMessage(r.message, S.cid);
     } else if (window.sidecar?.agent?.startConversation) {
-      await window.sidecar.agent.startConversation(r.message, `PDF: ${S.doc.name}`);
+      await window.sidecar.agent.startConversation(r.message, `PDF: ${doc.name}`);
     }
   } catch (err) {
     try {
-      await removeItem(r.item.id);
+      if (S.pdf === pdf) await removeItem(r.item.id);
+      else await api('/api/annot/delete', { doc: doc.id, id: r.item.id });
     } catch {}
-    afterItemsChanged();
+    if (S.pdf === pdf) afterItemsChanged();
     toast(`Send failed: ${err.message}`);
     return false;
   }
@@ -2286,7 +2320,9 @@ async function submitComposer() {
   setQuote(null);
   setCapture(null);
   autoresize();
+  const pdf = S.pdf;
   const ok = await ask(text, quote, capture);
+  if (S.pdf !== pdf) return;
   if (ok) {
     closeComposer();
   } else {
@@ -2610,11 +2646,7 @@ function reportState() {
 async function handleOpenRequest(req) {
   if (!req?.doc) return;
   if (req.doc.missing) return toast(`File not found: ${req.doc.path}`);
-  if (S.doc?.id === req.doc.id && S.pdf) {
-    if (req.page) goToPage(req.page);
-  } else {
-    await openDoc(req.doc, { page: req.page || 0 });
-  }
+  await openDoc(req.doc, { page: req.page || 0 });
 }
 
 let bootUi = '';
@@ -2623,7 +2655,8 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    const r = await api('/api/poll', { doc: S.doc?.id || '', sig: S.sig });
+    const { pdf, sig } = S;
+    const r = await api('/api/poll', { doc: S.doc?.id || '', sig });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
       else if (r.uiVersion !== bootUi && !chatInput.value.trim() && !S.popId) {
@@ -2635,6 +2668,7 @@ async function poll() {
       S.openSeq = r.openRequest.seq;
       await handleOpenRequest(r.openRequest);
     }
+    if (S.pdf !== pdf || S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
       const wasPending = new Set(S.items.filter((x) => x.kind === 'qa' && x.answer_status === 'pending').map((x) => x.id));
       S.items = r.items;

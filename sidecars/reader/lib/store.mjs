@@ -149,13 +149,42 @@ export function normalizeInputPath(input) {
   return p;
 }
 
-/** Document id: first 12 hex chars of sha1(first 256 KiB). Same as the Python side. */
 export function fingerprint(path) {
   const fd = openSync(path, 'r');
   try {
-    const buf = Buffer.alloc(262144);
+    const digest = createHash('sha256');
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let n;
+    while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) {
+      digest.update(buf.subarray(0, n));
+    }
+    return digest.digest('hex');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function matchDoc(docs, path, fp) {
+  const existing = docs.find((d) => d.path === path) || docs.find((d) => d.fp === fp);
+  if (existing) return existing;
+
+  // A legacy prefix is only a lookup hint. Verify the entire original before sharing notes.
+  const legacy = docs.filter((d) => d.fp?.length === 12 && d.path);
+  if (!legacy.length) return null;
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(262144);
     const n = readSync(fd, buf, 0, buf.length, 0);
-    return createHash('sha1').update(buf.subarray(0, n)).digest('hex').slice(0, 12);
+    const prefix = createHash('sha1').update(buf.subarray(0, n)).digest('hex').slice(0, 12);
+    for (const doc of legacy) {
+      if (doc.fp !== prefix) continue;
+      try {
+        if (fingerprint(doc.path) === fp) return doc;
+      } catch {
+        // A missing original cannot establish identity.
+      }
+    }
+    return null;
   } finally {
     closeSync(fd);
   }
@@ -175,16 +204,17 @@ function looksLikePdf(path) {
 export function loadLibrary() {
   const raw = readJson(LIBRARY_FILE, null);
   const docs = raw && raw.docs && typeof raw.docs === 'object' ? raw.docs : {};
-  return { version: 1, docs };
+  return { version: 1, docs, forgotten: raw?.forgotten || {} };
 }
 
 function saveLibrary(lib) {
-  writeJsonAtomic(LIBRARY_FILE, { version: 1, updated_at: localISO(), docs: lib.docs });
+  writeJsonAtomic(LIBRARY_FILE, { version: 1, updated_at: localISO(), docs: lib.docs, forgotten: lib.forgotten });
 }
 
 function uniqueMdName(lib, stem, id) {
   const base = sanitizeFileStem(stem);
   const used = new Set(Object.values(lib.docs).filter((d) => d.id !== id).map((d) => d.md_name));
+  for (const record of Object.values(lib.forgotten)) used.add(record.md_name);
   const name = `${base}.md`;
   return used.has(name) ? `${base} (${id.slice(0, 6)}).md` : name;
 }
@@ -201,11 +231,14 @@ export function registerDoc(inputPath, { touch = true } = {}) {
   return withLock(LIBRARY_FILE, () => {
     const lib = loadLibrary();
     const all = Object.values(lib.docs);
-    let doc = all.find((d) => d.path === p) || all.find((d) => d.fp === fp);
+    let doc = matchDoc(all, p, fp);
     const now = localISO();
     if (!doc) {
-      let id = fp;
-      for (let i = 1; lib.docs[id]; i += 1) id = `${fp}${i}`;
+      const previous = Object.keys(lib.forgotten).find((key) => lib.forgotten[key].fp === fp && !lib.docs[key]);
+      const restored = lib.forgotten[previous];
+      if (previous) delete lib.forgotten[previous];
+      let id = previous || fp.slice(0, 24);
+      for (let i = 1; lib.docs[id] || lib.forgotten[id]; i += 1) id = `${fp.slice(0, 24)}${i}`;
       const name = basename(p);
       doc = {
         id,
@@ -219,11 +252,17 @@ export function registerDoc(inputPath, { touch = true } = {}) {
         added_at: now,
         opened_at: now,
         last_page: 1,
-        md_name: uniqueMdName(lib, stemOf(name), id),
+        md_name: restored?.md_name || uniqueMdName(lib, stemOf(name), id),
         counts: { highlights: 0, notes: 0, questions: 0 },
       };
+      if (restored) doc.counts = countItems(loadItems(id));
       lib.docs[id] = doc;
     } else {
+      if (doc.fp !== fp) {
+        doc.pages = 0;
+        doc.last_page = 1;
+        delete doc.meta_title;
+      }
       doc.path = p;
       doc.name = basename(p);
       doc.fp = fp;
@@ -244,16 +283,16 @@ export function getDoc(id) {
 
 const META_FIELDS = new Set(['pages', 'last_page', 'meta_title', 'opened_at']);
 
-export function updateDoc(id, patch) {
+export function updateDoc(id, patch, fp) {
   return withLock(LIBRARY_FILE, () => {
     const lib = loadLibrary();
     const doc = lib.docs[id];
-    if (!doc) return null;
+    if (!doc || doc.fp !== fp) return null;
     for (const [k, v] of Object.entries(patch || {})) {
       if (!META_FIELDS.has(k)) continue;
       if (k === 'pages' || k === 'last_page') {
         const n = parseInt(v, 10);
-        if (Number.isFinite(n) && n > 0) doc[k] = n;
+        if (Number.isFinite(n) && n >= (k === 'pages' ? 0 : 1)) doc[k] = n;
       } else {
         doc[k] = String(v ?? '').slice(0, 300);
       }
@@ -266,7 +305,10 @@ export function updateDoc(id, patch) {
 export function forgetDoc(id) {
   return withLock(LIBRARY_FILE, () => {
     const lib = loadLibrary();
-    if (!lib.docs[id]) return false;
+    const doc = lib.docs[id];
+    if (!doc) return false;
+    const fp = doc.fp.length === 64 ? doc.fp : fingerprint(doc.path);
+    lib.forgotten[id] = { fp, md_name: doc.md_name };
     delete lib.docs[id];
     saveLibrary(lib);
     return true;
@@ -375,7 +417,10 @@ export function sanitizeItem(patch, existing = null, { author = 'user' } = {}) {
   for (const [k, max] of STRING_FIELDS) {
     if (k in patch) item[k] = String(patch[k] ?? '').slice(0, max);
   }
-  if ('rects' in patch) item.rects = cleanRects(patch.rects);
+  if ('rects' in patch) {
+    item.rects = cleanRects(patch.rects);
+    if (patch.anchor_fp) item.anchor_fp = patch.anchor_fp;
+  }
   if (QA_STATUS.has(patch.answer_status)) item.answer_status = patch.answer_status;
   const now = localISO();
   const createdHint = typeof patch.created_at === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(patch.created_at) ? patch.created_at : '';
@@ -439,6 +484,24 @@ export function upsertItem(docId, patch, opts = {}) {
   });
   afterItemsChanged(docId);
   return item;
+}
+
+// Automatic geometry belongs to a specific PDF revision. Never recreate a deleted item.
+export function saveAnchor(docId, fp, id, rects) {
+  return withLock(LIBRARY_FILE, () => {
+    if (!fp || getDoc(docId)?.fp !== fp) return false;
+    return withLock(docFile(docId), () => {
+      const items = loadItems(docId);
+      const item = items.find((entry) => entry.id === id);
+      if (!item || (item.rects?.length && (!item.anchor_fp || item.anchor_fp === fp))) return false;
+      const geometry = cleanRects(rects);
+      if (!geometry.length) return false;
+      item.rects = geometry;
+      item.anchor_fp = fp;
+      saveItems(docId, items);
+      return true;
+    });
+  });
 }
 
 /** Update an existing item only; returns null when it was deleted meanwhile. */

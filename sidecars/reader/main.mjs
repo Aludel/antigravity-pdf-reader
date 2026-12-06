@@ -106,6 +106,7 @@ function publicDoc(d) {
   if (!d) return null;
   return {
     id: d.id,
+    fp: d.fp,
     name: d.name,
     title: d.title,
     path: d.path,
@@ -341,7 +342,7 @@ api('/api/open', (d) => {
   } else {
     doc = requireDoc(d.doc);
     if (!existsSync(doc.path)) throw new Error(`File not found: ${doc.path}`);
-    doc = store.updateDoc(doc.id, { opened_at: store.localISO() }) || doc;
+    doc = store.registerDoc(doc.path);
   }
   return { ok: true, doc: publicDoc(doc) };
 });
@@ -427,10 +428,10 @@ api('/api/doc', (d) => {
 
 api('/api/doc/meta', (d) => {
   const doc = store.updateDoc(String(d.doc || ''), {
-    ...(d.pages ? { pages: d.pages } : {}),
+    ...(d.pages != null ? { pages: d.pages } : {}),
     ...(d.last_page ? { last_page: d.last_page } : {}),
     ...(d.meta_title ? { meta_title: d.meta_title } : {}),
-  });
+  }, d.fp);
   return { ok: Boolean(doc), doc: publicDoc(doc) };
 });
 
@@ -473,6 +474,10 @@ api('/api/state', (d) => {
   store.writeJsonAtomic(STATE_FILE, state);
   return { ok: true };
 });
+
+api('/api/annot/anchor', (d) => ({
+  ok: store.saveAnchor(d.doc, d.fp, d.id, d.rects),
+}));
 
 api('/api/annot/upsert', (d) => {
   const doc = requireDoc(d.doc);
@@ -587,7 +592,14 @@ function startStandaloneServer() {
   const basePort = parseInt(process.env.PDF_READER_PORT || '18765', 10) || 18765;
   const server = http.createServer(async (req, res) => {
     try {
-      const u = new URL(req.url || '/', 'http://127.0.0.1');
+      const host = `127.0.0.1:${req.socket.localPort}`;
+      const origin = req.headers.origin;
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      if (req.headers.host !== host || (origin !== undefined && origin !== `http://${host}`)) {
+        res.writeHead(403).end();
+        return;
+      }
+      const u = new URL(req.url || '/', `http://${host}`);
       if (req.method === 'GET' && u.pathname === '/healthz') {
         res.writeHead(200, { 'Content-Type': MIME['.json'] });
         res.end(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid }));
