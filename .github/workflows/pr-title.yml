@@ -1,0 +1,48 @@
+name: PR Title Check
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR title format
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          node - <<'EOF'
+          const title = process.env.PR_TITLE ?? '';
+          const pattern = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: \S.*$/;
+
+          const hasEdgeWhitespace = title !== title.trim();
+          const hasTrailingPeriod = /[.。]$/.test(title);
+          const matchesPattern = pattern.test(title);
+
+          if (hasEdgeWhitespace || hasTrailingPeriod || !matchesPattern) {
+            console.error('❌ Invalid Pull Request title / PR 标题不符合规范:\n');
+            console.error(`  Actual / 当前标题: ${JSON.stringify(title)}\n`);
+            console.error('Expected format / 规范格式:');
+            console.error('  <type>: <description>');
+            console.error('  <type>(<scope>): <description>   (optional scope and optional ! for breaking changes)');
+            console.error('  Note: Must use a single space after ":", non-empty description, and no trailing period (`.` / `。`).');
+            console.error('  注意：冒号后需留一个空格，描述不能为空，且末尾不能带句号（`.` / `。`）。\n');
+            console.error('Allowed types / 允许的修改类型:');
+            console.error('  feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert\n');
+            console.error('Valid examples / 正确示例:');
+            console.error('  fix: fix the book page offset calculation');
+            console.error('  feat: add 1-step area crop for equations and figures');
+            console.error('  refactor(reader): simplify selection toolbar layout');
+            console.error('  docs: add PR naming standard and atomic scope guidelines\n');
+            console.error('Scope rule / 范围规范（One PR, One Purpose）:');
+            console.error('  Each PR should do ONE thing only — avoid mixing unrelated features, refactors, or docs in a single PR.');
+            console.error('  一个 PR 只做一件事：请勿在同一个 PR 中混入无关的功能、重构或文档改动。');
+            process.exit(1);
+          }
+
+          console.log(`✅ PR title is valid: ${title}`);
+          EOF

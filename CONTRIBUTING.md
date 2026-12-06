@@ -13,6 +13,56 @@ A key design goal of this plugin is **zero npm dependency bloat** paired with **
 
 > **Important Invariant**: `sidecars/reader/lib/store.mjs` and `server/mcp_server.py` share the exact same lock protocol (`<file>.lock`), full-file SHA-256 fingerprint (new IDs use the first 24 hex digits, existing IDs are preserved), and Markdown note output format. Whenever you change Markdown rendering or item schemas on one side, update the other side identically.
 
+## Pull Request Standards
+
+### PR Naming Standard
+
+All Pull Request titles are automatically validated in CI by [`.github/workflows/pr-title.yml`](.github/workflows/pr-title.yml) using the format `<type>: <description>` (or `<type>(<scope>): <description>`):
+
+```text
+<type>: <description>
+<type>(<scope>): <description>
+```
+
+- Use a lowercase `<type>` from the table below, an optional lowercase `(<scope>)` (allowed chars: `a-z`, `0-9`, `.`, `_`, `/`, `-`), and an optional `!` before `:` for breaking changes.
+- Follow `:` with a single space and a concise, non-empty description.
+- Do **not** end the title with a period (`.` / `。`) or add leading/trailing whitespace.
+
+| Type | Purpose | 说明 |
+| :--- | :--- | :--- |
+| `feat` | New user-facing feature or MCP tool capability | 新功能 |
+| `fix` | Bug fix | 问题修复 |
+| `docs` | Documentation, README, skill, or rule updates | 文档与说明更新 |
+| `style` | Formatting, CSS/visual polish without behavior changes | 格式或纯样式调整 |
+| `refactor` | Code restructuring without changing external behavior | 代码重构 |
+| `perf` | Performance or memory improvements | 性能优化 |
+| `test` | Adding or updating automated tests | 测试新增或修改 |
+| `build` | Packaging, wheel/mcpb/npm build, or dependency changes | 构建与打包配置 |
+| `ci` | GitHub Actions workflows or CI configuration | CI/CD 工作流调整 |
+| `chore` | Maintenance tasks not fitting the above categories | 日常维护与杂项 |
+| `revert` | Reverting a previous commit or PR | 回滚既有改动 |
+
+**Valid examples:**
+- `fix: fix the highlight anchor offset on zoomed pages`
+- `feat: add keyboard shortcut for Night Mode`
+- `refactor(reader): simplify selection toolbar event handling`
+- `docs: add PR naming standard and atomic scope guidelines`
+- `ci: add automated PR title validation workflow`
+
+**Invalid examples:**
+- `Update README` (missing `<type>: `)
+- `Fix: handle missing capture file.` (uppercase type + trailing period)
+- `fix:handle missing capture file` (missing space after `:`)
+- `misc: tweak styles` (unsupported type `misc`)
+
+### One PR, One Purpose
+
+Each Pull Request must follow the **One PR, One Purpose (Atomic Scope)** rule — **一个 PR 只做一件事**:
+
+- **Single cohesive goal**: Focus each PR on one independent bug fix, one self-contained feature, one targeted refactor, or one documentation/CI change.
+- **No mixed changes**: Do not bundle unrelated refactors, drive-by formatting sweeps, extra features, or unrelated doc edits into the same PR. Split independent changes into separate PRs so each can be reviewed, verified, and reverted cleanly.
+- **Single clear title**: If you cannot summarize your PR accurately in a single `<type>: <description>` title without "and ...", split it into multiple PRs.
+
 ## Local Development Setup
 
 1. Clone the repository and install Python dependencies:
@@ -55,6 +105,6 @@ If you touch `renderMarkdown` / `render_markdown`, verify byte-for-byte parity u
 ## Submitting Changes
 
 1. Fork the repository and create a topic branch from `main`.
-2. Keep pull requests focused on one coherent feature or bug fix.
+2. Follow the [Pull Request Standards](#pull-request-standards): keep every PR strictly focused on one single goal and title it as `<type>: <description>`.
 3. Do not commit runtime state (`run/`), `__pycache__/`, `.DS_Store`, or personal PDFs/notes.
 4. Update both `README.md` and `README.zh-CN.md` if user-facing tools, shortcuts, or installation steps change.
