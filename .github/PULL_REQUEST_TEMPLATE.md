@@ -25,6 +25,7 @@ PR Standards / PR 规范（必须遵守）:
 
 - [ ] PR title follows `<type>: <description>` (e.g., `fix: fix the ...`)
 - [ ] Single-purpose scope: one PR does one thing only (no mixed features or unrelated refactors)
+- [ ] Maintainer review requested / approved (`@Aludel` via CODEOWNERS)
 - [ ] Syntax checks pass (`python3 -m py_compile server/mcp_server.py`, `node --check`, `bash -n`)
 - [ ] If Markdown rendering or note item schema changed: verified byte-for-byte parity between `store.mjs` and `mcp_server.py --render-json`
 - [ ] Tested on target host(s): `Antigravity` / `Claude Desktop` / `DeepSeek Harness`

@@ -63,6 +63,14 @@ Each Pull Request must follow the **One PR, One Purpose (Atomic Scope)** rule â€
 - **No mixed changes**: Do not bundle unrelated refactors, drive-by formatting sweeps, extra features, or unrelated doc edits into the same PR. Split independent changes into separate PRs so each can be reviewed, verified, and reverted cleanly.
 - **Single clear title**: If you cannot summarize your PR accurately in a single `<type>: <description>` title without "and ...", split it into multiple PRs.
 
+### Maintainer Review (CODEOWNERS)
+
+All Pull Requests targeting `main` are protected by [`.github/CODEOWNERS`](.github/CODEOWNERS) and the repository's branch ruleset:
+
+- **Code owner approval**: Every PR requires approval from `@Aludel` (automatically requested via `CODEOWNERS`), and stale approvals are dismissed when new commits are pushed.
+- **Required CI checks**: Both the `test` and `validate-pr-title` status checks must pass, and all review conversations must be resolved before merging.
+- **Maintainer self-PR note**: Because GitHub does not allow a PR author to approve their own Pull Request, repository administrator bypass is configured solely to prevent the maintainer from being locked out when merging their own PRs after CI passes.
+
 ## Local Development Setup
 
 1. Clone the repository and install Python dependencies:
