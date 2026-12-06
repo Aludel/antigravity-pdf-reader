@@ -149,13 +149,42 @@ export function normalizeInputPath(input) {
   return p;
 }
 
-/** Document id: first 12 hex chars of sha1(first 256 KiB). Same as the Python side. */
 export function fingerprint(path) {
   const fd = openSync(path, 'r');
   try {
-    const buf = Buffer.alloc(262144);
+    const digest = createHash('sha256');
+    const buf = Buffer.allocUnsafe(1024 * 1024);
+    let n;
+    while ((n = readSync(fd, buf, 0, buf.length, null)) > 0) {
+      digest.update(buf.subarray(0, n));
+    }
+    return digest.digest('hex');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function matchDoc(docs, path, fp) {
+  const existing = docs.find((d) => d.path === path) || docs.find((d) => d.fp === fp);
+  if (existing) return existing;
+
+  // A legacy prefix is only a lookup hint. Verify the entire original before sharing notes.
+  const legacy = docs.filter((d) => d.fp?.length === 12 && d.path);
+  if (!legacy.length) return null;
+  const fd = openSync(path, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(262144);
     const n = readSync(fd, buf, 0, buf.length, 0);
-    return createHash('sha1').update(buf.subarray(0, n)).digest('hex').slice(0, 12);
+    const prefix = createHash('sha1').update(buf.subarray(0, n)).digest('hex').slice(0, 12);
+    for (const doc of legacy) {
+      if (doc.fp !== prefix) continue;
+      try {
+        if (fingerprint(doc.path) === fp) return doc;
+      } catch {
+        // A missing original cannot establish identity.
+      }
+    }
+    return null;
   } finally {
     closeSync(fd);
   }
@@ -201,11 +230,11 @@ export function registerDoc(inputPath, { touch = true } = {}) {
   return withLock(LIBRARY_FILE, () => {
     const lib = loadLibrary();
     const all = Object.values(lib.docs);
-    let doc = all.find((d) => d.path === p) || all.find((d) => d.fp === fp);
+    let doc = matchDoc(all, p, fp);
     const now = localISO();
     if (!doc) {
-      let id = fp;
-      for (let i = 1; lib.docs[id]; i += 1) id = `${fp}${i}`;
+      let id = fp.slice(0, 24);
+      for (let i = 1; lib.docs[id]; i += 1) id = `${fp.slice(0, 24)}${i}`;
       const name = basename(p);
       doc = {
         id,
@@ -224,6 +253,7 @@ export function registerDoc(inputPath, { touch = true } = {}) {
       };
       lib.docs[id] = doc;
     } else {
+      if (doc.fp !== fp) doc.pages = 0;
       doc.path = p;
       doc.name = basename(p);
       doc.fp = fp;

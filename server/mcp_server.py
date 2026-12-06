@@ -56,7 +56,9 @@ class _FallbackMCP:
         return lambda fn: fn
 
 
-PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+MODULE_DIR = Path(__file__).resolve().parent
+BUNDLED_READER = MODULE_DIR / "antigravity_pdf_reader_assets"
+READER_DIR = BUNDLED_READER if BUNDLED_READER.is_dir() else MODULE_DIR.parent / "sidecars" / "reader"
 HOME = Path.home()
 NOTES_ROOT = Path(os.environ.get("PDF_READER_NOTES_DIR") or (HOME / "Documents" / "PDF Notes"))
 DATA_DIR = NOTES_ROOT / ".pdfnotes"
@@ -64,12 +66,13 @@ DOCS_DIR = DATA_DIR / "docs"
 CACHE_DIR = DATA_DIR / "cache"
 BACKUP_DIR = DATA_DIR / "backups"
 LIBRARY_FILE = DATA_DIR / "library.json"
-RUN_DIR = Path(os.environ.get("PDF_READER_RUN_DIR") or (PLUGIN_ROOT / "run"))
+DEFAULT_RUN_DIR = (DATA_DIR if READER_DIR == BUNDLED_READER else MODULE_DIR.parent) / "run"
+RUN_DIR = Path(os.environ.get("PDF_READER_RUN_DIR") or DEFAULT_RUN_DIR)
 STATE_FILE = RUN_DIR / "state.json"
 OPEN_REQUEST_FILE = RUN_DIR / "open_request.json"
 STANDALONE_FILE = RUN_DIR / "standalone.json"
 SIDECAR_LINK = "sidecar://pdf-reader/reader/"
-READER_ENTRY = PLUGIN_ROOT / "sidecars" / "reader" / "main.mjs"
+READER_ENTRY = READER_DIR / "main.mjs"
 TYPORA_APPS = [Path("/Applications/Typora.app"), HOME / "Applications" / "Typora.app"]
 
 COLORS = ["yellow", "red", "green", "blue"]
@@ -352,8 +355,34 @@ def normalize_input_path(value: str) -> str:
 
 
 def fingerprint(path: str) -> str:
+    digest = hashlib.sha256()
     with open(path, "rb") as f:
-        return hashlib.sha1(f.read(262144)).hexdigest()[:12]
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def match_doc(docs: list[dict], path: str, fp: str) -> dict | None:
+    for doc in docs:
+        if doc.get("path") == path:
+            return doc
+    for doc in docs:
+        if doc.get("fp") == fp:
+            return doc
+    # A legacy prefix is only a lookup hint. Verify the entire original before sharing notes.
+    legacy = [d for d in docs if len(d.get("fp", "")) == 12 and d.get("path")]
+    if legacy:
+        with open(path, "rb") as f:
+            prefix = hashlib.sha1(f.read(262144)).hexdigest()[:12]
+        for doc in legacy:
+            if doc["fp"] != prefix:
+                continue
+            try:
+                if fingerprint(doc["path"]) == fp:
+                    return doc
+            except OSError:
+                continue
+    return None
 
 
 def looks_like_pdf(path: str) -> bool:
@@ -383,6 +412,16 @@ def save_library(lib: dict) -> None:
     write_json_atomic(LIBRARY_FILE, {"version": 1, "updated_at": local_iso(), "docs": lib["docs"]})
 
 
+def new_doc_id(docs: dict, fp: str) -> str:
+    base = fp[:24]
+    doc_id = base
+    i = 1
+    while doc_id in docs:
+        doc_id = f"{base}{i}"
+        i += 1
+    return doc_id
+
+
 def unique_md_name(lib: dict, stem: str, doc_id: str) -> str:
     base = sanitize_file_stem(stem)
     used = {d.get("md_name") for d in lib["docs"].values() if d.get("id") != doc_id}
@@ -395,14 +434,10 @@ def register_doc(value: str, touch: bool = True) -> dict:
     with FileLock(LIBRARY_FILE):
         lib = load_library()
         docs = list(lib["docs"].values())
-        doc = next((d for d in docs if d.get("path") == p), None) or next((d for d in docs if d.get("fp") == fp), None)
+        doc = match_doc(docs, p, fp)
         now = local_iso()
         if doc is None:
-            doc_id = fp
-            i = 1
-            while doc_id in lib["docs"]:
-                doc_id = f"{fp}{i}"
-                i += 1
+            doc_id = new_doc_id(lib["docs"], fp)
             name = os.path.basename(p)
             doc = {
                 "id": doc_id,
@@ -421,6 +456,8 @@ def register_doc(value: str, touch: bool = True) -> dict:
             }
             lib["docs"][doc_id] = doc
         else:
+            if doc.get("fp") != fp:
+                doc["pages"] = 0
             doc["path"] = p
             doc["name"] = os.path.basename(p)
             doc["fp"] = fp
@@ -838,7 +875,7 @@ def _cached_pages(doc: dict) -> list[str] | None:
     if (
         isinstance(cached, dict)
         and cached.get("size") == st.st_size
-        and cached.get("mtime") == int(st.st_mtime)
+        and cached.get("mtime_ns") == st.st_mtime_ns
         and cached.get("engine") == _engine()
         and isinstance(cached.get("pages"), list)
     ):
@@ -853,7 +890,7 @@ def page_texts_readonly(doc: dict) -> list[str]:
         return cached
     path = doc["path"]
     st = os.stat(path)
-    return list(_extract_pages_lru(path, st.st_size, int(st.st_mtime), _engine()))
+    return list(_extract_pages_lru(path, st.st_size, st.st_mtime_ns, _engine()))
 
 
 class PageReader:
@@ -971,12 +1008,13 @@ def resolve_doc_readonly(ref: str = "") -> dict:
         return dict(docs[ref])
     if ref.startswith(("/", "~", "file://")):
         p, st, fp = _validate_local_pdf(ref)
-        existing = next((d for d in docs.values() if d.get("path") == p), None) or next((d for d in docs.values() if d.get("fp") == fp), None)
+        existing = match_doc(list(docs.values()), p, fp)
         if existing:
-            return dict(existing)
+            pages = existing.get("pages", 0) if existing.get("fp") == fp else 0
+            return {**existing, "path": p, "name": os.path.basename(p), "fp": fp, "pages": pages}
         name = os.path.basename(p)
         return {
-            "id": fp,
+            "id": new_doc_id(docs, fp),
             "fp": fp,
             "path": p,
             "name": name,
@@ -1023,8 +1061,6 @@ def pane_link(doc: dict | None = None, page: int = 0, base_url: str = "") -> str
 
 
 def _page_count_readonly(doc: dict) -> int:
-    if doc.get("pages"):
-        return int(doc["pages"])
     fz = _pymupdf()
     if fz:
         try:
@@ -1039,7 +1075,7 @@ def _page_count_readonly(doc: dict) -> int:
 
 def _page_count_and_sync(doc: dict) -> int:
     n = _page_count_readonly(doc)
-    if n and not doc.get("pages"):
+    if n and n != doc.get("pages"):
         save_doc_page_count(doc["id"], n)
         doc["pages"] = n
     return n

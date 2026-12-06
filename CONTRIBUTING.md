@@ -11,7 +11,7 @@ A key design goal of this plugin is **zero npm dependency bloat** paired with **
 - `bin/mcp-launcher.mjs` — Cross-platform Node stdio launcher that discovers Python 3 (`mcp` + `pymupdf` / `pypdf`, or `uv`) and starts `mcp_server.py`.
 - `skills/pdf-reader/SKILL.md` & `rules/AGENTS.md` — Agent skill instructions and `<PDF_READER_REQUEST>` handling rules.
 
-> **Important Invariant**: `sidecars/reader/lib/store.mjs` and `server/mcp_server.py` share the exact same lock protocol (`<file>.lock`), document ID hash (`sha1(first 256 KiB)[:12]`), and Markdown note output format. Whenever you change Markdown rendering or item schemas on one side, update the other side identically.
+> **Important Invariant**: `sidecars/reader/lib/store.mjs` and `server/mcp_server.py` share the exact same lock protocol (`<file>.lock`), full-file SHA-256 fingerprint (new IDs use the first 24 hex digits, existing IDs are preserved), and Markdown note output format. Whenever you change Markdown rendering or item schemas on one side, update the other side identically.
 
 ## Local Development Setup
 

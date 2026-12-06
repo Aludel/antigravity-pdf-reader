@@ -19,9 +19,13 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
+import http.client
 import importlib
 import json
 import os
+import re
+import signal
 import sys
 import tempfile
 import unittest
@@ -208,6 +212,7 @@ class TestMcpEndToEnd(unittest.TestCase):
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
         base = Path(self._tmp.name)
         self.notes_dir = base / "notes"
         self.run_dir = base / "run"
@@ -222,8 +227,91 @@ class TestMcpEndToEnd(unittest.TestCase):
 
         self.srv = importlib.reload(mcp_server)
 
-    def tearDown(self) -> None:
-        self._tmp.cleanup()
+    def test_incremental_copy_and_legacy_notes(self) -> None:
+        import pymupdf
+
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf.embfile_add("padding", os.urandom(300000))
+            pdf.saveIncr()
+        original = self.pdf_path.read_bytes()
+        legacy_id = hashlib.sha1(original[:262144]).hexdigest()[:12]
+        doc = self.srv.register_doc(str(self.pdf_path))
+        doc.update(id=legacy_id, fp=legacy_id)
+        self.srv.save_library({"docs": {legacy_id: doc}})
+        self.srv.pdf_add_note(doc=legacy_id, page=1, comment="original only")
+
+        copy = self.pdf_path.with_name("revision.pdf")
+        copy.write_bytes(original)
+        with pymupdf.open(copy) as pdf:
+            pdf.new_page()
+            pdf.saveIncr()
+        self.assertIn("=== Page 3 ===", self.srv.pdf_read(doc=str(copy), pages="3"))
+        revision = self.srv.pdf_open(str(copy))
+        self.assertNotEqual(revision["doc_id"], legacy_id)
+        self.assertEqual(revision["notes"], 0)
+        reopened = self.srv.pdf_open(str(self.pdf_path))
+        self.assertEqual(reopened["doc_id"], legacy_id)
+        self.assertEqual(reopened["notes"], 1)
+        self.assertEqual(self.srv.get_doc(legacy_id)["fp"], hashlib.sha256(original).hexdigest())
+
+    def test_page_count_after_in_place_edits(self) -> None:
+        import pymupdf
+
+        path = str(self.pdf_path)
+        doc_id = self.srv.pdf_open(path)["doc_id"]
+        with pymupdf.open(path) as pdf:
+            pdf.new_page().insert_text((72, 72), "New page")
+            pdf.saveIncr()
+        self.assertIn("New page", self.srv.pdf_read(doc=doc_id, pages="3"))
+        self.assertEqual(self.srv.pdf_open(path, page=3)["page"], 3)
+        with pymupdf.open(path) as pdf:
+            pdf.delete_page(2)
+            pdf.saveIncr()
+        self.assertEqual(self.srv.pdf_open(path, page=3)["page"], 2)
+        self.assertEqual(self.srv.get_doc(doc_id)["pages"], 2)
+
+    def test_standalone_origin_and_shared_document_identity(self) -> None:
+        url = self.srv.ensure_standalone_reader()
+        self.assertTrue(url)
+        info = json.loads(self.srv.STANDALONE_FILE.read_text())
+        self.addCleanup(os.kill, info["pid"], signal.SIGTERM)
+
+        def request(path, headers, payload=None):
+            conn = http.client.HTTPConnection("127.0.0.1", info["port"], timeout=5)
+            try:
+                body = json.dumps(payload) if payload is not None else None
+                conn.request("POST" if body else "GET", path, body, headers)
+                response = conn.getresponse()
+                return response.status, response.read().decode()
+            finally:
+                conn.close()
+
+        self.assertEqual(request("/preload.js", {"Host": "example.org"})[0], 403)
+        status, js = request("/preload.js", {})
+        self.assertEqual(status, 200)
+        token = re.search(r"'x-pdf-reader-token': '([a-f0-9]+)'", js).group(1)
+        headers = {"x-pdf-reader-token": token, "Origin": url}
+        self.assertEqual(request("/api/library", {**headers, "Origin": "https://example.org"}, {})[0], 403)
+        self.assertEqual(request("/api/library", {}, {})[0], 403)
+        status, result = request("/api/open", headers, {"path": str(self.pdf_path)})
+        self.assertEqual(status, 200)
+        doc = json.loads(result)["doc"]
+        digest = hashlib.sha256(self.pdf_path.read_bytes()).hexdigest()
+        self.assertEqual(doc["fp"], digest)
+        self.assertEqual(doc["id"], digest[:24])
+        self.assertEqual(self.srv.pdf_open(str(self.pdf_path))["doc_id"], doc["id"])
+
+        import pymupdf
+
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf.new_page()
+            pdf.saveIncr()
+        status, result = request("/api/open", headers, {"doc": doc["id"]})
+        self.assertEqual(status, 200)
+        updated = json.loads(result)["doc"]
+        self.assertEqual(updated["id"], doc["id"])
+        self.assertNotEqual(updated["fp"], doc["fp"])
+        self.assertEqual(updated["pages"], 0)
 
     def test_fastmcp_runtime_tool_annotations(self) -> None:
         if not self.srv.FastMCP:
