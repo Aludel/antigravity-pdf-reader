@@ -341,7 +341,7 @@ eventBus.on('textlayerrendered', ({ pageNumber }) => {
 });
 
 const saveLastPage = debounce(() => {
-  if (S.doc) api('/api/doc/meta', { doc: S.doc.id, last_page: S.page }).catch(() => {});
+  if (S.doc) api('/api/doc/meta', { doc: S.doc.id, fp: S.doc.fp, last_page: S.page }).catch(() => {});
 }, 1500);
 
 function updatePageUI() {
@@ -651,6 +651,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     initialPage: clamp(page || doc.last_page || 1, 1, pdf.numPages),
   });
   lastSelection = null;
+  anchoring = new Set();
   S.unanchorable.clear();
   undoStack.length = 0;
   redoStack.length = 0;
@@ -669,9 +670,9 @@ async function openDoc(doc, { page = 0 } = {}) {
     toast(`Failed to load notes: ${err.message}`);
   }
   if (pdf !== S.pdf) return;
-  api('/api/doc/meta', { doc: doc.id, pages: pdf.numPages }).catch(() => {});
+  api('/api/doc/meta', { doc: doc.id, fp: doc.fp, pages: pdf.numPages }).catch(() => {});
   pdf.getMetadata().then(({ info }) => {
-    if (pdf === S.pdf && info?.Title) api('/api/doc/meta', { doc: doc.id, meta_title: String(info.Title) }).catch(() => {});
+    if (pdf === S.pdf && info?.Title) api('/api/doc/meta', { doc: doc.id, fp: doc.fp, meta_title: String(info.Title) }).catch(() => {});
   }).catch(() => {});
   pdf.getOutline().then((o) => {
     if (pdf !== S.pdf) return;
@@ -748,6 +749,9 @@ function itemById(id) {
 }
 
 function afterItemsChanged() {
+  for (const item of S.items) {
+    if (item.anchor_fp && item.anchor_fp !== S.doc?.fp) item.rects = [];
+  }
   renderAllHighlights();
   anchorAllRendered();
   updateCounts();
@@ -1030,7 +1034,7 @@ function locateQuote(tl, pageDiv, quote) {
   return rects.length ? rects : null;
 }
 
-const anchoring = new Set();
+let anchoring = new Set();
 function anchorPageItems(n) {
   if (!S.doc) return;
   const div = pageView(n)?.div;
@@ -1040,7 +1044,8 @@ function anchorPageItems(n) {
     && !(it.rects && it.rects.length) && String(it.quote || '').trim()
     && !anchoring.has(it.id) && !S.unanchorable.has(it.id));
   if (!todo.length) return;
-  const docId = S.doc.id;
+  const { doc, pdf } = S;
+  const pending = anchoring;
   for (const it of todo) {
     const rects = locateQuote(tl, div, it.quote);
     if (!rects) {
@@ -1048,13 +1053,16 @@ function anchorPageItems(n) {
       continue;
     }
     it.rects = rects;
-    anchoring.add(it.id);
-    api('/api/annot/upsert', { doc: docId, item: { id: it.id, rects } })
-      .then((r) => {
-        if (S.doc?.id === docId && r.sig) S.sig = r.sig;
+    it.anchor_fp = doc.fp;
+    pending.add(it.id);
+    api('/api/annot/anchor', { doc: doc.id, fp: doc.fp, id: it.id, rects })
+      .catch(() => {
+        if (S.pdf === pdf) {
+          S.unanchorable.add(it.id);
+          S.sig = '';
+        }
       })
-      .catch(() => {})
-      .finally(() => anchoring.delete(it.id));
+      .finally(() => pending.delete(it.id));
   }
   renderPageHighlights(n);
   if (drawerOpen()) renderDrawer();

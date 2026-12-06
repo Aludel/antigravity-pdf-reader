@@ -405,18 +405,27 @@ def _validate_local_pdf(value: str) -> tuple[str, os.stat_result, str]:
 def load_library() -> dict:
     raw = read_json(LIBRARY_FILE, None)
     docs = raw.get("docs") if isinstance(raw, dict) and isinstance(raw.get("docs"), dict) else {}
-    return {"version": 1, "docs": docs}
+    forgotten = raw.get("forgotten") if isinstance(raw, dict) else None
+    return {"version": 1, "docs": docs, "forgotten": forgotten if isinstance(forgotten, dict) else {}}
 
 
 def save_library(lib: dict) -> None:
-    write_json_atomic(LIBRARY_FILE, {"version": 1, "updated_at": local_iso(), "docs": lib["docs"]})
+    write_json_atomic(LIBRARY_FILE, {
+        "version": 1,
+        "updated_at": local_iso(),
+        "docs": lib["docs"],
+        "forgotten": lib.get("forgotten", {}),
+    })
 
 
-def new_doc_id(docs: dict, fp: str) -> str:
+def new_doc_id(lib: dict, fp: str) -> str:
+    for key, record in lib["forgotten"].items():
+        if record["fp"] == fp and key not in lib["docs"]:
+            return key
     base = fp[:24]
     doc_id = base
     i = 1
-    while doc_id in docs:
+    while doc_id in lib["docs"] or doc_id in lib["forgotten"]:
         doc_id = f"{base}{i}"
         i += 1
     return doc_id
@@ -425,6 +434,7 @@ def new_doc_id(docs: dict, fp: str) -> str:
 def unique_md_name(lib: dict, stem: str, doc_id: str) -> str:
     base = sanitize_file_stem(stem)
     used = {d.get("md_name") for d in lib["docs"].values() if d.get("id") != doc_id}
+    used.update(d.get("md_name") for d in lib["forgotten"].values())
     name = f"{base}.md"
     return f"{base} ({doc_id[:6]}).md" if name in used else name
 
@@ -437,7 +447,8 @@ def register_doc(value: str, touch: bool = True) -> dict:
         doc = match_doc(docs, p, fp)
         now = local_iso()
         if doc is None:
-            doc_id = new_doc_id(lib["docs"], fp)
+            doc_id = new_doc_id(lib, fp)
+            restored = lib["forgotten"].pop(doc_id, {})
             name = os.path.basename(p)
             doc = {
                 "id": doc_id,
@@ -451,13 +462,17 @@ def register_doc(value: str, touch: bool = True) -> dict:
                 "added_at": now,
                 "opened_at": now,
                 "last_page": 1,
-                "md_name": unique_md_name(lib, stem_of(name), doc_id),
+                "md_name": restored.get("md_name") or unique_md_name(lib, stem_of(name), doc_id),
                 "counts": {"highlights": 0, "notes": 0, "questions": 0},
             }
+            if restored:
+                doc["counts"] = count_items(load_items(doc_id))
             lib["docs"][doc_id] = doc
         else:
             if doc.get("fp") != fp:
                 doc["pages"] = 0
+                doc["last_page"] = 1
+                doc.pop("meta_title", None)
             doc["path"] = p
             doc["name"] = os.path.basename(p)
             doc["fp"] = fp
@@ -476,15 +491,16 @@ def get_doc(doc_id: str) -> dict | None:
     return dict(d) if d else None
 
 
-def save_doc_page_count(doc_id: str, pages: int) -> dict | None:
-    if pages <= 0:
+def save_doc_page_count(doc_id: str, pages: int, fp: str) -> dict | None:
+    if pages < 0:
         return None
     with FileLock(LIBRARY_FILE):
         lib = load_library()
         doc = lib["docs"].get(doc_id)
-        if not doc:
+        if not doc or doc.get("fp") != fp:
             return None
         doc["pages"] = pages
+        doc["last_page"] = max(1, min(doc.get("last_page", 1), pages))
         save_library(lib)
         return dict(doc)
 
@@ -861,12 +877,12 @@ def extract_pages(path: str) -> list[str]:
 
 
 @functools.lru_cache(maxsize=16)
-def _extract_pages_lru(path: str, size: int, mtime: int, engine: str) -> tuple[str, ...]:
-    del size, mtime, engine  # part of the cache invalidation key
+def _extract_pages_lru(path: str, fp: str, engine: str) -> tuple[str, ...]:
+    del fp, engine  # part of the cache invalidation key
     return tuple(extract_pages(path))
 
 
-def _cached_pages(doc: dict) -> list[str] | None:
+def _cached_pages(doc: dict, fp: str | None = None) -> list[str] | None:
     path = doc["path"]
     if not os.path.exists(path):
         raise PdfError(f"PDF file not found on disk: {path}")
@@ -877,6 +893,7 @@ def _cached_pages(doc: dict) -> list[str] | None:
         and cached.get("size") == st.st_size
         and cached.get("mtime_ns") == st.st_mtime_ns
         and cached.get("engine") == _engine()
+        and cached.get("fp") == (fp or fingerprint(path))
         and isinstance(cached.get("pages"), list)
     ):
         return cached["pages"]
@@ -885,12 +902,12 @@ def _cached_pages(doc: dict) -> list[str] | None:
 
 def page_texts_readonly(doc: dict) -> list[str]:
     """Read-only full-document page texts (uses existing disk cache or in-memory LRU without writing to disk)."""
-    cached = _cached_pages(doc)
+    path = doc["path"]
+    fp = fingerprint(path)
+    cached = _cached_pages(doc, fp)
     if cached is not None:
         return cached
-    path = doc["path"]
-    st = os.stat(path)
-    return list(_extract_pages_lru(path, st.st_size, st.st_mtime_ns, _engine()))
+    return list(_extract_pages_lru(path, fp, _engine()))
 
 
 class PageReader:
@@ -996,7 +1013,8 @@ def seconds_since(iso: str) -> int | None:
 def resolve_doc_readonly(ref: str = "") -> dict:
     """Resolve a document reference without modifying `library.json` or touching disk."""
     ref = str(ref or "").strip()
-    docs = load_library()["docs"]
+    lib = load_library()
+    docs = lib["docs"]
     if not ref:
         did = reader_state().get("doc_id") or ""
         if did in docs:
@@ -1014,7 +1032,7 @@ def resolve_doc_readonly(ref: str = "") -> dict:
             return {**existing, "path": p, "name": os.path.basename(p), "fp": fp, "pages": pages}
         name = os.path.basename(p)
         return {
-            "id": new_doc_id(docs, fp),
+            "id": new_doc_id(lib, fp),
             "fp": fp,
             "path": p,
             "name": name,
@@ -1068,15 +1086,16 @@ def _page_count_readonly(doc: dict) -> int:
                 return int(d.page_count)
         except PdfError:
             raise
-        except Exception:
-            return 0
+        except Exception as exc:
+            raise PdfError(f"Cannot determine PDF page count: {exc}") from exc
     return len(page_texts_readonly(doc))
 
 
 def _page_count_and_sync(doc: dict) -> int:
     n = _page_count_readonly(doc)
-    if n and n != doc.get("pages"):
-        save_doc_page_count(doc["id"], n)
+    if n != doc.get("pages"):
+        if not save_doc_page_count(doc["id"], n, doc["fp"]):
+            raise PdfError("PDF changed while opening. Reopen the document.")
         doc["pages"] = n
     return n
 
@@ -1388,9 +1407,10 @@ def pdf_page_image(
             raise PdfError("Rendering page images requires PyMuPDF (pip install pymupdf)")
         d = resolve_doc_readonly(doc)
         st = reader_state()
-        if not page:
-            page = int(st.get("page") or 1) if st.get("doc_id") == d["id"] else int(d.get("last_page") or 1)
         with _open_fitz(d["path"]) as f:
+            if not page:
+                saved = st.get("page") if st.get("doc_id") == d["id"] else d.get("last_page")
+                page = max(1, min(int(saved or 1), f.page_count))
             if not 1 <= page <= f.page_count:
                 raise PdfError(f"Page number out of range: this PDF has {f.page_count} pages")
             pg = f[page - 1]
@@ -1510,7 +1530,8 @@ def pdf_add_note(
         d = resolve_doc(doc)
         st = reader_state()
         if not page:
-            page = int(st.get("page") or 1) if st.get("doc_id") == d["id"] else int(d.get("last_page") or 1)
+            saved = st.get("page") if st.get("doc_id") == d["id"] else d.get("last_page")
+            page = max(1, min(int(saved or 1), _page_count_readonly(d)))
         quote = one_line(quote)
         comment = str(comment or "").strip()
         if not quote and not comment:

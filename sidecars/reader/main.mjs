@@ -428,10 +428,10 @@ api('/api/doc', (d) => {
 
 api('/api/doc/meta', (d) => {
   const doc = store.updateDoc(String(d.doc || ''), {
-    ...(d.pages ? { pages: d.pages } : {}),
+    ...(d.pages != null ? { pages: d.pages } : {}),
     ...(d.last_page ? { last_page: d.last_page } : {}),
     ...(d.meta_title ? { meta_title: d.meta_title } : {}),
-  });
+  }, d.fp);
   return { ok: Boolean(doc), doc: publicDoc(doc) };
 });
 
@@ -474,6 +474,10 @@ api('/api/state', (d) => {
   store.writeJsonAtomic(STATE_FILE, state);
   return { ok: true };
 });
+
+api('/api/annot/anchor', (d) => ({
+  ok: store.saveAnchor(d.doc, d.fp, d.id, d.rects),
+}));
 
 api('/api/annot/upsert', (d) => {
   const doc = requireDoc(d.doc);

@@ -30,6 +30,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_PATH = REPO_ROOT / "server" / "mcp_server.py"
@@ -270,6 +271,44 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(self.srv.pdf_open(path, page=3)["page"], 2)
         self.assertEqual(self.srv.get_doc(doc_id)["pages"], 2)
 
+    def test_content_cache_and_page_bounds(self) -> None:
+        import pymupdf
+
+        path = self.pdf_path
+        with pymupdf.open() as pdf:
+            pdf.new_page().insert_text((72, 72), "Alpha")
+            path.write_bytes(pdf.tobytes(deflate=False))
+        doc = self.srv.register_doc(str(path))
+        stat = path.stat()
+        pages = self.srv.page_texts_readonly(doc)
+        self.assertIn("Alpha", pages[0])
+        self.srv.write_json_atomic(self.srv.CACHE_DIR / (doc["id"] + ".json"), {
+            "fp": doc["fp"], "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "pages": pages, "engine": self.srv._engine(),
+        })
+        raw = path.read_bytes()
+        before = b"Alpha".hex().encode()
+        self.assertIn(before, raw.lower())
+        path.write_bytes(re.sub(before, b"Bravo".hex().encode(), raw, flags=re.I))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertIn("Bravo", self.srv.page_texts_readonly(doc)[0])
+        self.assertIn("Bravo", self.srv.pdf_read(doc=doc["id"], pages="1"))
+        self.srv.write_json_atomic(self.srv.STATE_FILE, {"doc_id": doc["id"], "page": 9})
+        self.assertIn("page 1 rendered", str(self.srv.pdf_page_image(doc=doc["id"])[0]))
+        with self.assertRaises(self.srv.PdfError):
+            self.srv.pdf_page_image(doc=doc["id"], page=9)
+
+    def test_zero_page_count_and_count_failure(self) -> None:
+        doc = self.srv.register_doc(str(self.pdf_path))
+        self.srv._page_count_and_sync(doc)
+        with patch.object(self.srv, "_open_fitz", side_effect=ValueError("invalid")):
+            with self.assertRaises(self.srv.PdfError):
+                self.srv._page_count_and_sync(doc)
+        self.assertEqual(self.srv.get_doc(doc["id"])["pages"], 2)
+        with patch.object(self.srv, "_page_count_readonly", return_value=0):
+            self.srv._page_count_and_sync(doc)
+        self.assertEqual(self.srv.get_doc(doc["id"])["pages"], 0)
+
     def test_standalone_origin_and_shared_document_identity(self) -> None:
         url = self.srv.ensure_standalone_reader()
         self.assertTrue(url)
@@ -312,6 +351,31 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(updated["id"], doc["id"])
         self.assertNotEqual(updated["fp"], doc["fp"])
         self.assertEqual(updated["pages"], 0)
+        self.assertIsNone(self.srv.save_doc_page_count(doc["id"], 2, digest))
+
+        def post(route, **fields):
+            status, body = request("/api/" + route, headers, {"doc": doc["id"], **fields})
+            self.assertEqual(status, 200)
+            return json.loads(body)
+
+        self.assertFalse(post("doc/meta", fp=digest, pages=2)["ok"])
+        self.assertTrue(post("doc/meta", fp=updated["fp"], pages=3)["ok"])
+        note = self.srv.pdf_add_note(doc=doc["id"], page=1, quote="Attention")
+        geometry = {"id": note["note_id"], "rects": [[0.1, 0.1, 0.3, 0.1]]}
+        self.assertFalse(post("annot/anchor", fp=digest, **geometry)["ok"])
+        self.assertTrue(post("annot/anchor", fp=updated["fp"], **geometry)["ok"])
+        self.assertEqual(self.srv.load_items(doc["id"])[0]["anchor_fp"], updated["fp"])
+
+        # The stable ID now differs from the new content hash.
+        self.assertTrue(post("forget")["ok"])
+        self.assertIsNone(self.srv.get_doc(doc["id"]))
+        restored = self.srv.pdf_open(str(self.pdf_path))
+        self.assertEqual(restored["doc_id"], doc["id"])
+        self.assertEqual(restored["notes"], 1)
+        self.assertTrue(post("forget")["ok"])
+        reopened = post("open", path=str(self.pdf_path))["doc"]
+        self.assertEqual(reopened["id"], doc["id"])
+        self.assertEqual(reopened["counts"]["highlights"], 1)
 
     def test_fastmcp_runtime_tool_annotations(self) -> None:
         if not self.srv.FastMCP:
