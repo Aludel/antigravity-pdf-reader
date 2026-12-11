@@ -48,6 +48,7 @@ from pdf_store import (  # noqa: E402
     DOC_ID_RE,
     DOCS_DIR,
     HOME,
+    MAX_TRAY_IMAGES,
     NAV_REQUEST_FILE,
     NOTES_ROOT,
     OPEN_REQUEST_FILE,
@@ -60,6 +61,8 @@ from pdf_store import (  # noqa: E402
     USER_START,
     FileLock,
     PdfError,
+    ai_task_complete,
+    ai_task_get,
     append_item,
     book_to_pdf_page,
     clip,
@@ -73,6 +76,7 @@ from pdf_store import (  # noqa: E402
     get_doc,
     get_pdf_offset,
     link_text,
+    list_pending_mcp_tasks,
     load_items,
     load_library,
     local_iso,
@@ -99,6 +103,7 @@ from pdf_store import (  # noqa: E402
     save_library,
     sort_items,
     stem_of,
+    tray_list,
     update_doc_meta,
     upsert_item,
     validate_local_pdf,
@@ -593,6 +598,41 @@ def _read_active_capture_png(active_context: dict | None) -> bytes | None:
         return None
 
 
+def _read_tray_capture_png(image_rel: str) -> bytes | None:
+    """Pure read-only whitelist-checked PNG loader for `.pdfnotes/captures/*.png` tray items."""
+    rel = str(image_rel or "").strip()
+    if not rel:
+        return None
+    try:
+        candidate = Path(rel) if os.path.isabs(rel) else (NOTES_ROOT / rel)
+        p = candidate.resolve()
+        captures_dir = CAPTURES_DIR.resolve()
+        if captures_dir not in p.parents:
+            return None
+        if not p.is_file() or p.stat().st_size > 12 * 1024 * 1024:
+            return None
+        data = p.read_bytes()
+        return data if len(data) >= 24 and data.startswith(PNG_SIG) else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def _collect_tray_images(tray_items: list[dict[str, Any]]) -> list[Any]:
+    if not Image:
+        return []
+    images: list[Any] = []
+    for it in tray_items:
+        if len(images) >= MAX_TRAY_IMAGES:
+            break
+        rel = str(it.get("image_rel") or "").strip()
+        if not rel:
+            continue
+        png = _read_tray_capture_png(rel)
+        if png:
+            images.append(Image(data=png, format="png"))
+    return images
+
+
 def _item_view(it: dict, doc: dict | None = None) -> dict:
     pno = int(it.get("page") or 1)
     v: dict[str, Any] = {
@@ -620,6 +660,16 @@ def _item_view(it: dict, doc: dict | None = None) -> dict:
         v["image"] = it.get("image") or ""
         v["quote"] = it.get("quote") or ""
         v["comment"] = it.get("comment") or ""
+    elif kind == "ai_note":
+        color = it.get("color") if it.get("color") in COLORS else "yellow"
+        v["color"] = color
+        v["label"] = "AI Note"
+        v["rects"] = it.get("rects") or []
+        v["image"] = it.get("image") or ""
+        v["quote"] = it.get("quote") or ""
+        v["comment"] = it.get("comment") or ""
+        if it.get("source_task_id"):
+            v["source_task_id"] = it["source_task_id"]
     elif kind == "note":
         v["comment"] = it.get("comment") or ""
     else:
@@ -665,15 +715,86 @@ mcp = FastMCP("pdf_reader_mcp") if FastMCP else _FallbackMCP("pdf_reader_mcp")
     }
 )
 def pdf_current(
-    include_capture: Annotated[bool, Field(description="Return pinned area capture PNG inline when active_context.capture_path exists")] = True,
+    include_capture: Annotated[bool, Field(description="Return selected tray / snapshot / active_context capture PNGs inline (up to 8)")] = True,
+    task_id: Annotated[str, Field(description="Optional pending MCP pdf_annotation task ID to fetch its frozen snapshot (mutually exclusive with handoff_id)")] = "",
+    handoff_id: Annotated[str, Field(description="Optional chat_handoff ID to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
 ):
     """Read-only inspection of what the user is currently viewing in PDF Reader: active document, current physical & printed book page,
-    `pdf_offset`, live text selection, pinned `active_context` (including its cropped PNG image inline when `include_capture=True`),
-    and recently opened PDFs. Call this first whenever the user asks about "this page / this paragraph / this formula / what I selected or cropped"."""
+    `pdf_offset`, live text selection, pinned `active_context`, selected multi-capture tray (`capture_tray` + `tray_prompt`),
+    cross-document `pending_ai_tasks`, or a specific frozen `task_id` / `handoff_id` snapshot (with up to 8 inline PNGs when `include_capture=True`)."""
     check_rate_limit()
     try:
-        st = reader_state()
+        tid = str(task_id or "").strip()
+        hid = str(handoff_id or "").strip()
+        if tid and hid:
+            raise PdfError("Specify either `task_id` or `handoff_id`, not both.")
+
         docs = load_library()["docs"]
+
+        if tid:
+            task = ai_task_get(tid)
+            if not task:
+                raise PdfError(f"AI task not found: {tid}")
+            if task.get("execution_mode") != "mcp" or task.get("target_mode") != "pdf_annotation":
+                raise PdfError(f"ID '{tid}' is not an MCP pdf_annotation task")
+            if task.get("status") in ("done", "error", "cancelled"):
+                raise PdfError(f"AI task '{tid}' is already in terminal state '{task.get('status')}'")
+            snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
+            snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
+            tdoc = docs.get(str(task.get("doc_id") or ""))
+            payload: dict[str, Any] = {
+                "mode": "task",
+                "task_id": tid,
+                "status": task.get("status"),
+                "doc": doc_brief(tdoc) if tdoc else {"doc_id": task.get("doc_id"), "name": snap.get("doc_name")},
+                "source_fp": task.get("source_fp"),
+                "prompt": task.get("prompt") or "",
+                "anchor": {
+                    "page": task.get("anchor_page") or 0,
+                    "book_page": format_book_page(int(task.get("anchor_page") or 1), tdoc) if task.get("anchor_page") else "",
+                    "bbox": task.get("anchor_bbox"),
+                    "quote": task.get("anchor_quote") or "",
+                },
+                "capture_tray": snap_items,
+                "created_at": task.get("created_at"),
+            }
+            if include_capture:
+                imgs = _collect_tray_images(snap_items)
+                if imgs:
+                    return [json.dumps(payload, ensure_ascii=False), *imgs]
+            return payload
+
+        if hid:
+            handoff = ai_task_get(hid)
+            if not handoff:
+                raise PdfError(f"Chat handoff not found: {hid}")
+            if handoff.get("target_mode") != "chat_handoff" or handoff.get("execution_mode") != "mcp":
+                raise PdfError(f"ID '{hid}' is not a chat_handoff")
+            if handoff.get("status") in ("done", "error", "cancelled"):
+                raise PdfError(f"Chat handoff '{hid}' is no longer active (status: {handoff.get('status')})")
+            exp = handoff.get("expires_at")
+            if exp is not None and int(time.time()) >= int(exp):
+                raise PdfError(f"Chat handoff '{hid}' has expired")
+            snap = handoff.get("snapshot") if isinstance(handoff.get("snapshot"), dict) else {}
+            snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
+            hdoc = docs.get(str(handoff.get("doc_id") or ""))
+            payload = {
+                "mode": "handoff",
+                "handoff_id": hid,
+                "doc": doc_brief(hdoc) if hdoc else {"doc_id": handoff.get("doc_id"), "name": snap.get("doc_name")},
+                "source_fp": handoff.get("source_fp"),
+                "prompt": handoff.get("prompt") or "",
+                "capture_tray": snap_items,
+                "expires_at": exp,
+                "created_at": handoff.get("created_at"),
+            }
+            if include_capture:
+                imgs = _collect_tray_images(snap_items)
+                if imgs:
+                    return [json.dumps(payload, ensure_ascii=False), *imgs]
+            return payload
+
+        st = reader_state()
         doc = docs.get(st.get("doc_id") or "")
         age = seconds_since(st.get("updated_at", ""))
         page = st.get("page") or None
@@ -701,6 +822,39 @@ def pdf_current(
                 if not match or match.get("answer_status") == "done":
                     pending_qa = None
 
+        selected_tray: list[dict[str, Any]] = []
+        if doc:
+            raw_tray = tray_list(doc["id"], selected_only=True).get("items") or []
+            for tr in raw_tray:
+                selected_tray.append(
+                    {
+                        "id": tr["id"],
+                        "page": int(tr["page"]),
+                        "book_page": format_book_page(int(tr["page"]), doc),
+                        "kind": tr["kind"],
+                        "quote": tr["quote"],
+                        "bbox": tr["bbox"],
+                        "image_rel": tr["image_rel"],
+                    }
+                )
+        tray_prompt = str(st.get("tray_prompt") or "")
+
+        pending_ai_tasks = []
+        for t in list_pending_mcp_tasks():
+            snap = t.get("snapshot") if isinstance(t.get("snapshot"), dict) else {}
+            snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
+            img_cnt = sum(1 for x in snap_items if isinstance(x, dict) and str(x.get("image_rel") or "").strip())
+            pending_ai_tasks.append(
+                {
+                    "task_id": t["id"],
+                    "doc_id": t["doc_id"],
+                    "prompt": t["prompt"],
+                    "anchor_page": t["anchor_page"],
+                    "image_count": img_cnt,
+                    "created_at": t["created_at"],
+                }
+            )
+
         standalone_info = read_json(STANDALONE_FILE, None)
         standalone_url = _standalone_url(standalone_info)
         is_ag = _is_antigravity_host()
@@ -708,7 +862,7 @@ def pdf_current(
         recent = sorted(docs.values(), key=lambda d: str(d.get("opened_at") or ""), reverse=True)[:8]
         md = markdown_path(doc) if doc else None
 
-        payload: dict[str, Any] = {
+        payload = {
             "host_mode": "antigravity" if is_ag else "standalone",
             "reader_url": standalone_url or None,
             "reader_state_age_seconds": age,
@@ -719,6 +873,9 @@ def pdf_current(
             "visible_pages": st.get("visible_pages") or [],
             "selection": sel,
             "active_context": active_context,
+            "capture_tray": selected_tray,
+            "tray_prompt": tray_prompt,
+            "pending_ai_tasks": pending_ai_tasks,
             "pending_qa": pending_qa,
             "notes_markdown": str(md) if md and md.exists() else None,
             "pane_link": pane_link(doc, int(page or 0), base_url=base) if doc else pane_link(base_url=base),
@@ -737,10 +894,14 @@ def pdf_current(
             "hint": None if doc else "No document is open in PDF Reader yet. Call pdf_open(path) to launch and open one.",
         }
 
-        if include_capture and active_context:
-            png_bytes = _read_active_capture_png(active_context)
-            if png_bytes and Image:
-                return [json.dumps(payload, ensure_ascii=False), Image(data=png_bytes, format="png")]
+        if include_capture:
+            tray_imgs = _collect_tray_images(selected_tray)
+            if tray_imgs:
+                return [json.dumps(payload, ensure_ascii=False), *tray_imgs]
+            if active_context:
+                png_bytes = _read_active_capture_png(active_context)
+                if png_bytes and Image:
+                    return [json.dumps(payload, ensure_ascii=False), Image(data=png_bytes, format="png")]
         return payload
     except PdfError:
         raise
@@ -1247,20 +1408,65 @@ def pdf_add_note(
     color: Annotated[str, Field(description="yellow=Key Point, red=Hard, green=Concept, blue=Question")] = "yellow",
     use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
+    source_task_id: Annotated[str, Field(description="Optional pending MCP AI task ID to complete atomically in the same transaction")] = "",
 ):
     """Create and append a new highlight (`quote`), area capture note (`bbox=[x,y,w,h]`, automatically rendered & saved
-    under `.pdfnotes/captures/ar_....png`), or page note (`comment` only), and sync live to Markdown."""
+    under `.pdfnotes/captures/ar_....png`), page note (`comment` only), or complete an MCP `source_task_id` AI annotation task
+    atomically, and sync live to Markdown."""
     check_rate_limit()
     try:
+        clean_quote = one_line(quote)
+        clean_comment = str(comment or "").strip()
+        if color not in COLORS:
+            color = "yellow"
+
+        task_id = str(source_task_id or "").strip()
+        if task_id:
+            res = ai_task_complete(
+                task_id,
+                comment=clean_comment,
+                quote=clean_quote,
+                bbox=bbox,
+                color=color,
+                page=int(page or 0),
+                author="agent",
+            )
+            if res.get("document_changed"):
+                return {
+                    "ok": False,
+                    "document_changed": True,
+                    "source_task_id": task_id,
+                    "task_status": "error",
+                    "result_text": res.get("result_text") or clean_comment,
+                    "warning": (
+                        "The PDF file changed while this AI task was pending; answer was preserved on the task "
+                        "without creating an annotation. Re-anchor on the updated PDF to save a new note."
+                    ),
+                }
+            note = res.get("note") or {}
+            task_doc_id = str((res.get("task") or {}).get("doc_id") or "")
+            tdoc = get_doc(task_doc_id) if task_doc_id else None
+            note_page = int(note.get("page") or 1)
+            return {
+                "ok": True,
+                "already_done": bool(res.get("already_done")),
+                "note_id": res["note_id"],
+                "kind": note.get("kind") or "ai_note",
+                "page": note_page,
+                "book_page": format_book_page(note_page, tdoc),
+                "label": "AI Note",
+                "image": note.get("image") or None,
+                "source_task_id": task_id,
+                "task_status": "done",
+                "warning": None,
+                "notes_markdown": str(markdown_path(tdoc)) if tdoc else None,
+            }
+
         d = resolve_doc(doc)
         total = _page_count_readonly(d)
         target_page = _resolve_target_page_readonly(d, page, total, use_book_page=use_book_page)
-        clean_quote = one_line(quote)
-        clean_comment = str(comment or "").strip()
         if bbox is None and not clean_quote and not clean_comment:
             raise PdfError("Provide at least one of `quote`, `bbox`, or `comment`")
-        if color not in COLORS:
-            color = "yellow"
 
         warning = None
         if bbox is not None:

@@ -26,6 +26,8 @@ from typing import Any, Callable
 TARGET_SCHEMA_VERSION = "3.1"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
+TERMINAL_TASK_STATUSES = frozenset(ACTIVE_TASK_EXCLUDED_STATUSES)
+RUNNING_TASK_STAGES = frozenset({"thinking", "streaming", "anchoring"})
 _ANNOTATION_KNOWN_KEYS = frozenset({
     "id",
     "doc_id",
@@ -309,6 +311,65 @@ def _row_to_annotation(row: sqlite3.Row) -> dict[str, Any]:
     return item
 
 
+def _row_to_tray_item(row: sqlite3.Row) -> dict[str, Any]:
+    bbox = _safe_json_loads(row["bbox_json"], None)
+    if not isinstance(bbox, list):
+        bbox = None
+    return {
+        "id": str(row["id"]),
+        "doc_id": str(row["doc_id"]),
+        "page": int(row["page"] or 1),
+        "kind": str(row["kind"] or "area"),
+        "quote": str(row["quote"] or ""),
+        "bbox": bbox,
+        "image_rel": str(row["image_rel"] or ""),
+        "selected": bool(int(row["selected"] or 0)),
+        "sort_order": int(row["sort_order"] or 0),
+        "created_at": str(row["created_at"] or ""),
+    }
+
+
+def _row_to_ai_task(row: sqlite3.Row) -> dict[str, Any]:
+    snap = _safe_json_loads(row["snapshot_json"], {})
+    if not isinstance(snap, dict):
+        snap = {}
+    bbox = _safe_json_loads(row["anchor_bbox_json"], None)
+    if not isinstance(bbox, list):
+        bbox = None
+    return {
+        "id": str(row["id"]),
+        "doc_id": str(row["doc_id"]),
+        "owner_id": row["owner_id"],
+        "lease_expires_at": int(row["lease_expires_at"]) if row["lease_expires_at"] is not None else None,
+        "execution_mode": str(row["execution_mode"] or "mcp"),
+        "target_mode": str(row["target_mode"] or "pdf_annotation"),
+        "status": str(row["status"] or "queued"),
+        "prompt": str(row["prompt"] or ""),
+        "source_fp": str(row["source_fp"] or ""),
+        "expires_at": int(row["expires_at"]) if row["expires_at"] is not None else None,
+        "snapshot": snap,
+        "anchor_page": int(row["anchor_page"] or 0),
+        "anchor_bbox": bbox,
+        "anchor_quote": str(row["anchor_quote"] or ""),
+        "result_text": str(row["result_text"] or ""),
+        "result_note_id": str(row["result_note_id"] or ""),
+        "error_msg": str(row["error_msg"] or ""),
+        "created_at": str(row["created_at"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
+def _row_to_notes_draft(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "doc_id": str(row["doc_id"]),
+        "draft_version": int(row["draft_version"] or 0),
+        "draft_text": row["draft_text"],
+        "base_my_notes_version": str(row["base_my_notes_version"] or ""),
+        "draft_path": str(row["draft_path"] or ""),
+        "updated_at": str(row["updated_at"] or ""),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Strictly Read-Only Connection & Queries (ZERO writes, ZERO mkdir, ZERO locks)
 # ---------------------------------------------------------------------------
@@ -383,7 +444,7 @@ def _counts_by_doc_ro(conn: sqlite3.Connection, doc_id: str | None = None) -> di
             bucket["highlights"] += cnt
         elif kind == "area":
             bucket["areas"] += cnt
-        elif kind == "note":
+        elif kind in ("note", "ai_note"):
             bucket["notes"] += cnt
         elif kind == "qa":
             bucket["questions"] += cnt
@@ -521,8 +582,111 @@ def _extract_snapshot_captures(snapshot_json: str) -> set[str]:
     return refs
 
 
+def tray_sig_ro(conn: sqlite3.Connection, doc_id: str) -> str:
+    row = conn.execute(
+        "SELECT tray_version_seq FROM document_keys WHERE id = ?",
+        (doc_id,),
+    ).fetchone()
+    if row is None:
+        return "0:0"
+    return f"db:{int(row['tray_version_seq'] or 0)}"
+
+
+def list_tray_ro(conn: sqlite3.Connection, doc_id: str, selected_only: bool = False) -> list[dict[str, Any]]:
+    if selected_only:
+        rows = conn.execute(
+            "SELECT * FROM capture_tray WHERE doc_id = ? AND selected = 1 ORDER BY sort_order ASC, created_at ASC, rowid ASC",
+            (doc_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM capture_tray WHERE doc_id = ? ORDER BY sort_order ASC, created_at ASC, rowid ASC",
+            (doc_id,),
+        ).fetchall()
+    return [_row_to_tray_item(r) for r in rows]
+
+
+def get_tray_items_by_ids_ro(conn: sqlite3.Connection, doc_id: str, tray_ids: list[str]) -> list[dict[str, Any]]:
+    all_items = {it["id"]: it for it in list_tray_ro(conn, doc_id)}
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tid in tray_ids:
+        key = str(tid or "").strip()
+        if not key or key in seen:
+            continue
+        if key not in all_items:
+            raise PdfError(f"Tray item not found for document: {key}")
+        seen.add(key)
+        out.append(all_items[key])
+    return out
+
+
+def get_ai_task_ro(conn: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+    row = conn.execute("SELECT * FROM ai_tasks WHERE id = ?", (task_id,)).fetchone()
+    return _row_to_ai_task(row) if row is not None else None
+
+
+def list_ai_tasks_ro(
+    conn: sqlite3.Connection,
+    doc_id: str | None = None,
+    active_only: bool = True,
+    target_mode: str | None = None,
+) -> list[dict[str, Any]]:
+    if doc_id is not None and active_only:
+        rows = conn.execute(
+            "SELECT * FROM ai_tasks WHERE doc_id = ? AND status NOT IN (?, ?, ?) ORDER BY updated_at DESC, rowid DESC",
+            (doc_id, *ACTIVE_TASK_EXCLUDED_STATUSES),
+        ).fetchall()
+    elif doc_id is not None:
+        rows = conn.execute(
+            "SELECT * FROM ai_tasks WHERE doc_id = ? ORDER BY updated_at DESC, rowid DESC",
+            (doc_id,),
+        ).fetchall()
+    elif active_only:
+        rows = conn.execute(
+            "SELECT * FROM ai_tasks WHERE status NOT IN (?, ?, ?) ORDER BY updated_at DESC, rowid DESC",
+            ACTIVE_TASK_EXCLUDED_STATUSES,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM ai_tasks ORDER BY updated_at DESC, rowid DESC"
+        ).fetchall()
+    tasks = [_row_to_ai_task(r) for r in rows]
+    if target_mode:
+        tasks = [t for t in tasks if t["target_mode"] == target_mode]
+    return tasks
+
+
+def list_pending_mcp_tasks_ro(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """List cross-document queued MCP annotation tasks in FIFO order (created_at, rowid)."""
+    rows = conn.execute(
+        """
+        SELECT * FROM ai_tasks
+        WHERE target_mode = 'pdf_annotation'
+          AND execution_mode = 'mcp'
+          AND status = 'queued'
+        ORDER BY created_at ASC, rowid ASC
+        """
+    ).fetchall()
+    return [_row_to_ai_task(r) for r in rows]
+
+
+def get_notes_draft_ro(conn: sqlite3.Connection, doc_id: str) -> dict[str, Any]:
+    row = conn.execute("SELECT * FROM notes_drafts WHERE doc_id = ?", (doc_id,)).fetchone()
+    if row is None:
+        return {
+            "doc_id": doc_id,
+            "draft_version": 0,
+            "draft_text": None,
+            "base_my_notes_version": "",
+            "draft_path": "",
+            "updated_at": "",
+        }
+    return _row_to_notes_draft(row)
+
+
 def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
-    """Return basenames of all captures referenced by annotations, tray, or non-terminal AI tasks."""
+    """Return basenames of all captures referenced by annotations, tray, or active non-expired AI tasks."""
     refs: set[str] = set()
     for row in conn.execute("SELECT image FROM annotations WHERE image <> ''").fetchall():
         img = str(row["image"] or "").strip()
@@ -533,7 +697,15 @@ def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
         if img:
             refs.add(os.path.basename(img))
     for row in conn.execute(
-        "SELECT snapshot_json FROM ai_tasks WHERE status NOT IN (?, ?, ?)",
+        """
+        SELECT snapshot_json FROM ai_tasks
+        WHERE status NOT IN (?, ?, ?)
+          AND NOT (
+            target_mode = 'chat_handoff'
+            AND expires_at IS NOT NULL
+            AND expires_at <= CAST(strftime('%s', 'now') AS INTEGER)
+          )
+        """,
         ACTIVE_TASK_EXCLUDED_STATUSES,
     ).fetchall():
         raw_snap = str(row["snapshot_json"] or "").strip()
@@ -1173,3 +1345,490 @@ def clear_ocr_mirror_pending_rw(conn: sqlite3.Connection, doc_id: str, synced_ve
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
+
+
+# ---------------------------------------------------------------------------
+# Capture Tray, AI Tasks & Notes Drafts Transactional Write Operations
+# ---------------------------------------------------------------------------
+
+
+def _db_epoch_now_tx(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT CAST(strftime('%s', 'now') AS INTEGER) AS now_s").fetchone()
+    return int(row["now_s"] or 0) if row is not None else 0
+
+
+def _bump_tray_version_tx(conn: sqlite3.Connection, doc_id: str) -> int:
+    _ensure_doc_key_tx(conn, doc_id)
+    conn.execute(
+        "UPDATE document_keys SET tray_version_seq = tray_version_seq + 1 WHERE id = ?",
+        (doc_id,),
+    )
+    row = conn.execute("SELECT tray_version_seq FROM document_keys WHERE id = ?", (doc_id,)).fetchone()
+    return int(row["tray_version_seq"] or 0) if row is not None else 0
+
+
+def tray_add_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    now = str(item.get("created_at") or _local_iso())
+    bbox = item.get("bbox")
+    bbox_json = json.dumps(bbox, ensure_ascii=False) if bbox is not None else None
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_doc_key_tx(conn, doc_id)
+        max_row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1) AS mx FROM capture_tray WHERE doc_id = ?",
+            (doc_id,),
+        ).fetchone()
+        sort_order = int(item["sort_order"]) if "sort_order" in item and item["sort_order"] is not None else int(max_row["mx"] + 1)
+        conn.execute(
+            """
+            INSERT INTO capture_tray(
+                id, doc_id, page, kind, quote, bbox_json, image_rel, selected, sort_order, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(item["id"]),
+                doc_id,
+                int(item.get("page") or 1),
+                str(item.get("kind") or "area"),
+                str(item.get("quote") or ""),
+                bbox_json,
+                str(item.get("image_rel") or ""),
+                1 if item.get("selected", True) else 0,
+                sort_order,
+                now,
+            ),
+        )
+        ver = _bump_tray_version_tx(conn, doc_id)
+        items = list_tray_ro(conn, doc_id)
+        created = next(x for x in items if x["id"] == str(item["id"]))
+        conn.execute("COMMIT")
+        return created, items, f"db:{ver}"
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def tray_update_rw(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    item_id: str,
+    selected: bool | None = None,
+    sort_order: int | None = None,
+) -> tuple[dict[str, Any], str]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM capture_tray WHERE doc_id = ? AND id = ?",
+            (doc_id, item_id),
+        ).fetchone()
+        if row is None:
+            raise PdfError(f"Tray item not found: {item_id}")
+        new_selected = int(row["selected"]) if selected is None else (1 if selected else 0)
+        new_order = int(row["sort_order"]) if sort_order is None else int(sort_order)
+        conn.execute(
+            "UPDATE capture_tray SET selected = ?, sort_order = ? WHERE doc_id = ? AND id = ?",
+            (new_selected, new_order, doc_id, item_id),
+        )
+        ver = _bump_tray_version_tx(conn, doc_id)
+        updated_row = conn.execute(
+            "SELECT * FROM capture_tray WHERE doc_id = ? AND id = ?",
+            (doc_id, item_id),
+        ).fetchone()
+        conn.execute("COMMIT")
+        return _row_to_tray_item(updated_row), f"db:{ver}"
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def tray_remove_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple[bool, str]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "DELETE FROM capture_tray WHERE doc_id = ? AND id = ?",
+            (doc_id, item_id),
+        )
+        removed = cur.rowcount > 0
+        if removed:
+            ver = _bump_tray_version_tx(conn, doc_id)
+            sig = f"db:{ver}"
+        else:
+            sig = tray_sig_ro(conn, doc_id)
+        conn.execute("COMMIT")
+        return removed, sig
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def tray_clear_rw(conn: sqlite3.Connection, doc_id: str, only_selected: bool = False) -> tuple[int, str]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        if only_selected:
+            cur = conn.execute(
+                "DELETE FROM capture_tray WHERE doc_id = ? AND selected = 1",
+                (doc_id,),
+            )
+        else:
+            cur = conn.execute(
+                "DELETE FROM capture_tray WHERE doc_id = ?",
+                (doc_id,),
+            )
+        removed = int(cur.rowcount or 0)
+        if removed > 0:
+            ver = _bump_tray_version_tx(conn, doc_id)
+            sig = f"db:{ver}"
+        else:
+            sig = tray_sig_ro(conn, doc_id)
+        conn.execute("COMMIT")
+        return removed, sig
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_create_rw(
+    conn: sqlite3.Connection,
+    task: dict[str, Any],
+    lease_seconds: int | None = None,
+    expires_in_seconds: int | None = None,
+) -> dict[str, Any]:
+    now = str(task.get("created_at") or _local_iso())
+    doc_id = str(task["doc_id"])
+    bbox = task.get("anchor_bbox")
+    bbox_json = json.dumps(bbox, ensure_ascii=False) if bbox is not None else None
+    snap_json = json.dumps(task.get("snapshot") or {}, ensure_ascii=False)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_doc_key_tx(conn, doc_id)
+        db_now = _db_epoch_now_tx(conn)
+        lease_exp = (db_now + int(lease_seconds)) if lease_seconds is not None else task.get("lease_expires_at")
+        exp_at = (db_now + int(expires_in_seconds)) if expires_in_seconds is not None else task.get("expires_at")
+        conn.execute(
+            """
+            INSERT INTO ai_tasks(
+                id, doc_id, owner_id, lease_expires_at, execution_mode, target_mode,
+                status, prompt, source_fp, expires_at, snapshot_json,
+                anchor_page, anchor_bbox_json, anchor_quote,
+                result_text, result_note_id, error_msg, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(task["id"]),
+                doc_id,
+                task.get("owner_id"),
+                int(lease_exp) if lease_exp is not None else None,
+                str(task["execution_mode"]),
+                str(task["target_mode"]),
+                str(task["status"]),
+                str(task.get("prompt") or ""),
+                str(task.get("source_fp") or ""),
+                int(exp_at) if exp_at is not None else None,
+                snap_json,
+                int(task.get("anchor_page") or 0),
+                bbox_json,
+                str(task.get("anchor_quote") or ""),
+                str(task.get("result_text") or ""),
+                str(task.get("result_note_id") or ""),
+                str(task.get("error_msg") or ""),
+                now,
+                now,
+            ),
+        )
+        created = get_ai_task_ro(conn, str(task["id"]))
+        conn.execute("COMMIT")
+        assert created is not None
+        return created
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_update_stage_rw(
+    conn: sqlite3.Connection,
+    task_id: str,
+    owner_id: str | None,
+    expected_status: str,
+    stage: str,
+    lease_seconds: int = 90,
+) -> dict[str, Any]:
+    if stage not in RUNNING_TASK_STAGES:
+        raise PdfError(f"Invalid running stage '{stage}'; terminal transitions require dedicated transactions")
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM ai_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise PdfError(f"AI task not found: {task_id}")
+        task = _row_to_ai_task(row)
+        if task["status"] in TERMINAL_TASK_STATUSES:
+            raise PdfError(f"AI task '{task_id}' is already in terminal state '{task['status']}'")
+        if expected_status and task["status"] != expected_status:
+            raise PdfError(
+                f"AI task '{task_id}' status mismatch: expected '{expected_status}', actual '{task['status']}'"
+            )
+        db_now = _db_epoch_now_tx(conn)
+        if task["execution_mode"] == "direct":
+            if not owner_id or task["owner_id"] != owner_id:
+                raise PdfError(f"AI task '{task_id}' owner mismatch")
+            if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
+                raise PdfError(f"AI task '{task_id}' lease has expired")
+            new_lease = db_now + max(5, int(lease_seconds))
+            conn.execute(
+                "UPDATE ai_tasks SET status = ?, lease_expires_at = ?, updated_at = ? WHERE id = ?",
+                (stage, new_lease, now, task_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE ai_tasks SET status = ?, updated_at = ? WHERE id = ?",
+                (stage, now, task_id),
+            )
+        updated = get_ai_task_ro(conn, task_id)
+        conn.execute("COMMIT")
+        assert updated is not None
+        return updated
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_cancel_rw(conn: sqlite3.Connection, task_id: str) -> tuple[dict[str, Any], bool]:
+    """Transition an active task to `cancelled`. If already terminal, return `(task, True)` unchanged."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM ai_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise PdfError(f"AI task not found: {task_id}")
+        task = _row_to_ai_task(row)
+        if task["status"] in TERMINAL_TASK_STATUSES:
+            conn.execute("COMMIT")
+            return task, True
+        conn.execute(
+            "UPDATE ai_tasks SET status = 'cancelled', updated_at = ? WHERE id = ?",
+            (now, task_id),
+        )
+        updated = get_ai_task_ro(conn, task_id)
+        conn.execute("COMMIT")
+        assert updated is not None
+        return updated, False
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_fail_rw(
+    conn: sqlite3.Connection,
+    task_id: str,
+    error_msg: str,
+    owner_id: str | None = None,
+    result_text: str = "",
+) -> tuple[dict[str, Any], bool]:
+    """Transition an active task to `error`. If already terminal, return `(task, True)` unchanged."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM ai_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise PdfError(f"AI task not found: {task_id}")
+        task = _row_to_ai_task(row)
+        if task["status"] in TERMINAL_TASK_STATUSES:
+            conn.execute("COMMIT")
+            return task, True
+        if task["execution_mode"] == "direct" and owner_id is not None and task["owner_id"] != owner_id:
+            raise PdfError(f"AI task '{task_id}' owner mismatch")
+        conn.execute(
+            "UPDATE ai_tasks SET status = 'error', error_msg = ?, result_text = ?, updated_at = ? WHERE id = ?",
+            (str(error_msg or "error")[:500], str(result_text or ""), now, task_id),
+        )
+        updated = get_ai_task_ro(conn, task_id)
+        conn.execute("COMMIT")
+        assert updated is not None
+        return updated, False
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_expire_stale_rw(conn: sqlite3.Connection) -> int:
+    """Conditionally mark active direct tasks whose DB-clock lease has expired as `error`."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            """
+            UPDATE ai_tasks
+            SET status = 'error',
+                error_msg = CASE WHEN error_msg = '' THEN 'lease_expired' ELSE error_msg END,
+                updated_at = ?
+            WHERE execution_mode = 'direct'
+              AND status NOT IN (?, ?, ?)
+              AND lease_expires_at IS NOT NULL
+              AND lease_expires_at <= CAST(strftime('%s', 'now') AS INTEGER)
+            """,
+            (now, *ACTIVE_TASK_EXCLUDED_STATUSES),
+        )
+        count = int(cur.rowcount or 0)
+        conn.execute("COMMIT")
+        return count
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def ai_task_complete_rw(
+    conn: sqlite3.Connection,
+    task_id: str,
+    build_item_fn: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
+    result_text: str,
+    owner_id: str | None = None,
+) -> dict[str, Any]:
+    """Atomically complete a `pdf_annotation` task and insert its annotation.
+
+    Enforces:
+      - Idempotent return of existing `result_note_id` if already `done`.
+      - Rejection if already `cancelled` or `error`.
+      - Owner + DB-clock lease validation for `direct` execution_mode.
+      - `source_fp` match against current `documents.fp`; on mismatch marks task
+        `error` (`document_changed`) with `result_text` preserved and creates no note.
+    """
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM ai_tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise PdfError(f"AI task not found: {task_id}")
+        task = _row_to_ai_task(row)
+        if task["target_mode"] != "pdf_annotation":
+            raise PdfError(f"AI task '{task_id}' has target_mode '{task['target_mode']}', not 'pdf_annotation'")
+        if task["status"] == "done":
+            existing_note = None
+            if task["result_note_id"]:
+                nrow = conn.execute(
+                    "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
+                    (task["doc_id"], task["result_note_id"]),
+                ).fetchone()
+                if nrow is not None:
+                    existing_note = _row_to_annotation(nrow)
+            conn.execute("COMMIT")
+            return {
+                "ok": True,
+                "already_done": True,
+                "document_changed": False,
+                "note_id": task["result_note_id"],
+                "note": existing_note,
+                "task": task,
+            }
+        if task["status"] == "cancelled":
+            raise PdfError(f"AI task '{task_id}' was cancelled and cannot accept writeback")
+        if task["status"] == "error":
+            raise PdfError(f"AI task '{task_id}' is already in error state: {task['error_msg']}")
+
+        db_now = _db_epoch_now_tx(conn)
+        if task["execution_mode"] == "direct":
+            if not owner_id or task["owner_id"] != owner_id:
+                raise PdfError(f"AI task '{task_id}' owner mismatch")
+            if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
+                raise PdfError(f"AI task '{task_id}' lease has expired")
+
+        doc = get_doc_ro(conn, task["doc_id"])
+        if doc is None or str(doc.get("fp") or "") != str(task["source_fp"] or ""):
+            conn.execute(
+                "UPDATE ai_tasks SET status = 'error', result_text = ?, error_msg = 'document_changed', updated_at = ? WHERE id = ?",
+                (str(result_text or ""), now, task_id),
+            )
+            updated_task = get_ai_task_ro(conn, task_id)
+            conn.execute("COMMIT")
+            return {
+                "ok": False,
+                "already_done": False,
+                "document_changed": True,
+                "note_id": "",
+                "note": None,
+                "result_text": str(result_text or ""),
+                "task": updated_task,
+            }
+
+        item = build_item_fn(task, doc)
+        item["source_task_id"] = task_id
+        _insert_annotation_tx(conn, task["doc_id"], item, now=now)
+        _bump_items_version_tx(conn, task["doc_id"])
+        _bump_lib_version_tx(conn)
+        conn.execute(
+            "UPDATE ai_tasks SET status = 'done', result_text = ?, result_note_id = ?, updated_at = ? WHERE id = ?",
+            (str(result_text or ""), str(item["id"]), now, task_id),
+        )
+        updated_task = get_ai_task_ro(conn, task_id)
+        conn.execute("COMMIT")
+        return {
+            "ok": True,
+            "already_done": False,
+            "document_changed": False,
+            "note_id": str(item["id"]),
+            "note": item,
+            "task": updated_task,
+        }
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def notes_draft_save_rw(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    expected_draft_version: int,
+    draft_text: str | None,
+    base_my_notes_version: str,
+    draft_path: str,
+) -> tuple[bool, dict[str, Any]]:
+    """Conditionally advance `draft_version` and store (or clear) draft state for `doc_id`."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_doc_key_tx(conn, doc_id)
+        cur = get_notes_draft_ro(conn, doc_id)
+        if int(cur["draft_version"]) != int(expected_draft_version):
+            conn.execute("COMMIT")
+            return False, cur
+        nxt_ver = int(cur["draft_version"]) + 1
+        conn.execute(
+            """
+            INSERT INTO notes_drafts(
+                doc_id, draft_version, draft_text, base_my_notes_version, draft_path, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_id) DO UPDATE SET
+                draft_version = excluded.draft_version,
+                draft_text = excluded.draft_text,
+                base_my_notes_version = excluded.base_my_notes_version,
+                draft_path = excluded.draft_path,
+                updated_at = excluded.updated_at
+            """,
+            (doc_id, nxt_ver, draft_text, str(base_my_notes_version or ""), str(draft_path or ""), now),
+        )
+        updated = get_notes_draft_ro(conn, doc_id)
+        conn.execute("COMMIT")
+        return True, updated
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+def notes_draft_clear_rw(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    expected_draft_version: int,
+    new_base_version: str,
+) -> tuple[bool, dict[str, Any]]:
+    """Conditionally clear `draft_text` while keeping `draft_version` monotonically increasing."""
+    return notes_draft_save_rw(conn, doc_id, expected_draft_version, None, new_base_version, "")

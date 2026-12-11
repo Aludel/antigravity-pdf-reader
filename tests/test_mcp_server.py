@@ -1770,5 +1770,431 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         self.assertEqual(active_locks, set())
 
 
+class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
+    """M1 PR #2 acceptance tests: capture tray, chat handoff, AI tasks (MCP + direct),
+    pdf_current multi-capture & task/handoff snapshots, pdf_add_note(source_task_id=...),
+    and conflict-safe Markdown My Notes drafts."""
+
+    # Minimal valid 1x1 PNG
+    TINY_PNG_B64 = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+
+    def setUp(self) -> None:
+        import pdf_db
+        import pdf_store
+
+        self.tmp = tempfile.TemporaryDirectory(prefix="pdf-reader-m1-pr2-")
+        self.root = Path(self.tmp.name)
+        self.notes_dir = self.root / "notes"
+        self.run_dir = self.root / "run"
+        self.notes_dir.mkdir(parents=True, exist_ok=True)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+
+        self._orig_env = {
+            "PDF_READER_NOTES_DIR": os.environ.get("PDF_READER_NOTES_DIR"),
+            "PDF_READER_RUN_DIR": os.environ.get("PDF_READER_RUN_DIR"),
+            "PDF_READER_HOST": os.environ.get("PDF_READER_HOST"),
+        }
+        os.environ["PDF_READER_NOTES_DIR"] = str(self.notes_dir)
+        os.environ["PDF_READER_RUN_DIR"] = str(self.run_dir)
+        os.environ["PDF_READER_HOST"] = "antigravity"
+
+        self.db = pdf_db
+        self.store = pdf_store
+        self.store.refresh_paths()
+
+        import mcp_server
+
+        self.srv = importlib.reload(mcp_server)
+        self.srv._rate_bucket[0] = 1000.0
+
+        self.pdf_a = TestM1SqliteStorageMigration._make_minimal_pdf(self.root / "book_a.pdf", "Alpha")
+        self.pdf_b = TestM1SqliteStorageMigration._make_minimal_pdf(self.root / "book_b.pdf", "Beta")
+        self.doc_a = self.store.register_doc(str(self.pdf_a))
+        self.doc_b = self.store.register_doc(str(self.pdf_b))
+
+    def tearDown(self) -> None:
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.store.refresh_paths()
+        self.tmp.cleanup()
+
+    def _set_active_doc(self, doc_id: str, tray_prompt: str = "") -> None:
+        self.store.write_json_atomic(
+            self.store.STATE_FILE,
+            {
+                "doc_id": doc_id,
+                "page": 1,
+                "tray_prompt": tray_prompt,
+                "updated_at": self.store.local_iso(),
+            },
+        )
+
+    def test_tray_crud_selective_pdf_current_and_8_image_limit(self) -> None:
+        doc_id = self.doc_a["id"]
+        t1 = self.store.tray_add(doc_id, page=1, kind="area", bbox=[0.1, 0.1, 0.3, 0.2], image_base64=self.TINY_PNG_B64)
+        t2 = self.store.tray_add(doc_id, page=1, kind="area", bbox=[0.2, 0.2, 0.3, 0.2], image_base64=self.TINY_PNG_B64)
+        t3 = self.store.tray_add(doc_id, page=1, kind="area", bbox=[0.3, 0.3, 0.3, 0.2], image_base64=self.TINY_PNG_B64)
+
+        self.assertTrue(t1["item"]["id"].startswith("tr_"))
+        self.assertEqual(len(t3["items"]), 3)
+        self.assertNotEqual(t1["sig"], t3["sig"])
+
+        # Deselect item #2
+        upd = self.store.tray_update(doc_id, t2["item"]["id"], selected=False)
+        self.assertFalse(upd["item"]["selected"])
+
+        self._set_active_doc(doc_id, tray_prompt="Compare captures 1 and 3")
+        res = self.srv.pdf_current(include_capture=True)
+        if self.srv.Image is not None:
+            self.assertIsInstance(res, list)
+            payload = json.loads(res[0])
+            self.assertEqual(len(res) - 1, 2)
+        else:
+            payload = res
+        self.assertEqual(payload["tray_prompt"], "Compare captures 1 and 3")
+        self.assertEqual([x["id"] for x in payload["capture_tray"]], [t1["item"]["id"], t3["item"]["id"]])
+
+        # include_capture=False returns metadata dict only
+        res_no_img = self.srv.pdf_current(include_capture=False)
+        self.assertIsInstance(res_no_img, dict)
+        self.assertEqual(len(res_no_img["capture_tray"]), 2)
+
+        # Path traversal / outside symlink rejected by whitelist loader
+        outside = self.root / "outside.png"
+        outside.write_bytes(self.store.PNG_SIG + b"\x00" * 32)
+        self.assertIsNone(self.srv._read_tray_capture_png(str(outside)))
+        self.assertIsNone(self.srv._read_tray_capture_png("../outside.png"))
+
+        # Enforce max 8 images limit on handoff and ai_task_create
+        self.store.tray_update(doc_id, t2["item"]["id"], selected=True)
+        for _ in range(6):
+            self.store.tray_add(doc_id, page=1, kind="area", image_base64=self.TINY_PNG_B64)
+        with self.assertRaisesRegex(self.db.PdfError, "At most 8"):
+            self.store.tray_handoff(doc_id, prompt="Too many")
+        with self.assertRaisesRegex(self.db.PdfError, "At most 8"):
+            self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Too many")
+
+    def test_chat_handoff_repeatable_read_after_clear_and_expiry_cleanup(self) -> None:
+        doc_a = self.doc_a["id"]
+        doc_b = self.doc_b["id"]
+        t1 = self.store.tray_add(doc_a, page=1, kind="area", bbox=[0.1, 0.1, 0.2, 0.2], image_base64=self.TINY_PNG_B64)
+        t2 = self.store.tray_add(doc_a, page=1, kind="area", bbox=[0.2, 0.2, 0.2, 0.2], image_base64=self.TINY_PNG_B64)
+        t3 = self.store.tray_add(doc_a, page=1, kind="area", bbox=[0.3, 0.3, 0.2, 0.2], image_base64=self.TINY_PNG_B64)
+        self.store.tray_update(doc_a, t2["item"]["id"], selected=False)
+
+        ho = self.store.tray_handoff(doc_a, prompt="Explain these two figures")
+        hid = ho["handoff_id"]
+        self.assertTrue(hid.startswith("ho_"))
+
+        # Clear tray and switch active document to book B
+        self.store.tray_clear(doc_a)
+        self._set_active_doc(doc_b)
+
+        # Repeatable read returns identical frozen prompt and 2 images without mutating status
+        for _ in range(2):
+            r = self.srv.pdf_current(include_capture=True, handoff_id=hid)
+            if self.srv.Image is not None:
+                self.assertIsInstance(r, list)
+                payload = json.loads(r[0])
+                self.assertEqual(len(r) - 1, 2)
+            else:
+                payload = r
+            self.assertEqual(payload["mode"], "handoff")
+            self.assertEqual(payload["doc"]["doc_id"], doc_a)
+            self.assertEqual(payload["prompt"], "Explain these two figures")
+            self.assertEqual([x["id"] for x in payload["capture_tray"]], [t1["item"]["id"], t3["item"]["id"]])
+
+        # Mutual exclusion between task_id and handoff_id
+        with self.assertRaisesRegex(self.db.PdfError, "not both"):
+            self.srv.pdf_current(task_id="tk_1", handoff_id=hid)
+
+        # Unexpired handoff protects its 2 PNGs from orphan cleanup, while unselected #2 is cleaned
+        removed_before = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
+        self.assertEqual(removed_before, 1)
+        self.assertTrue((self.notes_dir / t1["item"]["image_rel"]).exists())
+        self.assertFalse((self.notes_dir / t2["item"]["image_rel"]).exists())
+        self.assertTrue((self.notes_dir / t3["item"]["image_rel"]).exists())
+
+        # Expire the handoff -> pdf_current raises expired error and cleanup releases its 2 PNGs
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (hid,))
+        finally:
+            conn.close()
+
+        with self.assertRaisesRegex(self.db.PdfError, "expired"):
+            self.srv.pdf_current(handoff_id=hid)
+        removed_after = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
+        self.assertEqual(removed_after, 2)
+        self.assertFalse((self.notes_dir / t1["item"]["image_rel"]).exists())
+        self.assertFalse((self.notes_dir / t3["item"]["image_rel"]).exists())
+
+    def test_two_mcp_tasks_across_docs_snapshot_isolation_and_add_note_closeout(self) -> None:
+        doc_a = self.doc_a["id"]
+        doc_b = self.doc_b["id"]
+        ta = self.store.tray_add(doc_a, page=1, kind="area", bbox=[0.1, 0.2, 0.4, 0.2], image_base64=self.TINY_PNG_B64)
+        tb = self.store.tray_add(doc_b, page=1, kind="area", bbox=[0.2, 0.3, 0.4, 0.2], image_base64=self.TINY_PNG_B64)
+
+        task_a = self.store.ai_task_create(doc_a, execution_mode="mcp", prompt="Annotate A")["task"]
+        task_b = self.store.ai_task_create(doc_b, execution_mode="mcp", prompt="Annotate B")["task"]
+
+        # Clear trays and switch active doc
+        self.store.tray_clear(doc_a)
+        self.store.tray_clear(doc_b)
+        self._set_active_doc(doc_b)
+
+        cur = self.srv.pdf_current(include_capture=False)
+        pending_ids = [t["task_id"] for t in cur["pending_ai_tasks"]]
+        self.assertEqual(pending_ids, [task_a["id"], task_b["id"]])
+
+        # Fetch each task snapshot independently
+        snap_a = self.srv.pdf_current(include_capture=True, task_id=task_a["id"])
+        snap_b = self.srv.pdf_current(include_capture=True, task_id=task_b["id"])
+        pa = json.loads(snap_a[0]) if isinstance(snap_a, list) else snap_a
+        pb = json.loads(snap_b[0]) if isinstance(snap_b, list) else snap_b
+        self.assertEqual(pa["doc"]["doc_id"], doc_a)
+        self.assertEqual(pa["capture_tray"][0]["id"], ta["item"]["id"])
+        self.assertEqual(pb["doc"]["doc_id"], doc_b)
+        self.assertEqual(pb["capture_tray"][0]["id"], tb["item"]["id"])
+
+        # Complete task_a via pdf_add_note(source_task_id=...)
+        res1 = self.srv.pdf_add_note(comment="AI formula explanation $E=mc^2$", source_task_id=task_a["id"])
+        self.assertTrue(res1["ok"])
+        self.assertFalse(res1["already_done"])
+        self.assertEqual(res1["kind"], "ai_note")
+        self.assertEqual(res1["task_status"], "done")
+        self.assertEqual(res1["image"], ta["item"]["image_rel"])
+
+        # Idempotent retry returns the exact same note_id without creating a duplicate
+        res2 = self.srv.pdf_add_note(comment="Duplicate retry", source_task_id=task_a["id"])
+        self.assertTrue(res2["ok"])
+        self.assertTrue(res2["already_done"])
+        self.assertEqual(res2["note_id"], res1["note_id"])
+        self.assertEqual(len(self.store.load_items(doc_a)), 1)
+
+        # Terminal task cannot be pulled via pdf_current(task_id=...)
+        with self.assertRaisesRegex(self.db.PdfError, "terminal"):
+            self.srv.pdf_current(task_id=task_a["id"])
+
+    def test_direct_and_mcp_task_document_changed_preserves_answer_without_note(self) -> None:
+        doc_a = self.doc_a["id"]
+        mcp_task = self.store.ai_task_create(doc_a, execution_mode="mcp", prompt="MCP Q")["task"]
+        dir_task = self.store.ai_task_create(doc_a, execution_mode="direct", prompt="Direct Q", owner_id="gw-1")["task"]
+
+        # Replace book_a.pdf on disk and re-register so fp changes
+        TestM1SqliteStorageMigration._make_minimal_pdf(self.pdf_a, "Alpha v2 revised")
+        updated_doc = self.store.register_doc(str(self.pdf_a))
+        self.assertNotEqual(updated_doc["fp"], self.doc_a["fp"])
+
+        mcp_res = self.srv.pdf_add_note(comment="MCP answer preserved", source_task_id=mcp_task["id"])
+        self.assertFalse(mcp_res["ok"])
+        self.assertTrue(mcp_res["document_changed"])
+        self.assertEqual(mcp_res["result_text"], "MCP answer preserved")
+        self.assertEqual(self.store.ai_task_get(mcp_task["id"])["status"], "error")
+        self.assertEqual(self.store.ai_task_get(mcp_task["id"])["result_text"], "MCP answer preserved")
+
+        dir_res = self.store.ai_task_complete(dir_task["id"], comment="Direct answer preserved", owner_id="gw-1")
+        self.assertFalse(dir_res["ok"])
+        self.assertTrue(dir_res["document_changed"])
+        self.assertEqual(self.store.ai_task_get(dir_task["id"])["result_text"], "Direct answer preserved")
+
+        # Zero annotations were created on the updated document
+        self.assertEqual(len(self.store.load_items(doc_a)), 0)
+
+    def test_dual_gateway_lease_owner_and_cancel_vs_complete_race(self) -> None:
+        doc_a = self.doc_a["id"]
+        task = self.store.ai_task_create(
+            doc_a, execution_mode="direct", prompt="Explain theorem", owner_id="gw-A", lease_seconds=60
+        )["task"]
+        tid = task["id"]
+        self.assertEqual(task["status"], "thinking")
+
+        # Gateway B restarting and sweeping stale tasks must NOT touch Gateway A's valid lease
+        self.assertEqual(self.store.ai_task_expire_stale(), 0)
+        self.assertEqual(self.store.ai_task_get(tid)["status"], "thinking")
+
+        # Gateway B cannot hijack update or completion
+        with self.assertRaisesRegex(self.db.PdfError, "owner mismatch"):
+            self.store.ai_task_update(tid, owner_id="gw-B", expected_status="thinking", stage="streaming")
+        with self.assertRaisesRegex(self.db.PdfError, "owner mismatch"):
+            self.store.ai_task_complete(tid, comment="Hijack", owner_id="gw-B")
+
+        # Gateway A advances running stages; terminal stage rejected by ai_task_update
+        t_stream = self.store.ai_task_update(tid, owner_id="gw-A", expected_status="thinking", stage="streaming")["task"]
+        self.assertEqual(t_stream["status"], "streaming")
+        with self.assertRaisesRegex(self.db.PdfError, "Invalid running stage"):
+            self.store.ai_task_update(tid, owner_id="gw-A", expected_status="streaming", stage="done")
+
+        # Cancel wins -> Gateway A's late complete fails and creates no annotation
+        c1 = self.store.ai_task_cancel(tid)
+        self.assertEqual(c1["task"]["status"], "cancelled")
+        self.assertFalse(c1["already_terminal"])
+        c2 = self.store.ai_task_cancel(tid)
+        self.assertTrue(c2["already_terminal"])
+        with self.assertRaisesRegex(self.db.PdfError, "cancelled"):
+            self.store.ai_task_complete(tid, comment="Too late", owner_id="gw-A")
+        self.assertEqual(len(self.store.load_items(doc_a)), 0)
+
+        # Expired lease sweep marks stale direct task as error
+        stale = self.store.ai_task_create(
+            doc_a, execution_mode="direct", prompt="Stale", owner_id="gw-old", lease_seconds=60
+        )["task"]
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            conn.execute("UPDATE ai_tasks SET lease_expires_at = 1 WHERE id = ?", (stale["id"],))
+        finally:
+            conn.close()
+        self.assertEqual(self.store.ai_task_expire_stale(), 1)
+        expired_row = self.store.ai_task_get(stale["id"])
+        self.assertEqual(expired_row["status"], "error")
+        self.assertEqual(expired_row["error_msg"], "lease_expired")
+
+    def test_notes_my_dual_tab_draft_conflict_external_edit_and_confirm(self) -> None:
+        doc_a = self.doc_a["id"]
+        r0 = self.store.notes_my_read(doc_a)
+        self.assertEqual(r0["draft_version"], 0)
+        self.assertIsNone(r0["draft_text"])
+
+        # Clean write succeeds and advances draft_version -> 1
+        w1 = self.store.notes_my_write(
+            doc_a,
+            my_notes="Initial thoughts from tab 1",
+            base_my_notes_version=r0["my_notes_version"],
+            expected_draft_version=r0["draft_version"],
+        )
+        self.assertTrue(w1["ok"])
+        self.assertFalse(w1["conflict"])
+        self.assertEqual(w1["draft_version"], 1)
+        md_path = Path(w1["path"])
+        self.assertTrue(md_path.is_file())
+        self.assertIn("Initial thoughts from tab 1", md_path.read_text("utf-8"))
+
+        # Simulate external Typora edit to the My Notes section
+        ext_md = md_path.read_text("utf-8").replace("Initial thoughts from tab 1", "Edited in Typora externally")
+        md_path.write_text(ext_md, "utf-8")
+
+        # Tab 1 tries to save against old base_my_notes_version -> conflict, external file untouched, draft saved
+        w_conflict = self.store.notes_my_write(
+            doc_a,
+            my_notes="Local unsaved edits from tab 1",
+            base_my_notes_version=w1["my_notes_version"],
+            expected_draft_version=w1["draft_version"],
+        )
+        self.assertFalse(w_conflict["ok"])
+        self.assertTrue(w_conflict["conflict"])
+        self.assertEqual(w_conflict["reason"], "external_modified")
+        self.assertEqual(w_conflict["draft_version"], 2)
+        self.assertEqual(w_conflict["external_my_notes"], "Edited in Typora externally")
+        self.assertEqual(md_path.read_text("utf-8"), ext_md)
+        self.assertTrue(Path(w_conflict["draft_path"]).is_file())
+        self.assertEqual(Path(w_conflict["draft_path"]).read_text("utf-8"), "Local unsaved edits from tab 1")
+
+        # Tab 2 tries to save with stale expected_draft_version=1 -> rejected without overwriting tab 1's draft
+        w_stale = self.store.notes_my_write(
+            doc_a,
+            my_notes="Stale tab 2 edit",
+            base_my_notes_version=w_conflict["my_notes_version"],
+            expected_draft_version=1,
+        )
+        self.assertFalse(w_stale["ok"])
+        self.assertTrue(w_stale["conflict"])
+        self.assertEqual(w_stale["reason"], "stale_draft_version")
+        self.assertEqual(w_stale["draft_text"], "Local unsaved edits from tab 1")
+
+        # Confirm with wrong hash fails and retains draft
+        bad_hash = self.store.notes_my_confirm(doc_a, expected_draft_version=2, expected_merged_md_hash="0" * 64)
+        self.assertFalse(bad_hash["ok"])
+        self.assertEqual(bad_hash["reason"], "md_hash_mismatch")
+
+        # Confirm with stale draft_version fails and retains draft
+        merged_md = ext_md.replace("Edited in Typora externally", "Merged Typora + Tab 1")
+        md_path.write_text(merged_md, "utf-8")
+        merged_hash = self.store.md_content_hash(merged_md)
+        bad_ver = self.store.notes_my_confirm(doc_a, expected_draft_version=1, expected_merged_md_hash=merged_hash)
+        self.assertFalse(bad_ver["ok"])
+        self.assertEqual(bad_ver["reason"], "stale_draft_version")
+
+        # Confirm with matching draft_version and merged hash succeeds and clears draft while advancing version -> 3
+        ok_confirm = self.store.notes_my_confirm(doc_a, expected_draft_version=2, expected_merged_md_hash=merged_hash)
+        self.assertTrue(ok_confirm["ok"])
+        self.assertFalse(ok_confirm["conflict"])
+        self.assertEqual(ok_confirm["draft_version"], 3)
+
+        r_final = self.store.notes_my_read(doc_a)
+        self.assertIsNone(r_final["draft_text"])
+        self.assertEqual(r_final["draft_version"], 3)
+        self.assertEqual(r_final["my_notes"], "Merged Typora + Tab 1")
+
+    def test_stdio_worker_m1_pr2_rpcs_roundtrip(self) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(SERVER_DIR / "pdf_store.py"), "--stdio-worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={
+                **os.environ,
+                "PDF_READER_NOTES_DIR": str(self.notes_dir),
+                "PDF_READER_RUN_DIR": str(self.run_dir),
+            },
+        )
+        try:
+            def rpc(req_id: int, method: str, params: dict) -> dict:
+                assert proc.stdin and proc.stdout
+                proc.stdin.write(json.dumps({"id": req_id, "method": method, "params": params}) + "\n")
+                proc.stdin.flush()
+                resp = json.loads(proc.stdout.readline())
+                self.assertTrue(resp.get("ok"), f"RPC {method} failed: {resp}")
+                return resp["result"]
+
+            doc_id = self.doc_a["id"]
+            added = rpc(1, "tray_add", {"doc": doc_id, "page": 1, "kind": "area", "image_base64": self.TINY_PNG_B64})
+            tid = added["item"]["id"]
+            listed = rpc(2, "tray_list", {"doc": doc_id})
+            self.assertEqual(len(listed["items"]), 1)
+
+            ho = rpc(3, "tray_handoff", {"doc": doc_id, "prompt": "Handoff via RPC", "tray_ids": [tid]})
+            self.assertTrue(ho["handoff_id"].startswith("ho_"))
+
+            created = rpc(
+                4,
+                "ai_task_create",
+                {"doc": doc_id, "execution_mode": "direct", "prompt": "Direct RPC", "tray_ids": [tid], "owner_id": "gw-rpc"},
+            )
+            task_id = created["task"]["id"]
+            sigs = rpc(5, "poll_sigs", {"doc": doc_id})
+            self.assertIn("traySig", sigs)
+            self.assertIn("mdSig", sigs)
+            self.assertEqual(len(sigs["activeTasks"]), 1)
+
+            rpc(6, "ai_task_update", {"id": task_id, "owner_id": "gw-rpc", "expected_status": "thinking", "stage": "streaming"})
+            done = rpc(7, "ai_task_complete", {"id": task_id, "owner_id": "gw-rpc", "comment": "RPC AI note"})
+            self.assertTrue(done["ok"])
+
+            nr = rpc(8, "notes_my_read", {"doc": doc_id})
+            nw = rpc(
+                9,
+                "notes_my_write",
+                {
+                    "doc": doc_id,
+                    "my_notes": "RPC My Notes",
+                    "base_my_notes_version": nr["my_notes_version"],
+                    "expected_draft_version": nr["draft_version"],
+                },
+            )
+            self.assertTrue(nw["ok"])
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+            proc.terminate()
+            proc.wait(timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()
