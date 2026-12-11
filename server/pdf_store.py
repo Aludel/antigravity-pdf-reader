@@ -115,6 +115,7 @@ TASK_EXECUTION_MODES = {"direct", "mcp"}
 TASK_TARGET_MODES = {"pdf_annotation", "chat_handoff", "toc_build", "kg_extract"}
 MAX_TRAY_IMAGES = 8
 CHAT_HANDOFF_TTL_SECONDS = 86400
+MCP_TASK_TTL_SECONDS = 86400
 QA_STATUS = {"pending", "done", "error", "untracked"}
 USER_START = "<!-- My Notes:start (content between these two comment lines is preserved across syncs) -->"
 USER_END = "<!-- My Notes:end -->"
@@ -1117,13 +1118,15 @@ def delete_item(doc_id: str, item_id: str) -> dict | None:
         return None
     after_items_changed(doc_id)
     if remaining_count == 0:
-        doc = get_doc(doc_id)
-        if doc:
-            md = markdown_path(doc)
-            if md.exists():
-                ext = extract_user_section(md.read_text("utf-8"))
-                if ext is not None and not ext.strip():
-                    md.unlink(missing_ok=True)
+        with _md_doc_lock(doc_id):
+            if not load_items(doc_id):
+                doc = get_doc(doc_id)
+                if doc:
+                    md = markdown_path(doc)
+                    if md.is_file():
+                        ext = extract_user_section(md.read_text("utf-8"))
+                        if ext is not None and not ext.strip():
+                            md.unlink(missing_ok=True)
     return gone
 
 
@@ -1513,9 +1516,11 @@ def notes_my_read(doc_id: str) -> dict:
     doc = _require_doc(doc_id)
     md = markdown_path(doc)
     items = load_items(doc["id"])
+    markers_missing = False
     if md.is_file():
         full_md = md.read_text("utf-8")
         ext = extract_user_section(full_md)
+        markers_missing = ext is None
         my_notes = ext if ext is not None else ""
         st = md.stat()
         mtime_ms = int(st.st_mtime_ns // 1_000_000)
@@ -1539,14 +1544,25 @@ def notes_my_read(doc_id: str) -> dict:
             draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
         finally:
             conn.close()
+    draft_text = draft["draft_text"]
+    draft_path = str(draft["draft_path"] or "")
+    # If a prior process crashed after disk write before clearing DB draft, treat identical draft as converged.
+    if (
+        not markers_missing
+        and draft_text is not None
+        and _normalize_my_notes(draft_text) == _normalize_my_notes(my_notes)
+    ):
+        draft_text = None
+        draft_path = ""
     return {
         "path": str(md),
         "my_notes": my_notes,
         "full_md": full_md,
-        "draft_text": draft["draft_text"],
+        "markers_missing": markers_missing,
+        "draft_text": draft_text,
         "draft_version": int(draft["draft_version"] or 0),
         "base_my_notes_version": str(draft["base_my_notes_version"] or ""),
-        "draft_path": str(draft["draft_path"] or ""),
+        "draft_path": draft_path,
         "my_notes_version": my_notes_version(my_notes),
         "merged_md_hash": md_content_hash(full_md),
         "mtime_ms": mtime_ms,
@@ -1571,6 +1587,77 @@ def _write_working_draft_file(doc_id: str, text: str) -> Path:
     return draft_file
 
 
+def _remove_working_draft_file(doc_id: str, draft_path: str = "") -> None:
+    """Best-effort removal of a cleared working draft file strictly inside `DRAFTS_DIR`."""
+    candidates: list[Path] = [DRAFTS_DIR / f"{doc_id}.md"]
+    if str(draft_path or "").strip():
+        candidates.append(Path(str(draft_path)))
+    try:
+        drafts_root = DRAFTS_DIR.resolve()
+    except OSError:
+        return
+    seen: set[Path] = set()
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+        except OSError:
+            continue
+        if resolved in seen or drafts_root not in resolved.parents:
+            continue
+        seen.add(resolved)
+        try:
+            resolved.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _write_md_if_unchanged(
+    md: Path,
+    rendered: str,
+    expected_existed: bool,
+    expected_sig: str,
+    expected_hash: str,
+) -> bool:
+    """Atomically create a new Markdown file or replace an existing one only if unchanged on disk."""
+    if not expected_existed:
+        md.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(str(md), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        except FileExistsError:
+            return False
+        try:
+            os.write(fd, rendered.encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+
+    try:
+        with open(md, "rb") as fh:
+            if os.name != "nt":
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fstat = os.fstat(fh.fileno())
+                try:
+                    pstat = md.stat()
+                except FileNotFoundError:
+                    return False
+                if (pstat.st_dev, pstat.st_ino) != (fstat.st_dev, fstat.st_ino):
+                    return False
+                cur_sig = f"{fstat.st_size}:{int(fstat.st_mtime_ns // 1_000_000)}"
+                if cur_sig != expected_sig:
+                    return False
+                raw = fh.read()
+                if hashlib.sha256(raw).hexdigest() != expected_hash:
+                    return False
+                write_text_atomic(md, rendered)
+                return True
+            finally:
+                if os.name != "nt":
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except FileNotFoundError:
+        return False
+
+
 def notes_my_write(
     doc_id: str,
     my_notes: str,
@@ -1585,11 +1672,16 @@ def notes_my_write(
     exp_draft = int(expected_draft_version or 0)
     with _md_doc_lock(did):
         md = markdown_path(doc)
-        existing = md.read_text("utf-8") if md.is_file() else None
-        before_sig = stat_sig(md) if md.is_file() else "0:0"
-        current_my_notes = (extract_user_section(existing) or "") if existing is not None else ""
+        existed = md.is_file()
+        existing_bytes = md.read_bytes() if existed else None
+        existing = existing_bytes.decode("utf-8") if existing_bytes is not None else None
+        existing_hash = hashlib.sha256(existing_bytes).hexdigest() if existing_bytes is not None else ""
+        before_sig = stat_sig(md) if existed else "0:0"
+        extracted = extract_user_section(existing) if existing is not None else ""
+        markers_missing = existing is not None and extracted is None
+        current_my_notes = extracted if extracted is not None else ""
         current_ver = my_notes_version(current_my_notes)
-        cur_mtime_ms = int(md.stat().st_mtime_ns // 1_000_000) if md.is_file() else 0
+        cur_mtime_ms = int(md.stat().st_mtime_ns // 1_000_000) if existed else 0
 
         conn = _open_rw()
         try:
@@ -1608,35 +1700,53 @@ def notes_my_write(
                     "md_sig": before_sig,
                 }
 
+            if markers_missing and existing is not None:
+                backup_path = BACKUP_DIR / f"{md.stem}.{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
+                write_text_atomic(backup_path, existing)
+                draft_file = _write_working_draft_file(did, new_notes)
+                ok, saved = pdf_db.notes_draft_save_rw(conn, did, exp_draft, new_notes, base_ver, str(draft_file))
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "reason": "missing_markers" if ok else "stale_draft_version",
+                    "backup_path": str(backup_path),
+                    "draft_version": int(saved["draft_version"]),
+                    "draft_text": saved["draft_text"],
+                    "external_my_notes": "",
+                    "my_notes_version": current_ver,
+                    "draft_path": str(saved["draft_path"] or str(draft_file)),
+                    "mtime_ms": cur_mtime_ms,
+                    "md_sig": before_sig,
+                }
+
             items = pdf_db.load_items_ro(conn, did)
             rendered = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
-            # Re-verify file on disk right before write to close external Typora race window
-            after_check_sig = stat_sig(md) if md.is_file() else "0:0"
-            if base_ver != current_ver or after_check_sig != before_sig:
+
+            def _save_external_conflict() -> dict:
                 latest_existing = md.read_text("utf-8") if md.is_file() else None
                 latest_my = (extract_user_section(latest_existing) or "") if latest_existing is not None else ""
                 latest_ver = my_notes_version(latest_my)
                 draft_file = _write_working_draft_file(did, new_notes)
-                ok, saved = pdf_db.notes_draft_save_rw(conn, did, exp_draft, new_notes, base_ver, str(draft_file))
-                if not ok:
+                ok_save, saved_row = pdf_db.notes_draft_save_rw(conn, did, exp_draft, new_notes, base_ver, str(draft_file))
+                if not ok_save:
                     return {
                         "ok": False,
                         "conflict": True,
                         "reason": "stale_draft_version",
-                        "draft_version": int(saved["draft_version"]),
-                        "draft_text": saved["draft_text"],
+                        "draft_version": int(saved_row["draft_version"]),
+                        "draft_text": saved_row["draft_text"],
                         "external_my_notes": latest_my,
                         "my_notes_version": latest_ver,
-                        "draft_path": str(saved["draft_path"] or ""),
+                        "draft_path": str(saved_row["draft_path"] or ""),
                         "mtime_ms": int(md.stat().st_mtime_ns // 1_000_000) if md.is_file() else 0,
-                        "md_sig": after_check_sig,
+                        "md_sig": stat_sig(md) if md.is_file() else "0:0",
                     }
                 return {
                     "ok": False,
                     "conflict": True,
                     "reason": "external_modified",
-                    "draft_version": int(saved["draft_version"]),
-                    "draft_text": saved["draft_text"],
+                    "draft_version": int(saved_row["draft_version"]),
+                    "draft_text": saved_row["draft_text"],
                     "external_my_notes": latest_my,
                     "my_notes_version": latest_ver,
                     "draft_path": str(draft_file),
@@ -1644,13 +1754,48 @@ def notes_my_write(
                     "md_sig": stat_sig(md) if md.is_file() else "0:0",
                 }
 
-            write_text_atomic(md, rendered)
+            if base_ver != current_ver:
+                return _save_external_conflict()
+            if not _write_md_if_unchanged(md, rendered, existed, before_sig, existing_hash):
+                return _save_external_conflict()
+
             new_ver = my_notes_version(new_notes)
-            ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
+            try:
+                ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
+            except BaseException:
+                try:
+                    if existing is not None:
+                        write_text_atomic(md, existing)
+                    else:
+                        md.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+            if not ok:
+                try:
+                    if existing is not None:
+                        write_text_atomic(md, existing)
+                    else:
+                        md.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "reason": "stale_draft_version",
+                    "draft_version": int(cleared["draft_version"]),
+                    "draft_text": cleared["draft_text"],
+                    "external_my_notes": current_my_notes,
+                    "my_notes_version": current_ver,
+                    "draft_path": str(cleared["draft_path"] or ""),
+                    "mtime_ms": cur_mtime_ms,
+                    "md_sig": before_sig,
+                }
+            _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             new_st = md.stat()
             new_mtime_ms = int(new_st.st_mtime_ns // 1_000_000)
             return {
-                "ok": bool(ok),
+                "ok": True,
                 "conflict": False,
                 "draft_version": int(cleared["draft_version"]),
                 "my_notes_version": new_ver,
@@ -1698,6 +1843,7 @@ def notes_my_confirm(doc_id: str, expected_draft_version: int, expected_merged_m
                     "reason": "stale_draft_version",
                     "draft_version": int(updated["draft_version"]),
                 }
+            _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             return {
                 "ok": True,
                 "conflict": False,
@@ -1738,6 +1884,19 @@ def tray_list(doc_id: str, selected_only: bool = False) -> dict:
     return {"items": [], "sig": "0:0"}
 
 
+def _validate_doc_page(doc: dict, page: int) -> int:
+    try:
+        pg = int(page)
+    except (TypeError, ValueError) as exc:
+        raise PdfError("Invalid page number") from exc
+    if pg < 1:
+        raise PdfError("Page number must be >= 1")
+    total = int(doc.get("pages") or 0)
+    if total > 0 and pg > total:
+        raise PdfError(f"Page number out of range: this PDF has {total} pages")
+    return pg
+
+
 def tray_add(
     doc_id: str,
     page: int,
@@ -1751,12 +1910,7 @@ def tray_add(
     clean_kind = str(kind or "area").strip().lower()
     if clean_kind not in TRAY_KINDS:
         raise PdfError("Tray kind must be 'area' or 'selection'")
-    try:
-        pg = int(page)
-    except (TypeError, ValueError) as exc:
-        raise PdfError("Invalid page number") from exc
-    if pg < 1:
-        raise PdfError("Page number must be >= 1")
+    pg = _validate_doc_page(doc, page)
     clean_bbox = None
     if bbox is not None:
         cleaned = clean_rects([bbox])
@@ -1836,20 +1990,24 @@ def _freeze_tray_snapshot(
             f"At most {MAX_TRAY_IMAGES} capture images can be submitted at once (got {len(image_items)}). "
             "Please deselect some tray items and retry."
         )
-    frozen_items = [
-        {
-            "id": it["id"],
-            "page": int(it["page"]),
-            "book_page": format_book_page(int(it["page"]), doc),
-            "kind": it["kind"],
-            "quote": it["quote"],
-            "bbox": it["bbox"],
-            "image_rel": it["image_rel"],
-        }
-        for it in selected_items
-    ]
+    frozen_items = []
+    for it in selected_items:
+        it_page = _validate_doc_page(doc, int(it["page"]))
+        frozen_items.append(
+            {
+                "id": it["id"],
+                "page": it_page,
+                "book_page": format_book_page(it_page, doc),
+                "kind": it["kind"],
+                "quote": it["quote"],
+                "bbox": it["bbox"],
+                "image_rel": it["image_rel"],
+            }
+        )
     eff_page = int(anchor_page or 0)
-    if eff_page <= 0 and frozen_items:
+    if eff_page > 0:
+        eff_page = _validate_doc_page(doc, eff_page)
+    elif frozen_items:
         eff_page = int(frozen_items[0]["page"])
     eff_bbox = anchor_bbox
     if eff_bbox is None and frozen_items and frozen_items[0].get("bbox"):
@@ -1876,6 +2034,7 @@ def tray_handoff(
     """Create an immutable `chat_handoff` snapshot task (24h TTL) for `pdf_current(handoff_id=...)`."""
     doc = _require_doc(doc_id)
     handoff_id = new_item_id("handoff")
+    expected_fp = str(doc.get("fp") or "")
     with FileLock(CAPTURES_DIR / ".captures"):
         conn = _open_rw()
         try:
@@ -1891,7 +2050,7 @@ def tray_handoff(
                     "target_mode": "chat_handoff",
                     "status": "queued",
                     "prompt": str(prompt or ""),
-                    "source_fp": str(doc.get("fp") or ""),
+                    "source_fp": expected_fp,
                     "snapshot": snap,
                     "anchor_page": int(anchor["page"] or 0),
                     "anchor_bbox": anchor["bbox"],
@@ -1899,6 +2058,7 @@ def tray_handoff(
                     "created_at": local_iso(),
                 },
                 expires_in_seconds=max(1, int(ttl_seconds)),
+                expected_source_fp=expected_fp,
             )
             return {"handoff_id": task["id"], "task": task, "expires_at": task["expires_at"]}
         finally:
@@ -1916,6 +2076,7 @@ def ai_task_create(
     anchor_quote: str = "",
     owner_id: str | None = None,
     lease_seconds: int = 90,
+    ttl_seconds: int = MCP_TASK_TTL_SECONDS,
 ) -> dict:
     doc = _require_doc(doc_id)
     ex_mode = str(execution_mode or "").strip().lower()
@@ -1933,6 +2094,7 @@ def ai_task_create(
     task_id = new_item_id("task")
     init_status = "thinking" if ex_mode == "direct" else "queued"
     eff_owner = (str(owner_id).strip() or f"gw_{os.getpid()}_{secrets.token_hex(3)}") if ex_mode == "direct" else None
+    expected_fp = str(doc.get("fp") or "")
     with FileLock(CAPTURES_DIR / ".captures"):
         conn = _open_rw()
         try:
@@ -1956,7 +2118,7 @@ def ai_task_create(
                     "target_mode": tgt_mode,
                     "status": init_status,
                     "prompt": str(prompt or ""),
-                    "source_fp": str(doc.get("fp") or ""),
+                    "source_fp": expected_fp,
                     "snapshot": snap,
                     "anchor_page": int(anchor["page"] or 0),
                     "anchor_bbox": anchor["bbox"],
@@ -1964,6 +2126,8 @@ def ai_task_create(
                     "created_at": local_iso(),
                 },
                 lease_seconds=max(5, int(lease_seconds)) if ex_mode == "direct" else None,
+                expires_in_seconds=max(1, int(ttl_seconds)) if ex_mode == "mcp" else None,
+                expected_source_fp=expected_fp,
             )
             return {"task": task}
         finally:
@@ -2083,6 +2247,15 @@ def ai_task_complete(
         if cleaned:
             clean_bbox = cleaned[0]
 
+    def _resolve_live_fp(doc: dict) -> str | None:
+        path = str(doc.get("path") or "").strip()
+        if not path or not os.path.isfile(path):
+            return None
+        try:
+            return fingerprint(path)
+        except OSError:
+            return None
+
     def _build_item(task: dict, doc: dict) -> dict:
         snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
         tray_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
@@ -2091,6 +2264,7 @@ def ai_task_complete(
             eff_page = int(tray_items[0].get("page") or 1)
         if eff_page <= 0:
             eff_page = 1
+        eff_page = _validate_doc_page(doc, eff_page)
         eff_bbox = clean_bbox if clean_bbox is not None else task.get("anchor_bbox")
         eff_quote = one_line(quote) or one_line(task.get("anchor_quote") or "")
         eff_image = ""
@@ -2119,10 +2293,17 @@ def ai_task_complete(
 
     conn = _open_rw()
     try:
-        result = pdf_db.ai_task_complete_rw(conn, tid, _build_item, clean_comment, owner_id=owner_id)
+        result = pdf_db.ai_task_complete_rw(
+            conn,
+            tid,
+            _build_item,
+            clean_comment,
+            owner_id=owner_id,
+            resolve_live_fp_fn=_resolve_live_fp,
+        )
     finally:
         conn.close()
-    if result.get("ok") and not result.get("already_done"):
+    if result.get("ok"):
         task_doc_id = str((result.get("task") or {}).get("doc_id") or "")
         if task_doc_id:
             after_items_changed(task_doc_id)
@@ -2387,6 +2568,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             anchor_quote=str(p.get("anchor_quote") or ""),
             owner_id=p.get("owner_id"),
             lease_seconds=int(p.get("lease_seconds") or 90),
+            ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
         )
 
     if method == "ai_task_update":

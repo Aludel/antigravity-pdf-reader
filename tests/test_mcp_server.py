@@ -2170,7 +2170,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             sigs = rpc(5, "poll_sigs", {"doc": doc_id})
             self.assertIn("traySig", sigs)
             self.assertIn("mdSig", sigs)
-            self.assertEqual(len(sigs["activeTasks"]), 1)
+            active_ids = [t["id"] for t in sigs["activeTasks"]]
+            self.assertEqual(active_ids, [task_id])
+            self.assertNotIn(ho["handoff_id"], active_ids)
 
             rpc(6, "ai_task_update", {"id": task_id, "owner_id": "gw-rpc", "expected_status": "thinking", "stage": "streaming"})
             done = rpc(7, "ai_task_complete", {"id": task_id, "owner_id": "gw-rpc", "comment": "RPC AI note"})
@@ -2194,6 +2196,154 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                     stream.close()
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_notes_my_missing_markers_backup_and_draft_file_cleanup(self) -> None:
+        doc_a = self.doc_a["id"]
+        md_path = self.store.markdown_path(self.doc_a)
+        original_content = "# Custom handwritten notes\n\nNo markers here, must never be lost.\n"
+        md_path.write_text(original_content, "utf-8")
+
+        r0 = self.store.notes_my_read(doc_a)
+        self.assertTrue(r0["markers_missing"])
+
+        res = self.store.notes_my_write(
+            doc_a,
+            my_notes="New attempt",
+            base_my_notes_version=r0["my_notes_version"],
+            expected_draft_version=r0["draft_version"],
+        )
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["conflict"])
+        self.assertEqual(res["reason"], "missing_markers")
+        self.assertEqual(md_path.read_text("utf-8"), original_content)
+        backup_path = Path(res["backup_path"])
+        self.assertTrue(backup_path.is_file())
+        self.assertEqual(backup_path.read_text("utf-8"), original_content)
+        draft_path = Path(res["draft_path"])
+        self.assertTrue(draft_path.is_file())
+
+        # Restore markers and confirm -> working draft file is removed from DRAFTS_DIR
+        merged_md = (
+            f"{original_content}\n{self.store.USER_START}\nMerged notes\n{self.store.USER_END}\n"
+        )
+        md_path.write_text(merged_md, "utf-8")
+        ok_confirm = self.store.notes_my_confirm(
+            doc_a,
+            expected_draft_version=res["draft_version"],
+            expected_merged_md_hash=self.store.md_content_hash(merged_md),
+        )
+        self.assertTrue(ok_confirm["ok"])
+        self.assertFalse(draft_path.exists())
+
+    def test_direct_task_fail_requires_owner_and_live_disk_fp_detection(self) -> None:
+        doc_a = self.doc_a["id"]
+        dir_task = self.store.ai_task_create(
+            doc_a, execution_mode="direct", prompt="Direct owner check", owner_id="gw-owner"
+        )["task"]
+        tid = dir_task["id"]
+
+        # Omitting or mismatching owner_id cannot fail an active direct task
+        with self.assertRaisesRegex(self.db.PdfError, "owner mismatch"):
+            self.store.ai_task_fail(tid, error_msg="hijack")
+        with self.assertRaisesRegex(self.db.PdfError, "owner mismatch"):
+            self.store.ai_task_fail(tid, error_msg="hijack", owner_id="gw-other")
+        self.assertEqual(self.store.ai_task_get(tid)["status"], "thinking")
+
+        # Rightful owner can fail the task
+        failed = self.store.ai_task_fail(tid, error_msg="upstream timeout", owner_id="gw-owner")
+        self.assertEqual(failed["task"]["status"], "error")
+
+        # Live on-disk PDF edit detected even without calling register_doc()
+        mcp_task = self.store.ai_task_create(doc_a, execution_mode="mcp", prompt="Live fp check")["task"]
+        TestM1SqliteStorageMigration._make_minimal_pdf(self.pdf_a, "Alpha modified silently on disk")
+        res = self.srv.pdf_add_note(comment="Answer before disk change", source_task_id=mcp_task["id"])
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["document_changed"])
+        self.assertEqual(res["result_text"], "Answer before disk change")
+        self.assertEqual(len(self.store.load_items(doc_a)), 0)
+
+    def test_page_bounds_book_page_offset_deleted_note_retry_and_expired_mcp(self) -> None:
+        # Build a 5-page real PDF so pdf_offset and export_annotated_pdf can be tested end-to-end
+        multi_pdf = _build_two_column_pdf(self.root / "multi.pdf")
+        doc = self.store.register_doc(str(multi_pdf))
+        doc_id = doc["id"]
+        self.store.update_doc_meta(doc_id, {"pages": 5, "pdf_offset": 2})
+
+        # Out-of-range page rejected in tray_add, ai_task_create, and pdf_add_note
+        with self.assertRaisesRegex(self.db.PdfError, "out of range"):
+            self.store.tray_add(doc_id, page=99, kind="selection", quote="Bad page")
+        with self.assertRaisesRegex(self.db.PdfError, "out of range"):
+            self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Bad page", anchor_page=99)
+
+        # Book page 2 with pdf_offset=2 -> physical page 4
+        t_book = self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Explain book p.2")["task"]
+        done = self.srv.pdf_add_note(
+            page=2,
+            comment="AI note on book page 2",
+            use_book_page=True,
+            source_task_id=t_book["id"],
+        )
+        self.assertTrue(done["ok"])
+        self.assertEqual(done["page"], 4)
+        self.assertEqual(done["kind"], "ai_note")
+
+        # Export annotated PDF includes the ai_note annotation on page 4
+        import pymupdf
+
+        out_pdf = self.root / "multi_annotated.pdf"
+        self.srv.pdf_export_notes(doc=doc_id, format="annotated_pdf", output_path=str(out_pdf), open_in="none")
+        with pymupdf.open(out_pdf) as pdf_out:
+            p4_annots = list(pdf_out[3].annots() or [])
+            self.assertGreaterEqual(len(p4_annots), 1)
+            self.assertTrue(any("AI note on book page 2" in (a.info.get("content") or "") for a in p4_annots))
+
+        # Deleting the created ai_note causes idempotent retry to raise PdfError instead of reporting ok
+        self.assertTrue(self.store.delete_item(doc_id, done["note_id"]))
+        with self.assertRaisesRegex(self.db.PdfError, "no longer exists"):
+            self.srv.pdf_add_note(comment="Retry after delete", source_task_id=t_book["id"])
+
+        # Expired MCP task is excluded from pending/active lists, cannot complete, and releases captures
+        t_cap = self.store.tray_add(doc_id, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]
+        t_exp = self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Will expire", tray_ids=[t_cap["id"]])["task"]
+        self.store.tray_clear(doc_id)
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (t_exp["id"],))
+        finally:
+            conn.close()
+        self.assertEqual(self.store.list_pending_mcp_tasks(), [])
+        self.assertEqual(self.store.ai_task_list(doc_id, active_only=True), [])
+        with self.assertRaisesRegex(self.db.PdfError, "expired"):
+            self.srv.pdf_add_note(comment="Late answer", source_task_id=t_exp["id"])
+        self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0.0), 1)
+        self.assertFalse((self.notes_dir / t_cap["image_rel"]).exists())
+
+    def test_pdf_current_preserves_pinned_active_context_alongside_tray_images(self) -> None:
+        doc_id = self.doc_a["id"]
+        self.store.tray_add(doc_id, page=1, kind="area", image_base64=self.TINY_PNG_B64)
+        pinned_path = self.store.CONTEXT_CAPTURE_FILE
+        pinned_path.parent.mkdir(parents=True, exist_ok=True)
+        pinned_path.write_bytes(self.store.PNG_SIG + b"\x00" * 32)
+        self.store.write_json_atomic(
+            self.store.STATE_FILE,
+            {
+                "doc_id": doc_id,
+                "page": 1,
+                "active_context": {
+                    "kind": "area",
+                    "doc_id": doc_id,
+                    "page": 1,
+                    "capture_path": str(pinned_path),
+                    "updated_at": self.store.local_iso(),
+                },
+                "updated_at": self.store.local_iso(),
+            },
+        )
+        res = self.srv.pdf_current(include_capture=True)
+        if self.srv.Image is not None:
+            self.assertIsInstance(res, list)
+            # 1 JSON payload + 1 tray image + 1 pinned active_context image = 3 items
+            self.assertEqual(len(res), 3)
 
 
 if __name__ == "__main__":

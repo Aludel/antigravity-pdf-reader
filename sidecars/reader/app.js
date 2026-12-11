@@ -150,6 +150,7 @@ const I18N = {
     showMore: '展开',
     showLess: '收起',
     pageNoteBadge: '📝 页笔记',
+    aiNoteBadge: '🤖 AI 笔记',
     areaBadge: '⬚ 区域摘录',
     qaBadge: '❓ 历史问答',
     nativeBadge: 'PDF 原生',
@@ -283,6 +284,7 @@ const I18N = {
     showMore: 'Show more',
     showLess: 'Show less',
     pageNoteBadge: '📝 Page Note',
+    aiNoteBadge: '🤖 AI Note',
     areaBadge: '⬚ Area',
     qaBadge: '❓ Q&A',
     nativeBadge: 'PDF',
@@ -2866,7 +2868,7 @@ function inlineEditor(card, it, field, placeholder) {
     const v = ta.value.trim();
     ta.blur();
     if (save && v !== String(it[field] || '').trim()) {
-      if (field === 'comment' && it.kind === 'note' && !v) await deleteItems([it.id]);
+      if (field === 'comment' && (it.kind === 'note' || it.kind === 'ai_note') && !v) await deleteItems([it.id]);
       else await updateItem(it.id, { [field]: v });
     }
     renderDrawer();
@@ -3057,6 +3059,8 @@ function noteCard(it) {
     head.append(el('span', 'label', T().qaBadge));
   } else if (it.kind === 'note') {
     head.append(el('span', 'label', T().pageNoteBadge));
+  } else if (it.kind === 'ai_note') {
+    head.append(el('span', 'label', T().aiNoteBadge));
   } else if (it.kind === 'area') {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
     head.append(el('i', `dot dot-${color}`), el('span', 'label', `${colorLabel(color)} · ${T().areaBadge}`));
@@ -3116,15 +3120,22 @@ function noteCard(it) {
     }
     if (commentText || !isNative) card.append(cm);
   } else {
-    if (it.kind === 'highlight') {
+    if (it.kind === 'ai_note' && it.image) {
+      const shot = el('img', 'qa-shot');
+      shot.alt = 'AI capture';
+      shot.addEventListener('click', () => goToItem(it));
+      loadCaptureThumb(shot, it.image);
+      card.append(shot);
+    }
+    if (it.kind === 'highlight' || (it.kind === 'ai_note' && it.quote)) {
       const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '(Highlight)');
       q.addEventListener('click', () => goToItem(it));
       card.append(q);
-      if (!isNative && !it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', T().unanchorable));
+      if (it.kind === 'highlight' && !isNative && !it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', T().unanchorable));
     }
     const commentText = it.comment || '';
     if (commentText || !isNative) {
-      const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || (it.kind === 'note' ? '' : T().addCommentHint));
+      const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || ((it.kind === 'note' || it.kind === 'ai_note') ? '' : T().addCommentHint));
       if (!isNative) {
         cm.addEventListener('click', () => {
           const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
@@ -3196,7 +3207,7 @@ function renderDrawer(focusId = null) {
     ];
     const list = combined.filter((x) => {
       if (S.filter === 'all') return true;
-      if (S.filter === 'note') return x.kind === 'note';
+      if (S.filter === 'note') return x.kind === 'note' || x.kind === 'ai_note';
       if (S.filter === 'area') return x.kind === 'area';
       if (S.filter === 'qa') return x.kind === 'qa';
       if (S.filter === 'native') return x.source === 'pdf_native';

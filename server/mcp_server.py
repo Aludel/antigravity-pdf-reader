@@ -895,13 +895,29 @@ def pdf_current(
         }
 
         if include_capture:
-            tray_imgs = _collect_tray_images(selected_tray)
-            if tray_imgs:
-                return [json.dumps(payload, ensure_ascii=False), *tray_imgs]
-            if active_context:
-                png_bytes = _read_active_capture_png(active_context)
-                if png_bytes and Image:
-                    return [json.dumps(payload, ensure_ascii=False), Image(data=png_bytes, format="png")]
+            imgs = _collect_tray_images(selected_tray)
+            if active_context and Image and len(imgs) < MAX_TRAY_IMAGES:
+                seen_paths: set[Path] = set()
+                for tr in selected_tray:
+                    rel = str(tr.get("image_rel") or "").strip()
+                    if rel:
+                        try:
+                            seen_paths.add((Path(rel) if os.path.isabs(rel) else (NOTES_ROOT / rel)).resolve())
+                        except OSError:
+                            pass
+                cap = str(active_context.get("capture_path") or "").strip()
+                cap_resolved = None
+                if cap:
+                    try:
+                        cap_resolved = Path(cap).resolve()
+                    except OSError:
+                        cap_resolved = None
+                if cap_resolved is None or cap_resolved not in seen_paths:
+                    png_bytes = _read_active_capture_png(active_context)
+                    if png_bytes:
+                        imgs.append(Image(data=png_bytes, format="png"))
+            if imgs:
+                return [json.dumps(payload, ensure_ascii=False), *imgs]
         return payload
     except PdfError:
         raise
@@ -1422,13 +1438,30 @@ def pdf_add_note(
 
         task_id = str(source_task_id or "").strip()
         if task_id:
+            eff_page = int(page or 0)
+            if eff_page:
+                task_row = ai_task_get(task_id)
+                if task_row:
+                    tdoc_pre = get_doc(str(task_row.get("doc_id") or ""))
+                    if tdoc_pre:
+                        total = (
+                            _page_count_readonly(tdoc_pre)
+                            if os.path.exists(str(tdoc_pre.get("path") or ""))
+                            else int(tdoc_pre.get("pages") or 0)
+                        )
+                        if total > 0:
+                            eff_page = _resolve_target_page_readonly(
+                                tdoc_pre, eff_page, total, use_book_page=use_book_page
+                            )
+                        elif use_book_page:
+                            eff_page = book_to_pdf_page(eff_page, tdoc_pre)
             res = ai_task_complete(
                 task_id,
                 comment=clean_comment,
                 quote=clean_quote,
                 bbox=bbox,
                 color=color,
-                page=int(page or 0),
+                page=eff_page,
                 author="agent",
             )
             if res.get("document_changed"):

@@ -634,7 +634,13 @@ def list_ai_tasks_ro(
 ) -> list[dict[str, Any]]:
     if doc_id is not None and active_only:
         rows = conn.execute(
-            "SELECT * FROM ai_tasks WHERE doc_id = ? AND status NOT IN (?, ?, ?) ORDER BY updated_at DESC, rowid DESC",
+            """
+            SELECT * FROM ai_tasks
+            WHERE doc_id = ?
+              AND status NOT IN (?, ?, ?)
+              AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+            ORDER BY updated_at DESC, rowid DESC
+            """,
             (doc_id, *ACTIVE_TASK_EXCLUDED_STATUSES),
         ).fetchall()
     elif doc_id is not None:
@@ -644,7 +650,12 @@ def list_ai_tasks_ro(
         ).fetchall()
     elif active_only:
         rows = conn.execute(
-            "SELECT * FROM ai_tasks WHERE status NOT IN (?, ?, ?) ORDER BY updated_at DESC, rowid DESC",
+            """
+            SELECT * FROM ai_tasks
+            WHERE status NOT IN (?, ?, ?)
+              AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+            ORDER BY updated_at DESC, rowid DESC
+            """,
             ACTIVE_TASK_EXCLUDED_STATUSES,
         ).fetchall()
     else:
@@ -658,13 +669,14 @@ def list_ai_tasks_ro(
 
 
 def list_pending_mcp_tasks_ro(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """List cross-document queued MCP annotation tasks in FIFO order (created_at, rowid)."""
+    """List cross-document queued, non-expired MCP annotation tasks in FIFO order (created_at, rowid)."""
     rows = conn.execute(
         """
         SELECT * FROM ai_tasks
         WHERE target_mode = 'pdf_annotation'
           AND execution_mode = 'mcp'
           AND status = 'queued'
+          AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
         ORDER BY created_at ASC, rowid ASC
         """
     ).fetchall()
@@ -700,11 +712,7 @@ def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
         """
         SELECT snapshot_json FROM ai_tasks
         WHERE status NOT IN (?, ?, ?)
-          AND NOT (
-            target_mode = 'chat_handoff'
-            AND expires_at IS NOT NULL
-            AND expires_at <= CAST(strftime('%s', 'now') AS INTEGER)
-          )
+          AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
         """,
         ACTIVE_TASK_EXCLUDED_STATUSES,
     ).fetchall():
@@ -1496,6 +1504,7 @@ def ai_task_create_rw(
     task: dict[str, Any],
     lease_seconds: int | None = None,
     expires_in_seconds: int | None = None,
+    expected_source_fp: str | None = None,
 ) -> dict[str, Any]:
     now = str(task.get("created_at") or _local_iso())
     doc_id = str(task["doc_id"])
@@ -1504,6 +1513,12 @@ def ai_task_create_rw(
     snap_json = json.dumps(task.get("snapshot") or {}, ensure_ascii=False)
     conn.execute("BEGIN IMMEDIATE")
     try:
+        doc_row = conn.execute("SELECT fp FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if doc_row is None:
+            raise PdfError("Document not found in library; please reopen the PDF")
+        current_fp = str(doc_row["fp"] or "")
+        if expected_source_fp is not None and current_fp != str(expected_source_fp):
+            raise PdfError("Document changed while creating AI task; please retry.")
         _ensure_doc_key_tx(conn, doc_id)
         db_now = _db_epoch_now_tx(conn)
         lease_exp = (db_now + int(lease_seconds)) if lease_seconds is not None else task.get("lease_expires_at")
@@ -1526,7 +1541,7 @@ def ai_task_create_rw(
                 str(task["target_mode"]),
                 str(task["status"]),
                 str(task.get("prompt") or ""),
-                str(task.get("source_fp") or ""),
+                current_fp or str(task.get("source_fp") or ""),
                 int(exp_at) if exp_at is not None else None,
                 snap_json,
                 int(task.get("anchor_page") or 0),
@@ -1642,8 +1657,9 @@ def ai_task_fail_rw(
         if task["status"] in TERMINAL_TASK_STATUSES:
             conn.execute("COMMIT")
             return task, True
-        if task["execution_mode"] == "direct" and owner_id is not None and task["owner_id"] != owner_id:
-            raise PdfError(f"AI task '{task_id}' owner mismatch")
+        if task["execution_mode"] == "direct":
+            if not owner_id or task["owner_id"] != owner_id:
+                raise PdfError(f"AI task '{task_id}' owner mismatch")
         conn.execute(
             "UPDATE ai_tasks SET status = 'error', error_msg = ?, result_text = ?, updated_at = ? WHERE id = ?",
             (str(error_msg or "error")[:500], str(result_text or ""), now, task_id),
@@ -1659,11 +1675,11 @@ def ai_task_fail_rw(
 
 
 def ai_task_expire_stale_rw(conn: sqlite3.Connection) -> int:
-    """Conditionally mark active direct tasks whose DB-clock lease has expired as `error`."""
+    """Conditionally mark active direct tasks past lease and active MCP tasks past expires_at as `error`."""
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        cur = conn.execute(
+        cur_direct = conn.execute(
             """
             UPDATE ai_tasks
             SET status = 'error',
@@ -1676,7 +1692,20 @@ def ai_task_expire_stale_rw(conn: sqlite3.Connection) -> int:
             """,
             (now, *ACTIVE_TASK_EXCLUDED_STATUSES),
         )
-        count = int(cur.rowcount or 0)
+        cur_mcp = conn.execute(
+            """
+            UPDATE ai_tasks
+            SET status = 'error',
+                error_msg = CASE WHEN error_msg = '' THEN 'task_expired' ELSE error_msg END,
+                updated_at = ?
+            WHERE execution_mode = 'mcp'
+              AND status NOT IN (?, ?, ?)
+              AND expires_at IS NOT NULL
+              AND expires_at <= CAST(strftime('%s', 'now') AS INTEGER)
+            """,
+            (now, *ACTIVE_TASK_EXCLUDED_STATUSES),
+        )
+        count = int(cur_direct.rowcount or 0) + int(cur_mcp.rowcount or 0)
         conn.execute("COMMIT")
         return count
     except BaseException:
@@ -1691,15 +1720,16 @@ def ai_task_complete_rw(
     build_item_fn: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]],
     result_text: str,
     owner_id: str | None = None,
+    resolve_live_fp_fn: Callable[[dict[str, Any]], str | None] | None = None,
 ) -> dict[str, Any]:
     """Atomically complete a `pdf_annotation` task and insert its annotation.
 
     Enforces:
-      - Idempotent return of existing `result_note_id` if already `done`.
-      - Rejection if already `cancelled` or `error`.
+      - Idempotent return of existing `result_note_id` if already `done` and note still exists.
+      - Rejection if already `cancelled`, `error`, or `done` with deleted annotation.
       - Owner + DB-clock lease validation for `direct` execution_mode.
-      - `source_fp` match against current `documents.fp`; on mismatch marks task
-        `error` (`document_changed`) with `result_text` preserved and creates no note.
+      - `source_fp` match against both stored `documents.fp` and live PDF fingerprint on disk;
+        on mismatch marks task `error` (`document_changed`) with `result_text` preserved.
     """
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
@@ -1719,6 +1749,10 @@ def ai_task_complete_rw(
                 ).fetchone()
                 if nrow is not None:
                     existing_note = _row_to_annotation(nrow)
+            if existing_note is None:
+                raise PdfError(
+                    f"AI task '{task_id}' was completed earlier, but its annotation '{task['result_note_id']}' no longer exists"
+                )
             conn.execute("COMMIT")
             return {
                 "ok": True,
@@ -1739,9 +1773,22 @@ def ai_task_complete_rw(
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
             if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
                 raise PdfError(f"AI task '{task_id}' lease has expired")
+        elif task["expires_at"] is not None and task["expires_at"] <= db_now:
+            conn.execute(
+                "UPDATE ai_tasks SET status = 'error', error_msg = 'task_expired', updated_at = ? WHERE id = ?",
+                (now, task_id),
+            )
+            conn.execute("COMMIT")
+            raise PdfError(f"AI task '{task_id}' has expired")
 
         doc = get_doc_ro(conn, task["doc_id"])
-        if doc is None or str(doc.get("fp") or "") != str(task["source_fp"] or ""):
+        expected_fp = str(task["source_fp"] or "")
+        fp_mismatch = doc is None or str(doc.get("fp") or "") != expected_fp
+        if not fp_mismatch and doc is not None and resolve_live_fp_fn is not None:
+            live_fp = resolve_live_fp_fn(doc)
+            if not live_fp or live_fp != expected_fp:
+                fp_mismatch = True
+        if fp_mismatch:
             conn.execute(
                 "UPDATE ai_tasks SET status = 'error', result_text = ?, error_msg = 'document_changed', updated_at = ? WHERE id = ?",
                 (str(result_text or ""), now, task_id),
@@ -1758,6 +1805,7 @@ def ai_task_complete_rw(
                 "task": updated_task,
             }
 
+        assert doc is not None
         item = build_item_fn(task, doc)
         item["source_task_id"] = task_id
         _insert_annotation_tx(conn, task["doc_id"], item, now=now)

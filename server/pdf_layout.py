@@ -877,10 +877,19 @@ def export_annotated_pdf(doc: dict, items: list[dict], output_path: str = "") ->
                     if comment:
                         annot.set_info(content=comment)
                     annot.update()
-            elif kind == "note":
+            elif kind in ("note", "ai_note"):
                 body = str(it.get("comment") or "").strip()
+                quote = pdf_store.one_line(it.get("quote"))
+                if kind == "ai_note" and quote:
+                    body = f'"{quote}"\n\n{body}' if body else quote
                 if body:
-                    annot = pg.add_text_annot(_next_note_point(), body)
+                    rects = [
+                        fz.Rect(x0 + r[0] * w, y0 + r[1] * h, x0 + (r[0] + r[2]) * w, y0 + (r[1] + r[3]) * h)
+                        for r in (it.get("rects") or [])
+                        if isinstance(r, (list, tuple)) and len(r) == 4
+                    ]
+                    pt = fz.Point(rects[0].x0, rects[0].y0) if (kind == "ai_note" and rects) else _next_note_point()
+                    annot = pg.add_text_annot(pt, body)
                     annot.set_colors(stroke=rgb)
                     annot.update()
             elif kind == "qa":
