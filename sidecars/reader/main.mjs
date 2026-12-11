@@ -33,9 +33,7 @@ const IS_WHEEL_LAYOUT = basename(__dirname) === 'antigravity_pdf_reader_assets';
 const HOME = homedir();
 const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF Notes');
 const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
-const DOCS_DIR = join(DATA_DIR, 'docs');
 const CAPTURES_DIR = join(DATA_DIR, 'captures');
-const LIBRARY_FILE = join(DATA_DIR, 'library.json');
 const RUN_DIR = process.env.PDF_READER_RUN_DIR || (IS_WHEEL_LAYOUT ? join(DATA_DIR, 'run') : join(PLUGIN_ROOT, 'run'));
 const STATE_FILE = join(RUN_DIR, 'state.json');
 const OPEN_REQUEST_FILE = join(RUN_DIR, 'open_request.json');
@@ -119,10 +117,6 @@ function statSig(path) {
   }
 }
 
-function itemsSig(docId) {
-  if (!docId || !DOC_ID_RE.test(docId)) return '0:0';
-  return statSig(join(DOCS_DIR, `${docId}.json`));
-}
 
 function readJson(path, fallback) {
   try {
@@ -457,16 +451,7 @@ function readNavRequestFast() {
   return navReqCached;
 }
 
-function librarySig() {
-  try {
-    const st = statSync(LIBRARY_FILE, { bigint: true });
-    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-  } catch {
-    return '0:0';
-  }
-}
-
-let lastLibSig = librarySig();
+let lastLibSig = '';
 
 function computeBookPage(pdfPage, pdfOffset, pageLabels = null) {
   const p = parseInt(pdfPage, 10) || 0;
@@ -789,12 +774,13 @@ api('/api/poll', async (d) => {
     uiVersion: uiVersion(),
   };
 
-  const libSig = librarySig();
+  const hasDoc = DOC_ID_RE.test(docId);
+  const sigs = await worker.call('poll_sigs', { doc: hasDoc ? docId : '' });
+  const libSig = String(sigs?.libSig || '0:0');
   if (libSig !== lastLibSig) {
     lastLibSig = libSig;
     docCache.clear();
   }
-  const hasDoc = DOC_ID_RE.test(docId);
   if (hasDoc && d.libSig !== libSig) {
     const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
     if (freshDoc) {
@@ -806,7 +792,7 @@ api('/api/poll', async (d) => {
   }
 
   if (hasDoc) {
-    const sig = itemsSig(docId);
+    const sig = String(sigs?.sig || '0:0');
     out.sig = sig;
     if (sig === '0:0') {
       if (d.sig && d.sig !== '0:0') out.items = [];
@@ -986,7 +972,7 @@ api('/api/doc', async (d) => {
     ok: true,
     doc: publicDoc(doc),
     items: Array.isArray(res?.items) ? res.items : [],
-    sig: itemsSig(doc.id),
+    sig: String(res?.sig || '0:0'),
     mdPath: res?.mdPath && existsSync(res.mdPath) ? res.mdPath : '',
   };
 });
@@ -1057,13 +1043,13 @@ api('/api/annot/upsert', async (d) => {
   const params = { doc: doc.id, item };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
-  return { ok: true, item: res?.item, sig: itemsSig(doc.id) };
+  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
-  return { ok: true, item: res?.item, sig: itemsSig(doc.id) };
+  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
 });
 
 api('/api/export', async (d) => {

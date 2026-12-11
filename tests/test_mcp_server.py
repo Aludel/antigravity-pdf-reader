@@ -29,6 +29,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -40,7 +41,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_layout", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -329,26 +330,29 @@ class TestMcpStaticSafety(unittest.TestCase):
             self.assertFalse(hints["openWorldHint"], f"openWorldHint must be False on local tool {name}")
 
     def test_pdf_store_top_level_imports_are_stdlib_only(self) -> None:
-        store_path = SERVER_DIR / "pdf_store.py"
-        self.assertTrue(store_path.exists(), "server/pdf_store.py must exist")
-        store_tree = ast.parse(store_path.read_text("utf-8"), filename=str(store_path))
-        forbidden_top_level = {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac"}
-        for node in store_tree.body:
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
+        for mod_file, forbidden_top_level in (
+            ("pdf_store.py", {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac"}),
+            ("pdf_db.py", {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac", "pdf_store"}),
+        ):
+            mod_path = SERVER_DIR / mod_file
+            self.assertTrue(mod_path.exists(), f"server/{mod_file} must exist")
+            tree = ast.parse(mod_path.read_text("utf-8"), filename=str(mod_path))
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(
+                            top,
+                            forbidden_top_level,
+                            f"{mod_file} must not import {top} at top level",
+                        )
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0]
                     self.assertNotIn(
                         top,
                         forbidden_top_level,
-                        f"pdf_store.py must not import {top} at top level",
+                        f"{mod_file} must not import from {top} at top level",
                     )
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split(".")[0]
-                self.assertNotIn(
-                    top,
-                    forbidden_top_level,
-                    f"pdf_store.py must not import from {top} at top level",
-                )
 
     def test_read_only_and_non_destructive_call_graphs_across_server_modules(self) -> None:
         trees, mod_funcs, mod_classes, mod_import_aliases, mod_from_imports = _build_multi_module_ast()
@@ -403,6 +407,9 @@ class TestMcpStaticSafety(unittest.TestCase):
             "ocr_pages",
             "ensure_standalone_reader",
             "_open_target",
+            "_open_rw",
+            "connect_rw",
+            "migrate_v2_if_needed",
         }
 
         def reachable_calls(root_tool: str) -> tuple[set[str], set[str], set[tuple[str, str]]]:
@@ -1202,6 +1209,427 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.srv.pdf_current()
         with self.assertRaises(self.srv.PdfError):
             self.srv.pdf_current()
+
+
+class TestM1SqliteStorageMigration(unittest.TestCase):
+    """M1 PR #1 acceptance tests: SQLite WAL engine, v2->v3 lossless migration,
+    read-only isolation, OCR mirror retry, cross-book note_id disambiguation,
+    SQLite-backed orphan capture cleanup, and poll_sigs RPC."""
+
+    def setUp(self) -> None:
+        import pdf_db
+        import pdf_store
+
+        self.tmp = tempfile.TemporaryDirectory(prefix="pdf-reader-m1-")
+        self.root = Path(self.tmp.name)
+        self.notes_dir = self.root / "notes"
+        self.run_dir = self.root / "run"
+        self.notes_dir.mkdir(parents=True, exist_ok=True)
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+
+        self._orig_env = {
+            "PDF_READER_NOTES_DIR": os.environ.get("PDF_READER_NOTES_DIR"),
+            "PDF_READER_RUN_DIR": os.environ.get("PDF_READER_RUN_DIR"),
+            "PDF_READER_HOST": os.environ.get("PDF_READER_HOST"),
+        }
+        os.environ["PDF_READER_NOTES_DIR"] = str(self.notes_dir)
+        os.environ["PDF_READER_RUN_DIR"] = str(self.run_dir)
+        os.environ["PDF_READER_HOST"] = "antigravity"
+
+        self.db = pdf_db
+        self.store = pdf_store
+        self.store.refresh_paths()
+
+        import mcp_server
+
+        self.srv = importlib.reload(mcp_server)
+        self.srv._rate_bucket[0] = 1000.0
+
+        self.pdf_a = self._make_minimal_pdf(self.root / "book_a.pdf", "Alpha chapter text")
+        self.pdf_b = self._make_minimal_pdf(self.root / "book_b.pdf", "Beta chapter text")
+
+    def tearDown(self) -> None:
+        for k, v in self._orig_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.store.refresh_paths()
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _make_minimal_pdf(dest: Path, marker: str) -> Path:
+        body = (
+            f"%PDF-1.4\n% {marker}\n"
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >> endobj\n"
+            "xref\n0 4\n0000000000 65535 f \n"
+            "trailer << /Size 4 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n"
+        ).encode("utf-8")
+        dest.write_bytes(body)
+        return dest
+
+    def _seed_v2_store(self) -> tuple[str, str, str]:
+        """Create a legacy v2 JSON directory without any knowledge.db."""
+        fp_a = self.store.fingerprint(str(self.pdf_a))
+        fp_b = self.store.fingerprint(str(self.pdf_b))
+        doc_a = fp_a[:24]
+        doc_b = fp_b[:24]
+        now = "2026-01-02T03:04:05+08:00"
+        self.store.DOCS_DIR.mkdir(parents=True, exist_ok=True)
+        self.store.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        lib = {
+            "version": 1,
+            "docs": {
+                doc_a: {
+                    "id": doc_a,
+                    "fp": fp_a,
+                    "path": str(self.pdf_a.resolve()),
+                    "name": self.pdf_a.name,
+                    "title": "book_a",
+                    "pages": 1,
+                    "size": self.pdf_a.stat().st_size,
+                    "mtime": int(self.pdf_a.stat().st_mtime),
+                    "added_at": now,
+                    "opened_at": now,
+                    "last_page": 1,
+                    "pdf_offset": 12,
+                    "md_name": "book_a.md",
+                    "counts": {"highlights": 1, "areas": 0, "notes": 1, "questions": 1},
+                }
+            },
+            "forgotten": {
+                doc_b: {
+                    "fp": fp_b,
+                    "md_name": "custom_b.md",
+                    "pdf_offset": 7,
+                }
+            },
+        }
+        self.store.write_json_atomic(self.store.LIBRARY_FILE, lib)
+        items_a = {
+            "items": [
+                {
+                    "id": "hl_20260102_030405_aa01",
+                    "kind": "highlight",
+                    "page": 1,
+                    "color": "yellow",
+                    "quote": "Alpha quote",
+                    "comment": "Keep me",
+                    "rects": [[0.1, 0.2, 0.3, 0.04]],
+                    "created_at": now,
+                    "updated_at": now,
+                    "author": "user",
+                },
+                {
+                    "id": "nt_20260102_030405_bb02",
+                    "kind": "note",
+                    "page": 1,
+                    "color": "yellow",
+                    "comment": "Page note",
+                    "created_at": now,
+                    "updated_at": now,
+                    "author": "agent",
+                },
+                {
+                    "id": "qa_20260102_030405_cc03",
+                    "kind": "qa",
+                    "page": 1,
+                    "color": "blue",
+                    "question": "Why?",
+                    "answer": "Because.",
+                    "answer_status": "done",
+                    "conversation_id": "conv-42",
+                    "answered_at": now,
+                    "created_at": now,
+                    "updated_at": now,
+                    "author": "user",
+                },
+            ]
+        }
+        self.store.write_json_atomic(self.store.DOCS_DIR / f"{doc_a}.json", items_a)
+        items_b = {
+            "items": [
+                {
+                    "id": "nt_20260102_030405_dd04",
+                    "kind": "note",
+                    "page": 1,
+                    "color": "green",
+                    "comment": "Forgotten doc note",
+                    "created_at": now,
+                    "updated_at": now,
+                    "author": "user",
+                }
+            ]
+        }
+        self.store.write_json_atomic(self.store.DOCS_DIR / f"{doc_b}.json", items_b)
+        self.store.write_json_atomic(
+            self.store.CACHE_DIR / f"ocr_{doc_a}.json",
+            {
+                "doc_id": doc_a,
+                "fp": fp_a,
+                "lang": "en-US",
+                "updated_at": now,
+                "pages": {
+                    "1": {"text": "OCR page one", "blocks": [{"text": "OCR", "bbox": [0, 0, 1, 1]}], "lang": "en-US", "at": now}
+                },
+            },
+        )
+        return doc_a, doc_b, fp_a
+
+    def test_v2_to_v3_lossless_migration_readonly_zero_files_and_forget_restore(self) -> None:
+        doc_a, doc_b, fp_a = self._seed_v2_store()
+
+        # Pure read-only calls on a v2 directory MUST NOT create knowledge.db
+        self.assertFalse(self.store.DB_FILE.exists())
+        lib_ro = self.store.load_library()
+        self.assertIn(doc_a, lib_ro["docs"])
+        self.assertEqual(len(self.store.load_items(doc_a)), 3)
+        self.assertEqual(self.store.read_ocr_cache_page(doc_a, 1, fp=fp_a)["text"], "OCR page one")
+        self.srv.pdf_current()
+        self.assertFalse(self.store.DB_FILE.exists(), "Read-only paths must never create knowledge.db")
+
+        # First write triggers idempotent v2 -> v3 migration
+        updated = self.store.update_doc_meta(doc_a, {"last_page": 1})
+        self.assertIsNotNone(updated)
+        self.assertTrue(self.store.DB_FILE.exists())
+        # Legacy JSON files are preserved untouched
+        self.assertTrue(self.store.LIBRARY_FILE.exists())
+        self.assertTrue((self.store.DOCS_DIR / f"{doc_a}.json").exists())
+
+        # Verify lossless migration of docs, forgotten, annotations (incl. legacy qa), and OCR
+        items = {x["id"]: x for x in self.store.load_items(doc_a)}
+        self.assertEqual(len(items), 3)
+        self.assertEqual(items["qa_20260102_030405_cc03"]["conversation_id"], "conv-42")
+        self.assertEqual(items["qa_20260102_030405_cc03"]["answered_at"], "2026-01-02T03:04:05+08:00")
+        self.assertEqual(self.store.read_ocr_cache_page(doc_a, 1, fp=fp_a)["text"], "OCR page one")
+
+        # Restore forgotten doc_b -> keeps id, md_name, pdf_offset, and notes
+        restored = self.store.register_doc(str(self.pdf_b))
+        self.assertEqual(restored["id"], doc_b)
+        self.assertEqual(restored["md_name"], "custom_b.md")
+        self.assertEqual(restored["pdf_offset"], 7)
+        self.assertEqual(len(self.store.load_items(doc_b)), 1)
+
+        # Forget and re-register doc_a -> preserves id, pdf_offset, md_name, and notes
+        self.assertTrue(self.store.forget_doc(doc_a))
+        self.assertIsNone(self.store.get_doc(doc_a))
+        reopened = self.store.register_doc(str(self.pdf_a))
+        self.assertEqual(reopened["id"], doc_a)
+        self.assertEqual(reopened["pdf_offset"], 12)
+        self.assertEqual(reopened["md_name"], "book_a.md")
+        self.assertEqual(len(self.store.load_items(doc_a)), 3)
+
+    def test_read_only_connection_enforces_query_only(self) -> None:
+        self.store.register_doc(str(self.pdf_a))
+        conn = self.db.connect_ro(self.store.DB_FILE)
+        self.assertIsNotNone(conn)
+        try:
+            self.assertEqual(conn.execute("PRAGMA query_only").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("UPDATE schema_meta SET value = 'x' WHERE key = 'lib_version'")
+        finally:
+            conn.close()
+
+    def test_cross_book_duplicate_note_id_disambiguation(self) -> None:
+        da = self.store.register_doc(str(self.pdf_a))
+        db_doc = self.store.register_doc(str(self.pdf_b))
+        shared_id = "nt_20260102_000000_abcd"
+        self.store.append_item(da["id"], {"id": shared_id, "kind": "note", "page": 1, "comment": "Book A note"})
+        self.store.append_item(db_doc["id"], {"id": shared_id, "kind": "note", "page": 1, "comment": "Book B note"})
+
+        with self.assertRaises(self.srv.PdfError) as ctx:
+            self.srv.pdf_edit_note(note_id=shared_id, comment="Ambiguous", doc="")
+        self.assertIn(da["id"], str(ctx.exception))
+        self.assertIn(db_doc["id"], str(ctx.exception))
+
+        res = self.srv.pdf_edit_note(note_id=shared_id, comment="Updated A only", doc=da["id"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(self.store.load_items(da["id"])[0]["comment"], "Updated A only")
+        self.assertEqual(self.store.load_items(db_doc["id"])[0]["comment"], "Book B note")
+
+    def test_ocr_sqlite_persistence_and_mirror_retry(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_a))
+        pages_payload = {
+            1: {"text": "Scanned theorem", "blocks": [{"text": "Scanned theorem", "bbox": [0.1, 0.1, 0.5, 0.05]}], "lang": "en-US", "at": self.store.local_iso()}
+        }
+        with patch.object(self.store, "rebuild_ocr_mirror", side_effect=OSError("disk full")):
+            cache_path = self.store.save_ocr_pages(doc["id"], doc["fp"], "en-US", pages_payload)
+        self.assertFalse(cache_path.exists())
+        # SQLite is immediately readable even when mirror rebuild failed
+        ro = self.store.read_ocr_cache_page(doc["id"], 1, fp=doc["fp"])
+        self.assertTrue(ro["cached"])
+        self.assertEqual(ro["text"], "Scanned theorem")
+
+        # Retry pending mirrors on startup
+        synced = self.store.sync_pending_ocr_mirrors()
+        self.assertEqual(synced, 1)
+        self.assertTrue(cache_path.exists())
+        mirror = json.loads(cache_path.read_text("utf-8"))
+        self.assertEqual(mirror["pages"]["1"]["text"], "Scanned theorem")
+        # Pending queue is now empty
+        self.assertEqual(self.store.sync_pending_ocr_mirrors(), 0)
+
+    def test_concurrent_first_write_migration_and_rollback_retry(self) -> None:
+        import concurrent.futures
+
+        doc_a, _doc_b, _fp_a = self._seed_v2_store()
+
+        # Simulate a failure mid-migration: must roll back and remain retryable
+        with patch.object(self.db, "_upsert_annotation_tx", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                self.store.update_doc_meta(doc_a, {"last_page": 1})
+        # Read-only still falls back cleanly to v2 JSON
+        self.assertEqual(len(self.store.load_items(doc_a)), 3)
+
+        # Now run 4 concurrent writes to trigger first-write migration simultaneously
+        def worker_write(idx: int) -> dict | None:
+            return self.store.update_doc_meta(doc_a, {"meta_title": f"Title {idx}"})
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(worker_write, range(4)))
+        self.assertTrue(all(r is not None for r in results))
+        self.assertEqual(len(self.store.load_items(doc_a)), 3)
+
+    def test_unknown_higher_schema_version_rejected(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_a))
+        conn = sqlite3.connect(str(self.store.DB_FILE))
+        try:
+            conn.execute("UPDATE schema_meta SET value = '9.9' WHERE key = 'schema_version'")
+            conn.commit()
+        finally:
+            conn.close()
+
+        with self.assertRaises(self.db.PdfError):
+            self.store.load_library()
+        with self.assertRaises(self.db.PdfError):
+            self.store.update_doc_meta(doc["id"], {"last_page": 1})
+
+    def test_sqlite_cleanup_orphan_captures_and_fail_closed(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_a))
+        self.store.CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
+        png_bytes = self.store.PNG_SIG + b"\x00" * 32
+
+        keep_annot = self.store.CAPTURES_DIR / "ar_20260101_000001_aaaa.png"
+        keep_tray = self.store.CAPTURES_DIR / "ar_20260101_000002_bbbb.png"
+        keep_task = self.store.CAPTURES_DIR / "ar_20260101_000003_cccc.png"
+        keep_state = self.store.CAPTURES_DIR / "ar_20260101_000004_dddd.png"
+        drop_orphan = self.store.CAPTURES_DIR / "ar_20260101_000005_eeee.png"
+        drop_done_task = self.store.CAPTURES_DIR / "ar_20260101_000006_ffff.png"
+
+        for p in (keep_annot, keep_tray, keep_task, keep_state, drop_orphan, drop_done_task):
+            p.write_bytes(png_bytes)
+
+        self.store.append_item(
+            doc["id"],
+            {
+                "id": "ar_20260101_000001_aaaa",
+                "kind": "area",
+                "page": 1,
+                "rects": [[0.1, 0.1, 0.2, 0.2]],
+                "image": f".pdfnotes/captures/{keep_annot.name}",
+            },
+        )
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO capture_tray(id, doc_id, page, kind, image_rel, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                ("tr_1", doc["id"], 1, "area", f".pdfnotes/captures/{keep_tray.name}", self.store.local_iso()),
+            )
+            conn.execute(
+                "INSERT INTO ai_tasks(id, doc_id, execution_mode, target_mode, status, prompt, source_fp, snapshot_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "tk_run",
+                    doc["id"],
+                    "direct",
+                    "qa",
+                    "running",
+                    "Explain",
+                    doc["fp"],
+                    json.dumps({"tray_items": [{"image_rel": f".pdfnotes/captures/{keep_task.name}"}]}),
+                    self.store.local_iso(),
+                    self.store.local_iso(),
+                ),
+            )
+            conn.execute(
+                "INSERT INTO ai_tasks(id, doc_id, execution_mode, target_mode, status, prompt, source_fp, snapshot_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "tk_done",
+                    doc["id"],
+                    "direct",
+                    "qa",
+                    "done",
+                    "Old",
+                    doc["fp"],
+                    json.dumps({"tray_items": [{"image_rel": f".pdfnotes/captures/{drop_done_task.name}"}]}),
+                    self.store.local_iso(),
+                    self.store.local_iso(),
+                ),
+            )
+            conn.execute("COMMIT")
+        finally:
+            conn.close()
+
+        self.store.write_json_atomic(
+            self.store.STATE_FILE,
+            {"active_context": {"capture_path": str(keep_state)}},
+        )
+
+        removed = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
+        self.assertEqual(removed, 2)
+        for p in (keep_annot, keep_tray, keep_task, keep_state):
+            self.assertTrue(p.exists(), f"{p.name} must be preserved")
+        self.assertFalse(drop_orphan.exists())
+        self.assertFalse(drop_done_task.exists())
+
+        # Fail-closed when state.json is corrupt
+        extra = self.store.CAPTURES_DIR / "ar_20260101_000007_0000.png"
+        extra.write_bytes(png_bytes)
+        self.store.STATE_FILE.write_text("{corrupt", "utf-8")
+        self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0.0), 0)
+        self.assertTrue(extra.exists())
+
+    def test_stdio_worker_poll_sigs_rpc(self) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-u", str(SERVER_DIR / "pdf_store.py"), "--stdio-worker"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={
+                **os.environ,
+                "PDF_READER_NOTES_DIR": str(self.notes_dir),
+                "PDF_READER_RUN_DIR": str(self.run_dir),
+            },
+        )
+        try:
+            def rpc(req_id: int, method: str, params: dict) -> dict:
+                assert proc.stdin and proc.stdout
+                proc.stdin.write(json.dumps({"id": req_id, "method": method, "params": params}) + "\n")
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                resp = json.loads(line)
+                self.assertTrue(resp.get("ok"), f"RPC {method} failed: {resp}")
+                return resp["result"]
+
+            s0 = rpc(1, "poll_sigs", {"doc": ""})
+            reg = rpc(2, "register_doc", {"path": str(self.pdf_a)})
+            doc_id = reg["doc"]["id"]
+            s1 = rpc(3, "poll_sigs", {"doc": doc_id})
+            self.assertNotEqual(s0["libSig"], s1["libSig"])
+
+            rpc(4, "upsert_item", {"doc": doc_id, "item": {"kind": "note", "page": 1, "comment": "via rpc"}})
+            s2 = rpc(5, "poll_sigs", {"doc": doc_id})
+            self.assertNotEqual(s1["sig"], s2["sig"])
+            self.assertNotEqual(s1["libSig"], s2["libSig"])
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream:
+                    stream.close()
+            proc.terminate()
+            proc.wait(timeout=5)
 
 
 if __name__ == "__main__":
