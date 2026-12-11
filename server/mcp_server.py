@@ -15,11 +15,11 @@ On-demand macOS Vision OCR lives in `server/pdf_ocr_mac.py`.
 from __future__ import annotations
 
 import functools
+import http.client
 import json
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -202,24 +202,15 @@ def _is_standalone_alive(info: Any) -> bool:
         return False
     if not (1 <= port <= 65535):
         return False
+    conn: http.client.HTTPConnection | None = None
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.4) as sock:
-            sock.settimeout(0.4)
-            req = f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-            sock.sendall(req.encode("ascii"))
-            chunks: list[bytes] = []
-            total = 0
-            while total < 4096:
-                chunk = sock.recv(1024)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                total += len(chunk)
-        raw = b"".join(chunks)
-        sep_idx = raw.find(b"\r\n\r\n")
-        if sep_idx < 0:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.4)
+        conn.request("GET", "/healthz", headers={"Host": f"127.0.0.1:{port}", "Connection": "close"})
+        resp = conn.getresponse()
+        if resp.status != 200:
             return False
-        body = json.loads(raw[sep_idx + 4 :].decode("utf-8", errors="replace"))
+        raw = resp.read(4096)
+        body = json.loads(raw.decode("utf-8", errors="replace"))
         if not isinstance(body, dict) or body.get("ok") is not True or body.get("mode") != "standalone":
             return False
         expected_pid = info.get("pid")
@@ -228,6 +219,12 @@ def _is_standalone_alive(info: Any) -> bool:
         return True
     except Exception:
         return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _standalone_url(info: Any) -> str:

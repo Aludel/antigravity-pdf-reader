@@ -1123,8 +1123,9 @@ function startStandaloneServer() {
       }
       const u = new URL(req.url || '/', `http://${host}`);
       if (req.method === 'GET' && u.pathname === '/healthz') {
-        res.writeHead(200, { 'Content-Type': MIME['.json'] });
-        res.end(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid }));
+        const body = Buffer.from(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid }), 'utf-8');
+        res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Length': body.length });
+        res.end(body);
         return;
       }
       if (req.method === 'GET') {
