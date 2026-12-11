@@ -128,7 +128,6 @@ const I18N = {
     resetZero: '重置为 0',
     offsetTitle: '印刷书页码映射',
     offsetPrefix: (p) => `当前物理第 ${p} 页 = 书本第`,
-    offsetSuffix: '页',
     offsetHintZero: '当前无页码偏移（物理页 = 书本页）',
     offsetHintVal: (off) => `当前偏移 pdf_offset = ${off}（书页 = 物理页 ${off > 0 ? `- ${off}` : `+ ${-off}`}）`,
     offsetSaved: (off) => (off ? `已保存书页偏移（offset = ${off}）` : '已重置书页偏移'),
@@ -262,7 +261,6 @@ const I18N = {
     resetZero: 'Reset (0)',
     offsetTitle: 'Book Page Numbering',
     offsetPrefix: (p) => `Physical p. ${p} = Book p.`,
-    offsetSuffix: '',
     offsetHintZero: 'No offset (physical page = book page)',
     offsetHintVal: (off) => `Current pdf_offset = ${off} (book = physical ${off > 0 ? `- ${off}` : `+ ${-off}`})`,
     offsetSaved: (off) => (off ? `Saved book page offset (${off})` : 'Reset book page offset'),
@@ -330,6 +328,7 @@ const S = {
   nativeAnnots: [],
   showNativeAnnots: false,
   sig: '',
+  libSig: '',
   page: 1,
   pages: 0,
   pageLabels: null,
@@ -878,7 +877,7 @@ function syncResponsiveLayout() {
   viewerShell.classList.toggle('compact', vw < 540);
   viewerShell.classList.toggle('ultra-compact', vw < 380);
 }
-new ResizeObserver(() => {
+const layoutResizeObserver = new ResizeObserver(() => {
   syncResponsiveLayout();
   hideSelToolbar();
   hideLinkPeek();
@@ -887,15 +886,9 @@ new ResizeObserver(() => {
   resizeRaf = requestAnimationFrame(() => {
     pdfViewer.currentScaleValue = S.zoomMode;
   });
-}).observe(stage);
-new ResizeObserver(() => {
-  syncResponsiveLayout();
-  if (!S.pdf || (S.zoomMode !== 'page-width' && S.zoomMode !== 'page-fit')) return;
-  cancelAnimationFrame(resizeRaf);
-  resizeRaf = requestAnimationFrame(() => {
-    pdfViewer.currentScaleValue = S.zoomMode;
-  });
-}).observe(viewerShell);
+});
+layoutResizeObserver.observe(stage);
+layoutResizeObserver.observe(viewerShell);
 
 // ---- Fixed 38px top bar (opt-in Auto-hide when S.autoHideBar === true) ----
 
@@ -1302,6 +1295,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     items: [],
     nativeAnnots: [],
     sig: '',
+    libSig: '',
     activeId: null,
     popId: null,
     outline: null,
@@ -1346,6 +1340,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     if (pdf !== S.pdf) return;
     if (Array.isArray(labels) && labels.some((l, idx) => l && String(l).trim() !== String(idx + 1))) {
       S.pageLabels = labels;
+      api('/api/doc/meta', { doc: doc.id, fp: doc.fp, page_labels: labels }).catch(() => {});
       updatePageUI();
       if (drawerOpen()) renderDrawer();
       reportState();
@@ -1481,12 +1476,20 @@ $('offset-input').addEventListener('keydown', (e) => {
 // Pinned Context Chip (Pure Context Supply Mode)
 // ---------------------------------------------------------------------------
 
+let contextPreviewRequest = null;
+
+function hideContextPreview() {
+  contextPreviewRequest = null;
+  $('ctx-preview').classList.add('hidden');
+  revokeThumbUrl($('ctx-preview-img'));
+}
+
 function renderContextChip() {
   const chip = $('ctx-chip');
   const ac = S.activeContext;
   if (!ac || !S.doc || (ac.doc_id && ac.doc_id !== S.doc.id)) {
     chip.classList.add('hidden');
-    $('ctx-preview').classList.add('hidden');
+    hideContextPreview();
     return;
   }
   const pageText = T().shortPage(ac.page, bookPageFor(ac.page));
@@ -1498,7 +1501,7 @@ function toggleContextPreview() {
   const box = $('ctx-preview');
   const ac = S.activeContext;
   if (!ac || !box.classList.contains('hidden')) {
-    box.classList.add('hidden');
+    hideContextPreview();
     return;
   }
   const pageText = T().pageLabel(ac.page, bookPageFor(ac.page));
@@ -1510,10 +1513,13 @@ function toggleContextPreview() {
     img.classList.remove('hidden');
     if (ac.dataUrl) {
       img.src = ac.dataUrl;
-    } else if (ac.image) {
-      loadCaptureThumb(img, ac.image);
     } else {
-      loadCaptureThumb(img, '__context__', { noCache: true });
+      const request = {};
+      contextPreviewRequest = request;
+      loadCaptureThumb(img, ac.image || '__context__', {
+        noCache: !ac.image,
+        isCurrent: () => contextPreviewRequest === request && S.activeContext === ac,
+      });
     }
   } else {
     img.classList.add('hidden');
@@ -1557,7 +1563,7 @@ async function setActiveContext(ctx) {
 }
 
 $('ctx-preview-btn').addEventListener('click', toggleContextPreview);
-$('ctx-preview-close').addEventListener('click', () => $('ctx-preview').classList.add('hidden'));
+$('ctx-preview-close').addEventListener('click', hideContextPreview);
 $('ctx-clear-btn').addEventListener('click', () => setActiveContext(null));
 
 // ---------------------------------------------------------------------------
@@ -2676,7 +2682,7 @@ function closeFloating() {
   $('library-menu').classList.add('hidden');
   $('more-menu').classList.add('hidden');
   $('offset-popover').classList.add('hidden');
-  $('ctx-preview').classList.add('hidden');
+  hideContextPreview();
 }
 
 $('btn-library').addEventListener('click', toggleLibraryMenu);
@@ -3007,22 +3013,38 @@ function renderMd(src) {
   return html;
 }
 
+function revokeThumbUrl(imgEl) {
+  if (imgEl?.dataset?.blobUrl) {
+    URL.revokeObjectURL(imgEl.dataset.blobUrl);
+    delete imgEl.dataset.blobUrl;
+  }
+}
+
 const captureUrlCache = new Map();
-function loadCaptureThumb(imgEl, relPath, { noCache = false } = {}) {
+function loadCaptureThumb(imgEl, relPath, { noCache = false, isCurrent = () => true } = {}) {
   if (!noCache) {
     const cached = captureUrlCache.get(relPath);
     if (cached) {
+      revokeThumbUrl(imgEl);
       imgEl.src = cached;
       return;
     }
   }
   apiBytes('/api/capture', { image: relPath })
     .then((bytes) => {
+      if (!isCurrent()) return;
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-      if (!noCache) captureUrlCache.set(relPath, url);
+      if (!noCache) {
+        captureUrlCache.set(relPath, url);
+      } else {
+        revokeThumbUrl(imgEl);
+        imgEl.dataset.blobUrl = url;
+      }
       imgEl.src = url;
     })
-    .catch(() => imgEl.classList.add('hidden'));
+    .catch(() => {
+      if (isCurrent()) imgEl.classList.add('hidden');
+    });
 }
 
 function noteCard(it) {
@@ -3450,7 +3472,7 @@ function closeTopmost() {
     return true;
   }
   if (!$('ctx-preview').classList.contains('hidden')) {
-    $('ctx-preview').classList.add('hidden');
+    hideContextPreview();
     return true;
   }
   if (!$('offset-popover').classList.contains('hidden')) {
@@ -3752,8 +3774,9 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    const { pdf, sig } = S;
-    const r = await api('/api/poll', { doc: S.doc?.id || '', sig });
+    const { pdf, sig, libSig } = S;
+    const docId = S.doc?.id || '';
+    const r = await api('/api/poll', { doc: docId, sig, libSig });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
       else if (r.uiVersion !== bootUi && !S.popId) {
@@ -3769,8 +3792,8 @@ async function poll() {
       S.navSeq = r.navRequest.seq;
       await handleNavRequest(r.navRequest);
     }
-    if (S.pdf !== pdf) return;
-    if (r.doc && S.doc && r.doc.id === S.doc.id) {
+    if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
       S.doc = { ...S.doc, ...r.doc };
       if (offsetChanged) {
@@ -3779,6 +3802,7 @@ async function poll() {
         if (drawerOpen()) renderDrawer();
       }
     }
+    if (r.libSig && (!docId || r.doc?.id === docId)) S.libSig = r.libSig;
     if (S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
       S.items = r.items;
@@ -3813,6 +3837,7 @@ async function boot() {
     const req = r.openRequest;
     S.openSeq = req?.seq || 0;
     S.navSeq = r.navRequest?.seq || 0;
+    if (r.libSig) S.libSig = r.libSig;
     bootUi = r.uiVersion || '';
     if (req && !file && !docParam && Date.now() - req.seq < 10000) await handleOpenRequest(req);
   } catch {}

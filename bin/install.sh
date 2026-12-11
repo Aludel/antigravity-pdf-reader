@@ -42,14 +42,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-run_or_echo() {
-  if [[ "${DRY_RUN}" -eq 1 ]]; then
-    echo "[dry-run] $*"
-  else
-    "$@"
-  fi
-}
-
 merge_mcp_json() {
   local cfg_file="$1"
   local host_tag="$2"

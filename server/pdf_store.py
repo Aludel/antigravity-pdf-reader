@@ -26,16 +26,23 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 MODULE_DIR = Path(__file__).resolve().parent
 BUNDLED_READER = MODULE_DIR / "antigravity_pdf_reader_assets"
@@ -99,7 +106,6 @@ USER_END_KEY = "<!-- My Notes:end"
 
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ITEM_ID_RE = re.compile(r"^[a-z]{2}_[A-Za-z0-9_]{6,60}$")
-CAPTURE_REL_RE = re.compile(r"^\.pdfnotes/captures/(?:ar|qa)_[A-Za-z0-9_]{6,60}\.png$")
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 MAX_CAPTURE_BYTES = 12 * 1024 * 1024
 
@@ -123,7 +129,7 @@ class PdfError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Time, JSON, atomic file writes, and cross-process mkdir lock
+# Time, JSON, atomic file writes, and cross-process file locking
 # ---------------------------------------------------------------------------
 
 
@@ -172,36 +178,45 @@ def write_json_atomic(path: Path, obj: Any) -> None:
 
 
 class FileLock:
-    """Cross-process mkdir-based lock (`<target>.lock`)."""
+    """An OS-managed exclusive lock held open for the entire critical section."""
 
-    def __init__(self, target: Path):
-        self.lock = Path(f"{target}.lock")
+    def __init__(self, target: Path, timeout: float = 15.0):
+        # Use a distinct path from the old mkdir locks so stale directories can be left alone.
+        self.lock = Path(f"{target}.lockfile")
+        self.timeout = max(0.1, float(timeout))
+        self._file: BinaryIO | None = None
 
     def __enter__(self) -> "FileLock":
         self.lock.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.time() + 4
-        while True:
-            try:
-                os.mkdir(self.lock)
-                return self
-            except FileExistsError:
+        lock_file = self.lock.open("a+b")
+        deadline = time.monotonic() + self.timeout
+        try:
+            while True:
                 try:
-                    age = time.time() - self.lock.stat().st_mtime
-                except FileNotFoundError:
-                    continue
-                if age > 15 or time.time() > deadline:
-                    try:
-                        os.rmdir(self.lock)
-                    except OSError:
-                        pass
-                    continue
-                time.sleep(0.015)
+                    if os.name == "nt":
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise PdfError(f"Timed out waiting for lock: {self.lock.name}") from exc
+                    time.sleep(min(0.015, remaining))
+                else:
+                    self._file = lock_file
+                    return self
+        except BaseException:
+            lock_file.close()
+            raise
 
     def __exit__(self, *exc: Any) -> None:
-        try:
-            os.rmdir(self.lock)
-        except OSError:
-            pass
+        if self._file is not None:
+            # Keep the file in place so all waiters continue locking the same inode.
+            self._file.close()
+            self._file = None
 
 
 def stat_sig(path: Path) -> str:
@@ -627,13 +642,6 @@ def save_capture_png(item_id: str, data_or_base64: bytes | str) -> str:
     return rel
 
 
-def capture_abs_path(rel: str) -> Path | None:
-    s = str(rel or "").strip()
-    if not CAPTURE_REL_RE.match(s):
-        return None
-    return NOTES_ROOT / s
-
-
 def sanitize_item(patch: dict, existing: dict | None = None, author: str = "user") -> dict:
     base = dict(existing or {})
     kind = (
@@ -776,6 +784,77 @@ def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -
         save_items(doc_id, items)
     after_items_changed(doc_id)
     return item
+
+
+def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
+    """Remove unreferenced `.pdfnotes/captures/*.png` files older than `min_age_seconds`.
+
+    Aborts without deleting anything if document JSON or reader state is unreadable.
+    Preserves captures referenced by annotations or the active context.
+    """
+    if not CAPTURES_DIR.is_dir():
+        return 0
+    referenced: set[str] = set()
+    try:
+        doc_paths = list(DOCS_DIR.iterdir())
+    except FileNotFoundError:
+        doc_paths = []
+    except OSError as exc:
+        print(f"[pdf-reader] capture cleanup skipped for {DOCS_DIR}: {exc}", file=sys.stderr)
+        return 0
+    for doc_path in doc_paths:
+        if doc_path.suffix != ".json":
+            continue
+        try:
+            raw = json.loads(doc_path.read_text("utf-8"))
+            if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+                raise ValueError("expected an object with an items list")
+            for item in raw["items"]:
+                if not isinstance(item, dict):
+                    raise ValueError("expected an item object")
+                image = str(item.get("image") or "").strip()
+                if image:
+                    referenced.add(os.path.basename(image))
+        except (OSError, ValueError) as exc:
+            print(f"[pdf-reader] capture cleanup skipped for {doc_path}: {exc}", file=sys.stderr)
+            return 0
+
+    try:
+        state = json.loads(STATE_FILE.read_text("utf-8"))
+    except FileNotFoundError as exc:
+        if STATE_FILE.is_symlink():
+            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+            return 0
+        state = {}
+    except (OSError, ValueError) as exc:
+        print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+        return 0
+
+    active_context = state.get("active_context") if isinstance(state, dict) else None
+    if not isinstance(state, dict) or (active_context is not None and not isinstance(active_context, dict)):
+        print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid reader state", file=sys.stderr)
+        return 0
+    if active_context:
+        capture = active_context.get("capture_path")
+        if capture is not None and not isinstance(capture, str):
+            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid capture path", file=sys.stderr)
+            return 0
+        if capture:
+            referenced.add(os.path.basename(capture.strip()))
+    now = time.time()
+    removed = 0
+    for png in CAPTURES_DIR.glob("*.png"):
+        if png.name in referenced:
+            continue
+        try:
+            if now - png.stat().st_mtime >= min_age_seconds:
+                png.unlink()
+                removed += 1
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            print(f"[pdf-reader] capture cleanup failed for {png}: {exc}", file=sys.stderr)
+    return removed
 
 
 def delete_item(doc_id: str, item_id: str) -> dict | None:
@@ -1044,29 +1123,77 @@ def write_markdown(doc_id: str, now: dt.datetime | None = None) -> Path | None:
     return md
 
 
-def save_upload(name: str, data_base64: str) -> dict:
-    """Save an uploaded PDF into `Imported PDFs` (deduplicating identical bytes) and register it."""
+def _install_file_atomic(src: Path, target: Path) -> None:
+    """Move `src` onto `target` atomically, falling back to same-filesystem copy on EXDEV."""
     try:
-        buf = base64.b64decode(str(data_base64 or ""), validate=False)
-    except Exception as exc:
-        raise PdfError("Uploaded PDF payload is not valid base64") from exc
-    if len(buf) < 16 or b"%PDF-" not in buf[:1024]:
-        raise PdfError("Dropped file is not a valid PDF")
+        os.replace(src, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    src.unlink(missing_ok=True)
+
+
+def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
+    """Save an uploaded PDF into `Imported PDFs` (deduplicating by size + SHA-256) and register it."""
     base_name = os.path.basename(str(name or "document.pdf"))
     stem = sanitize_file_stem(re.sub(r"\.pdf$", "", base_name, flags=re.I))
     IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    target = IMPORT_DIR / f"{stem}.pdf"
-    i = 2
-    while target.exists():
+
+    if temp_path:
+        src = Path(temp_path).resolve()
+        if not src.is_file() or RUN_DIR.resolve() not in src.parents:
+            raise PdfError("Invalid temporary upload path")
+        src_size = src.stat().st_size
+        if src_size < 16 or not looks_like_pdf(str(src)):
+            raise PdfError("Dropped file is not a valid PDF")
+        src_fp = fingerprint(str(src))
+        with FileLock(IMPORT_DIR / ".upload"):
+            target = IMPORT_DIR / f"{stem}.pdf"
+            i = 2
+            duplicate = False
+            while target.exists():
+                try:
+                    if target.stat().st_size == src_size and fingerprint(str(target)) == src_fp:
+                        duplicate = True
+                        break
+                except OSError:
+                    pass
+                target = IMPORT_DIR / f"{stem} ({i}).pdf"
+                i += 1
+            if duplicate:
+                src.unlink(missing_ok=True)
+            else:
+                _install_file_atomic(src, target)
+    else:
         try:
-            if target.read_bytes() == buf:
-                break
-        except OSError:
-            pass
-        target = IMPORT_DIR / f"{stem} ({i}).pdf"
-        i += 1
-    if not target.exists():
-        write_bytes_atomic(target, buf)
+            buf = base64.b64decode(str(data_base64 or ""), validate=False)
+        except Exception as exc:
+            raise PdfError("Uploaded PDF payload is not valid base64") from exc
+        if len(buf) < 16 or b"%PDF-" not in buf[:1024]:
+            raise PdfError("Dropped file is not a valid PDF")
+        buf_size = len(buf)
+        buf_fp = hashlib.sha256(buf).hexdigest()
+        with FileLock(IMPORT_DIR / ".upload"):
+            target = IMPORT_DIR / f"{stem}.pdf"
+            i = 2
+            while target.exists():
+                try:
+                    if target.stat().st_size == buf_size and fingerprint(str(target)) == buf_fp:
+                        break
+                except OSError:
+                    pass
+                target = IMPORT_DIR / f"{stem} ({i}).pdf"
+                i += 1
+            if not target.exists():
+                write_bytes_atomic(target, buf)
     doc = register_doc(str(target))
     return {"doc": public_doc(doc), "savedAs": str(target), "name": target.name}
 
@@ -1191,13 +1318,21 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         return {"items": items}
 
     if method == "save_upload":
-        return save_upload(str(p.get("name") or "document.pdf"), str(p.get("data_base64") or ""))
+        return save_upload(
+            str(p.get("name") or "document.pdf"),
+            str(p.get("data_base64") or ""),
+            temp_path=str(p.get("temp_path") or ""),
+        )
 
     raise PdfError(f"Unknown RPC method: {method}")
 
 
 def run_stdio_worker() -> int:
     """Line-delimited JSON RPC loop on stdin/stdout."""
+    try:
+        cleanup_orphan_captures()
+    except Exception as exc:
+        print(f"[pdf-reader] capture cleanup failed: {exc}", file=sys.stderr)
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

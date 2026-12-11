@@ -436,20 +436,8 @@ def section_for_page(toc_index: tuple[list[int], list[str]], page: int) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Rendering & high-res local bbox cropping (pure read-only)
+# High-res local bbox cropping (pure read-only)
 # ---------------------------------------------------------------------------
-
-
-def render_page_png(path: str, page: int, dpi: int = 130) -> tuple[bytes, int, int]:
-    """Render 1-based `page` in memory to PNG bytes (max side 1800px)."""
-    with open_fitz(path) as f:
-        if not 1 <= page <= f.page_count:
-            raise PdfError(f"Page number out of range: this PDF has {f.page_count} pages")
-        pg = f[page - 1]
-        longest = max(pg.rect.width, pg.rect.height) or 1.0
-        eff_dpi = int(min(dpi, 1800 * 72 / longest))
-        pix = pg.get_pixmap(dpi=max(eff_dpi, 50))
-        return pix.tobytes("png"), int(pix.width), int(pix.height)
 
 
 def validate_bbox(bbox: Any) -> list[float]:
