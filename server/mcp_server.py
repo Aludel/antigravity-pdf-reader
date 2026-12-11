@@ -246,7 +246,7 @@ def ensure_standalone_reader() -> str | None:
         return None
 
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    with FileLock(STANDALONE_FILE, timeout=8.0, stale_after=30.0):
+    with FileLock(STANDALONE_FILE, timeout=25.0):
         cur = read_json(STANDALONE_FILE, None)
         alive_url = _standalone_url(cur)
         if alive_url:
@@ -261,7 +261,7 @@ def ensure_standalone_reader() -> str | None:
         }
         try:
             with open(log_file, "ab") as lf:
-                subprocess.Popen(
+                child = subprocess.Popen(
                     [node, str(READER_ENTRY), "--standalone"],
                     stdin=subprocess.DEVNULL,
                     stdout=lf,
@@ -272,13 +272,20 @@ def ensure_standalone_reader() -> str | None:
         except Exception:
             return None
 
-        deadline = time.time() + 3.5
-        while time.time() < deadline:
-            time.sleep(0.12)
+        deadline = time.monotonic() + 15.0
+        while child.poll() is None:
             cur = read_json(STANDALONE_FILE, None)
-            alive_url = _standalone_url(cur)
-            if alive_url:
-                return alive_url
+            if isinstance(cur, dict) and cur.get("pid") == child.pid:
+                alive_url = _standalone_url(cur)
+                if alive_url:
+                    return alive_url
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # Reap an unready child before another caller can begin a new startup.
+                child.kill()
+                child.wait()
+                break
+            time.sleep(min(0.12, remaining))
         return None
 
 
@@ -573,7 +580,7 @@ def _read_active_capture_png(active_context: dict | None) -> bytes | None:
         return None
     try:
         p = Path(cap).resolve()
-        ctx_file = CONTEXT_CAPTURE_FILE.resolve()
+        ctx_file = CONTEXT_CAPTURE_FILE.parent.resolve() / CONTEXT_CAPTURE_FILE.name
         captures_dir = CAPTURES_DIR.resolve()
         if p != ctx_file and captures_dir not in p.parents:
             return None
@@ -581,7 +588,7 @@ def _read_active_capture_png(active_context: dict | None) -> bytes | None:
             return None
         data = p.read_bytes()
         return data if len(data) >= 24 and data.startswith(PNG_SIG) else None
-    except OSError:
+    except (OSError, RuntimeError):
         return None
 
 

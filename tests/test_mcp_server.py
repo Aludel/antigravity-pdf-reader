@@ -30,6 +30,7 @@ import os
 import re
 import signal
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -755,6 +756,70 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertIsInstance(cur_no_img, dict)
         self.assertEqual(cur_no_img["active_context"]["kind"], "area")
 
+        outside = self.pdf_path.with_name("outside.png")
+        outside.write_bytes(png_bytes)
+        capture_path.unlink()
+        try:
+            capture_path.symlink_to(outside)
+        except (NotImplementedError, OSError) as exc:
+            self.skipTest(f"Symlink unavailable: {exc}")
+        self.assertIsInstance(self.srv.pdf_current(include_capture=True), dict)
+
+    def test_file_lock_times_out_with_live_owner_and_recovers_after_exit(self) -> None:
+        target = self.run_dir / "shared.json"
+        script = (
+            "import sys, time; from pathlib import Path; from pdf_store import FileLock; "
+            "lock = FileLock(Path(sys.argv[1])); lock.__enter__(); "
+            "print('locked', flush=True); time.sleep(60)"
+        )
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(target)],
+            cwd=SERVER_DIR,
+            stdout=subprocess.PIPE,
+            text=True,
+        ) as holder:
+            try:
+                self.assertEqual(holder.stdout.readline().strip(), "locked")
+                with self.assertRaisesRegex(self.srv.PdfError, "Timed out waiting for lock"):
+                    with self.srv.FileLock(target, timeout=0.1):
+                        self.fail("Acquired an active lock")
+            finally:
+                holder.kill()
+                holder.wait(timeout=5)
+        with self.srv.FileLock(target, timeout=0.1):
+            self.assertTrue(target.with_suffix(".json.lockfile").exists())
+
+    def test_capture_cleanup_preserves_files_when_references_cannot_be_read(self) -> None:
+        store = self.srv.pdf_store
+        capture = store.CAPTURES_DIR / "ar_example.png"
+        capture.parent.mkdir(parents=True, exist_ok=True)
+        capture.write_bytes(b"capture")
+        state_file = store.STATE_FILE
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        broken_doc = store.doc_file("abcdef")
+        broken_doc.parent.mkdir(parents=True, exist_ok=True)
+
+        state_file.write_text("{", encoding="utf-8")
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertIn(str(state_file), stderr.write.call_args_list[0].args[0])
+        self.assertTrue(capture.exists())
+
+        store.write_json_atomic(state_file, {"active_context": {"capture_path": str(capture)}})
+        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+        self.assertTrue(capture.exists())
+
+        store.write_json_atomic(state_file, {})
+        broken_doc.write_text("{", encoding="utf-8")
+        with patch("sys.stderr") as stderr:
+            self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertIn(str(broken_doc), stderr.write.call_args_list[0].args[0])
+        self.assertTrue(capture.exists())
+
+        broken_doc.unlink()
+        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 1)
+        self.assertFalse(capture.exists())
+
     def test_pdf_navigate_writes_nav_request_cleanly(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=1, launch_browser=False)
         doc_id = opened["doc_id"]
@@ -1072,12 +1137,23 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertTrue(post("annot/anchor", fp=updated["fp"], **geometry)["ok"])
         self.assertEqual(self._attr("load_items")(doc["id"])[0]["anchor_fp"], updated["fp"])
 
-        # Forgotten doc restoration retains notes
+        # A failed metadata refresh must leave the old library signature unacknowledged.
+        before = post("poll", libSig="")
+        self.assertEqual(before["doc"]["id"], doc["id"])
         self.assertTrue(post("forget")["ok"])
         self.assertIsNone(self._attr("get_doc")(doc["id"]))
+        for _ in range(2):
+            missing = post("poll", libSig=before["libSig"])
+            self.assertNotIn("doc", missing)
+            self.assertNotIn("libSig", missing)
+
+        # Forgotten doc restoration retains notes and lets polling acknowledge the new signature.
         restored = self.srv.pdf_open(str(self.pdf_path), launch_browser=False)
         self.assertEqual(restored["doc_id"], doc["id"])
         self.assertEqual(restored["notes"], 1)
+        refreshed = post("poll", libSig=before["libSig"])
+        self.assertEqual(refreshed["doc"]["id"], doc["id"])
+        self.assertNotEqual(refreshed["libSig"], before["libSig"])
         self.assertTrue(post("forget")["ok"])
         reopened = post("open", path=str(self.pdf_path))["doc"]
         self.assertEqual(reopened["id"], doc["id"])

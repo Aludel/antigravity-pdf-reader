@@ -1295,6 +1295,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     items: [],
     nativeAnnots: [],
     sig: '',
+    libSig: '',
     activeId: null,
     popId: null,
     outline: null,
@@ -1475,7 +1476,10 @@ $('offset-input').addEventListener('keydown', (e) => {
 // Pinned Context Chip (Pure Context Supply Mode)
 // ---------------------------------------------------------------------------
 
+let contextPreviewRequest = null;
+
 function hideContextPreview() {
+  contextPreviewRequest = null;
   $('ctx-preview').classList.add('hidden');
   revokeThumbUrl($('ctx-preview-img'));
 }
@@ -1509,10 +1513,13 @@ function toggleContextPreview() {
     img.classList.remove('hidden');
     if (ac.dataUrl) {
       img.src = ac.dataUrl;
-    } else if (ac.image) {
-      loadCaptureThumb(img, ac.image);
     } else {
-      loadCaptureThumb(img, '__context__', { noCache: true });
+      const request = {};
+      contextPreviewRequest = request;
+      loadCaptureThumb(img, ac.image || '__context__', {
+        noCache: !ac.image,
+        isCurrent: () => contextPreviewRequest === request && S.activeContext === ac,
+      });
     }
   } else {
     img.classList.add('hidden');
@@ -3014,7 +3021,7 @@ function revokeThumbUrl(imgEl) {
 }
 
 const captureUrlCache = new Map();
-function loadCaptureThumb(imgEl, relPath, { noCache = false } = {}) {
+function loadCaptureThumb(imgEl, relPath, { noCache = false, isCurrent = () => true } = {}) {
   if (!noCache) {
     const cached = captureUrlCache.get(relPath);
     if (cached) {
@@ -3025,6 +3032,7 @@ function loadCaptureThumb(imgEl, relPath, { noCache = false } = {}) {
   }
   apiBytes('/api/capture', { image: relPath })
     .then((bytes) => {
+      if (!isCurrent()) return;
       const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
       if (!noCache) {
         captureUrlCache.set(relPath, url);
@@ -3034,7 +3042,9 @@ function loadCaptureThumb(imgEl, relPath, { noCache = false } = {}) {
       }
       imgEl.src = url;
     })
-    .catch(() => imgEl.classList.add('hidden'));
+    .catch(() => {
+      if (isCurrent()) imgEl.classList.add('hidden');
+    });
 }
 
 function noteCard(it) {
@@ -3764,9 +3774,9 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    const { pdf, sig } = S;
-    const r = await api('/api/poll', { doc: S.doc?.id || '', sig, libSig: S.libSig });
-    if (r.libSig) S.libSig = r.libSig;
+    const { pdf, sig, libSig } = S;
+    const docId = S.doc?.id || '';
+    const r = await api('/api/poll', { doc: docId, sig, libSig });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
       else if (r.uiVersion !== bootUi && !S.popId) {
@@ -3782,8 +3792,8 @@ async function poll() {
       S.navSeq = r.navRequest.seq;
       await handleNavRequest(r.navRequest);
     }
-    if (S.pdf !== pdf) return;
-    if (r.doc && S.doc && r.doc.id === S.doc.id) {
+    if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
       S.doc = { ...S.doc, ...r.doc };
       if (offsetChanged) {
@@ -3792,6 +3802,7 @@ async function poll() {
         if (drawerOpen()) renderDrawer();
       }
     }
+    if (r.libSig && (!docId || r.doc?.id === docId)) S.libSig = r.libSig;
     if (S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
       S.items = r.items;

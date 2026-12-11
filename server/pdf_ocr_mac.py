@@ -140,7 +140,7 @@ def ensure_vision_binary() -> Path:
         )
 
     bin_dir.mkdir(parents=True, exist_ok=True)
-    with pdf_store.FileLock(bin_path, timeout=75.0, stale_after=120.0):
+    with pdf_store.FileLock(bin_path, timeout=75.0):
         if bin_path.is_file() and os.access(bin_path, os.X_OK):
             return bin_path
         tmp_out = bin_dir / f"vision_ocr.{os.getpid()}.{secrets.token_hex(3)}.tmp"

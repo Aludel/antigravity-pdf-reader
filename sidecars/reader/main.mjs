@@ -457,7 +457,16 @@ function readNavRequestFast() {
   return navReqCached;
 }
 
-let lastLibSig = statSig(LIBRARY_FILE);
+function librarySig() {
+  try {
+    const st = statSync(LIBRARY_FILE, { bigint: true });
+    return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
+  } catch {
+    return '0:0';
+  }
+}
+
+let lastLibSig = librarySig();
 
 function computeBookPage(pdfPage, pdfOffset, pageLabels = null) {
   const p = parseInt(pdfPage, 10) || 0;
@@ -780,19 +789,23 @@ api('/api/poll', async (d) => {
     uiVersion: uiVersion(),
   };
 
-  const libSig = statSig(LIBRARY_FILE);
-  const libChanged = libSig !== lastLibSig;
-  if (libChanged) {
+  const libSig = librarySig();
+  if (libSig !== lastLibSig) {
     lastLibSig = libSig;
     docCache.clear();
   }
-  out.libSig = libSig;
-  if (docId && DOC_ID_RE.test(docId) && (d.libSig ? d.libSig !== libSig : libChanged)) {
+  const hasDoc = DOC_ID_RE.test(docId);
+  if (hasDoc && d.libSig !== libSig) {
     const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
-    if (freshDoc) out.doc = publicDoc(freshDoc);
+    if (freshDoc) {
+      out.doc = publicDoc(freshDoc);
+      out.libSig = libSig;
+    }
+  } else {
+    out.libSig = libSig;
   }
 
-  if (docId && DOC_ID_RE.test(docId)) {
+  if (hasDoc) {
     const sig = itemsSig(docId);
     out.sig = sig;
     if (sig === '0:0') {

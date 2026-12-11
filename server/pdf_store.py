@@ -37,7 +37,12 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 MODULE_DIR = Path(__file__).resolve().parent
 BUNDLED_READER = MODULE_DIR / "antigravity_pdf_reader_assets"
@@ -124,7 +129,7 @@ class PdfError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Time, JSON, atomic file writes, and cross-process mkdir lock
+# Time, JSON, atomic file writes, and cross-process file locking
 # ---------------------------------------------------------------------------
 
 
@@ -173,58 +178,45 @@ def write_json_atomic(path: Path, obj: Any) -> None:
 
 
 class FileLock:
-    """Cross-process mkdir-based lock (`<target>.lock`) with inode ownership verification."""
+    """An OS-managed exclusive lock held open for the entire critical section."""
 
-    def __init__(self, target: Path, timeout: float = 15.0, stale_after: float = 30.0):
-        self.lock = Path(f"{target}.lock")
+    def __init__(self, target: Path, timeout: float = 15.0):
+        # Use a distinct path from the old mkdir locks so stale directories can be left alone.
+        self.lock = Path(f"{target}.lockfile")
         self.timeout = max(0.1, float(timeout))
-        self.stale_after = max(1.0, float(stale_after))
-        self._inode: int | None = None
+        self._file: BinaryIO | None = None
 
     def __enter__(self) -> "FileLock":
         self.lock.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = self.lock.open("a+b")
         deadline = time.monotonic() + self.timeout
-        while True:
-            try:
-                os.mkdir(self.lock)
+        try:
+            while True:
                 try:
-                    self._inode = self.lock.stat().st_ino
-                except OSError:
-                    self._inode = 0
-                return self
-            except FileExistsError:
-                try:
-                    st = self.lock.stat()
-                except FileNotFoundError:
-                    continue
-                age = time.time() - st.st_mtime
-                if age > self.stale_after:
-                    reclaimed = self.lock.with_name(f"{self.lock.name}.reclaim.{os.getpid()}.{secrets.token_hex(3)}")
-                    try:
-                        os.rename(self.lock, reclaimed)
-                    except OSError:
-                        pass
+                    if os.name == "nt":
+                        lock_file.seek(0)
+                        msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
                     else:
-                        try:
-                            os.rmdir(reclaimed)
-                        except OSError:
-                            pass
-                    continue
-                if time.monotonic() > deadline:
-                    raise PdfError(f"Timed out waiting for lock: {self.lock.name}")
-                time.sleep(0.015)
+                        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise PdfError(f"Timed out waiting for lock: {self.lock.name}") from exc
+                    time.sleep(min(0.015, remaining))
+                else:
+                    self._file = lock_file
+                    return self
+        except BaseException:
+            lock_file.close()
+            raise
 
     def __exit__(self, *exc: Any) -> None:
-        inode = self._inode
-        self._inode = None
-        if inode is None:
-            return
-        try:
-            if inode and self.lock.stat().st_ino != inode:
-                return
-            os.rmdir(self.lock)
-        except OSError:
-            pass
+        if self._file is not None:
+            # Keep the file in place so all waiters continue locking the same inode.
+            self._file.close()
+            self._file = None
 
 
 def stat_sig(path: Path) -> str:
@@ -797,29 +789,58 @@ def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -
 def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
     """Remove unreferenced `.pdfnotes/captures/*.png` files older than `min_age_seconds`.
 
-    Aborts without deleting anything if any document JSON cannot be parsed cleanly,
-    and preserves any capture currently referenced by `state.json`.
+    Aborts without deleting anything if document JSON or reader state is unreadable.
+    Preserves captures referenced by annotations or the active context.
     """
     if not CAPTURES_DIR.is_dir():
         return 0
     referenced: set[str] = set()
-    if DOCS_DIR.is_dir():
-        for doc_path in DOCS_DIR.glob("*.json"):
-            try:
-                raw = json.loads(doc_path.read_text("utf-8"))
-            except Exception:
-                return 0
+    try:
+        doc_paths = list(DOCS_DIR.iterdir())
+    except FileNotFoundError:
+        doc_paths = []
+    except OSError as exc:
+        print(f"[pdf-reader] capture cleanup skipped for {DOCS_DIR}: {exc}", file=sys.stderr)
+        return 0
+    for doc_path in doc_paths:
+        if doc_path.suffix != ".json":
+            continue
+        try:
+            raw = json.loads(doc_path.read_text("utf-8"))
             if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
-                return 0
-            for it in raw["items"]:
-                img = str((it or {}).get("image") or "").strip()
-                if img:
-                    referenced.add(os.path.basename(img))
-    st = read_json(STATE_FILE, None)
-    if isinstance(st, dict) and isinstance(st.get("active_context"), dict):
-        cap = str(st["active_context"].get("capture_path") or "").strip()
-        if cap:
-            referenced.add(os.path.basename(cap))
+                raise ValueError("expected an object with an items list")
+            for item in raw["items"]:
+                if not isinstance(item, dict):
+                    raise ValueError("expected an item object")
+                image = str(item.get("image") or "").strip()
+                if image:
+                    referenced.add(os.path.basename(image))
+        except (OSError, ValueError) as exc:
+            print(f"[pdf-reader] capture cleanup skipped for {doc_path}: {exc}", file=sys.stderr)
+            return 0
+
+    try:
+        state = json.loads(STATE_FILE.read_text("utf-8"))
+    except FileNotFoundError as exc:
+        if STATE_FILE.is_symlink():
+            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+            return 0
+        state = {}
+    except (OSError, ValueError) as exc:
+        print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+        return 0
+
+    active_context = state.get("active_context") if isinstance(state, dict) else None
+    if not isinstance(state, dict) or (active_context is not None and not isinstance(active_context, dict)):
+        print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid reader state", file=sys.stderr)
+        return 0
+    if active_context:
+        capture = active_context.get("capture_path")
+        if capture is not None and not isinstance(capture, str):
+            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid capture path", file=sys.stderr)
+            return 0
+        if capture:
+            referenced.add(os.path.basename(capture.strip()))
     now = time.time()
     removed = 0
     for png in CAPTURES_DIR.glob("*.png"):
@@ -827,10 +848,12 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
             continue
         try:
             if now - png.stat().st_mtime >= min_age_seconds:
-                png.unlink(missing_ok=True)
+                png.unlink()
                 removed += 1
-        except OSError:
+        except FileNotFoundError:
             continue
+        except OSError as exc:
+            print(f"[pdf-reader] capture cleanup failed for {png}: {exc}", file=sys.stderr)
     return removed
 
 
@@ -1308,8 +1331,8 @@ def run_stdio_worker() -> int:
     """Line-delimited JSON RPC loop on stdin/stdout."""
     try:
         cleanup_orphan_captures()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"[pdf-reader] capture cleanup failed: {exc}", file=sys.stderr)
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
