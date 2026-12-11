@@ -25,6 +25,7 @@ On-disk layout:
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime as dt
 import errno
 import hashlib
@@ -430,12 +431,18 @@ def lib_sig() -> str:
     return stat_sig(LIBRARY_FILE)
 
 
+def _legacy_file_lock(path: Path) -> Any:
+    """Serialize SQLite writes against any still-running legacy v2 writer holding this lock."""
+    return FileLock(path) if path.is_file() else contextlib.nullcontext()
+
+
 def save_library(lib: dict) -> None:
-    conn = _open_rw()
-    try:
-        pdf_db.save_library_rw(conn, lib)
-    finally:
-        conn.close()
+    with _legacy_file_lock(LIBRARY_FILE):
+        conn = _open_rw()
+        try:
+            pdf_db.save_library_rw(conn, lib)
+        finally:
+            conn.close()
 
 
 def new_doc_id(lib: dict, fp: str) -> str:
@@ -714,11 +721,12 @@ def find_note_docs(note_id: str) -> list[str]:
 def save_items(doc_id: str, items: list[dict]) -> None:
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
-    conn = _open_rw()
-    try:
-        pdf_db.save_items_rw(conn, doc_id, items)
-    finally:
-        conn.close()
+    with _legacy_file_lock(doc_file(doc_id)):
+        conn = _open_rw()
+        try:
+            pdf_db.save_items_rw(conn, doc_id, items)
+        finally:
+            conn.close()
 
 
 def items_sig(doc_id: str) -> str:
@@ -888,20 +896,21 @@ def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
     explicit_id = bool(ITEM_ID_RE.match(str((patch or {}).get("id") or "")))
     item = sanitize_item(patch, None, author=author)
     validate_item(item)
-    conn = _open_rw()
-    try:
-        for _attempt in range(3):
-            try:
+    with _legacy_file_lock(doc_file(doc_id)):
+        conn = _open_rw()
+        try:
+            for _attempt in range(3):
+                try:
+                    pdf_db.insert_annotation_rw(conn, doc_id, item)
+                    break
+                except PdfError:
+                    if explicit_id:
+                        raise
+                    item["id"] = new_item_id(str(item.get("kind") or "highlight"))
+            else:
                 pdf_db.insert_annotation_rw(conn, doc_id, item)
-                break
-            except PdfError:
-                if explicit_id:
-                    raise
-                item["id"] = new_item_id(str(item.get("kind") or "highlight"))
-        else:
-            pdf_db.insert_annotation_rw(conn, doc_id, item)
-    finally:
-        conn.close()
+        finally:
+            conn.close()
     after_items_changed(doc_id)
     return item
 
@@ -921,31 +930,32 @@ def upsert_item(doc_id: str, patch: dict, author: str = "user", image_base64: st
                 item_id = new_item_id("qa" if kind == "qa" else "area")
             p["id"] = item_id
             p["image"] = save_capture_png(item_id, img_b64)
-        conn = _open_rw()
-        try:
-            conn.execute("BEGIN IMMEDIATE")
+        with _legacy_file_lock(doc_file(doc_id)):
+            conn = _open_rw()
             try:
-                existing: dict | None = None
-                if p.get("id"):
-                    row = conn.execute(
-                        "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
-                        (doc_id, str(p["id"])),
-                    ).fetchone()
-                    if row is not None:
-                        existing = pdf_db._row_to_annotation(row)
-                item = sanitize_item(p, existing, author=author)
-                validate_item(item)
-                pdf_db._upsert_annotation_tx(conn, doc_id, item)
-                pdf_db._bump_items_version_tx(conn, doc_id)
-                pdf_db._bump_lib_version_tx(conn)
-                conn.execute("COMMIT")
-                return item
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
-        finally:
-            conn.close()
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    existing: dict | None = None
+                    if p.get("id"):
+                        row = conn.execute(
+                            "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
+                            (doc_id, str(p["id"])),
+                        ).fetchone()
+                        if row is not None:
+                            existing = pdf_db._row_to_annotation(row)
+                    item = sanitize_item(p, existing, author=author)
+                    validate_item(item)
+                    pdf_db._upsert_annotation_tx(conn, doc_id, item)
+                    pdf_db._bump_items_version_tx(conn, doc_id)
+                    pdf_db._bump_lib_version_tx(conn)
+                    conn.execute("COMMIT")
+                    return item
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            finally:
+                conn.close()
 
     if img_b64:
         with FileLock(CAPTURES_DIR / ".captures"):
@@ -960,29 +970,30 @@ def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -
     """Update an existing item in place."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
-    conn = _open_rw()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
+    with _legacy_file_lock(doc_file(doc_id)):
+        conn = _open_rw()
         try:
-            row = conn.execute(
-                "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
-                (doc_id, item_id),
-            ).fetchone()
-            if row is None:
-                raise PdfError(f"Note not found: {item_id}")
-            existing = pdf_db._row_to_annotation(row)
-            item = sanitize_item({**patch, "id": item_id}, existing, author=author)
-            validate_item(item)
-            pdf_db._upsert_annotation_tx(conn, doc_id, item)
-            pdf_db._bump_items_version_tx(conn, doc_id)
-            pdf_db._bump_lib_version_tx(conn)
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-    finally:
-        conn.close()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
+                    (doc_id, item_id),
+                ).fetchone()
+                if row is None:
+                    raise PdfError(f"Note not found: {item_id}")
+                existing = pdf_db._row_to_annotation(row)
+                item = sanitize_item({**patch, "id": item_id}, existing, author=author)
+                validate_item(item)
+                pdf_db._upsert_annotation_tx(conn, doc_id, item)
+                pdf_db._bump_items_version_tx(conn, doc_id)
+                pdf_db._bump_lib_version_tx(conn)
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
     after_items_changed(doc_id)
     return item
 
@@ -1079,11 +1090,12 @@ def delete_item(doc_id: str, item_id: str) -> dict | None:
     """Delete an existing item and unlink the auto-generated Markdown file if completely empty."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
-    conn = _open_rw()
-    try:
-        gone, remaining_count = pdf_db.delete_annotation_rw(conn, doc_id, item_id)
-    finally:
-        conn.close()
+    with _legacy_file_lock(doc_file(doc_id)):
+        conn = _open_rw()
+        try:
+            gone, remaining_count = pdf_db.delete_annotation_rw(conn, doc_id, item_id)
+        finally:
+            conn.close()
     if gone is None:
         return None
     after_items_changed(doc_id)
@@ -1105,39 +1117,40 @@ def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
     geometry = clean_rects(rects)
     if not geometry:
         return False
-    conn = _open_rw()
-    try:
-        conn.execute("BEGIN IMMEDIATE")
+    with _legacy_file_lock(doc_file(doc_id)):
+        conn = _open_rw()
         try:
-            doc = pdf_db.get_doc_ro(conn, doc_id)
-            if not doc or doc.get("fp") != fp:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                doc = pdf_db.get_doc_ro(conn, doc_id)
+                if not doc or doc.get("fp") != fp:
+                    conn.execute("COMMIT")
+                    return False
+                row = conn.execute(
+                    "SELECT rects_json, anchor_fp FROM annotations WHERE doc_id = ? AND id = ?",
+                    (doc_id, item_id),
+                ).fetchone()
+                if row is None:
+                    conn.execute("COMMIT")
+                    return False
+                existing_rects = pdf_db._safe_json_loads(row["rects_json"], [])
+                existing_fp = str(row["anchor_fp"] or "")
+                if existing_rects and (not existing_fp or existing_fp == fp):
+                    conn.execute("COMMIT")
+                    return False
+                conn.execute(
+                    "UPDATE annotations SET rects_json = ?, anchor_fp = ?, updated_at = ? WHERE doc_id = ? AND id = ?",
+                    (json.dumps(geometry, ensure_ascii=False), fp, local_iso(), doc_id, item_id),
+                )
+                pdf_db._bump_items_version_tx(conn, doc_id)
                 conn.execute("COMMIT")
-                return False
-            row = conn.execute(
-                "SELECT rects_json, anchor_fp FROM annotations WHERE doc_id = ? AND id = ?",
-                (doc_id, item_id),
-            ).fetchone()
-            if row is None:
-                conn.execute("COMMIT")
-                return False
-            existing_rects = pdf_db._safe_json_loads(row["rects_json"], [])
-            existing_fp = str(row["anchor_fp"] or "")
-            if existing_rects and (not existing_fp or existing_fp == fp):
-                conn.execute("COMMIT")
-                return False
-            conn.execute(
-                "UPDATE annotations SET rects_json = ?, anchor_fp = ?, updated_at = ? WHERE doc_id = ? AND id = ?",
-                (json.dumps(geometry, ensure_ascii=False), fp, local_iso(), doc_id, item_id),
-            )
-            pdf_db._bump_items_version_tx(conn, doc_id)
-            conn.execute("COMMIT")
-            return True
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
-    finally:
-        conn.close()
+                return True
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
 
 
 # ---------------------------------------------------------------------------
