@@ -40,64 +40,42 @@ import pdf_store  # noqa: E402
 pdf_store.refresh_paths()
 
 from pdf_store import (  # noqa: E402
-    BACKUP_DIR,
-    BIN_DIR,
-    BUNDLED_READER,
     CACHE_DIR,
     CAPTURES_DIR,
-    COLOR_EMOJI,
     COLOR_LABELS,
     COLORS,
     CONTEXT_CAPTURE_FILE,
-    DATA_DIR,
-    DEFAULT_RUN_DIR,
     DOC_ID_RE,
     DOCS_DIR,
     HOME,
-    IMPORT_DIR,
-    ITEM_ID_RE,
-    KINDS,
-    LIBRARY_FILE,
     NAV_REQUEST_FILE,
     NOTES_ROOT,
     OPEN_REQUEST_FILE,
     PNG_SIG,
-    QA_STATUS,
     READER_DIR,
     RUN_DIR,
     STANDALONE_FILE,
     STATE_FILE,
     USER_END,
-    USER_END_KEY,
     USER_START,
-    USER_START_KEY,
     FileLock,
     PdfError,
-    after_items_changed,
     append_item,
     book_to_pdf_page,
-    capture_abs_path,
-    clean_rects,
     clip,
     count_items,
     delete_item,
-    doc_file,
-    extract_user_section,
     file_url,
     fingerprint,
     forget_doc,
     format_book_page,
     get_doc,
     get_pdf_offset,
-    items_sig,
     link_text,
-    list_docs,
     load_items,
     load_library,
     local_iso,
     local_now,
-    local_stamp,
-    looks_like_pdf,
     markdown_path,
     match_doc,
     modify_item,
@@ -120,7 +98,6 @@ from pdf_store import (  # noqa: E402
     save_library,
     sort_items,
     stem_of,
-    unique_md_name,
     update_doc_meta,
     upsert_item,
     validate_local_pdf,
@@ -216,7 +193,7 @@ def _find_node() -> str | None:
 
 
 def _is_standalone_alive(info: Any) -> bool:
-    """Check whether the local standalone reader TCP socket on 127.0.0.1 is accepting connections."""
+    """Verify the local standalone reader on 127.0.0.1 responds to GET /healthz with matching mode/pid."""
     if not isinstance(info, dict):
         return False
     try:
@@ -226,9 +203,30 @@ def _is_standalone_alive(info: Any) -> bool:
     if not (1 <= port <= 65535):
         return False
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.4):
-            return True
-    except OSError:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.4) as sock:
+            sock.settimeout(0.4)
+            req = f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            sock.sendall(req.encode("ascii"))
+            chunks: list[bytes] = []
+            total = 0
+            while total < 4096:
+                chunk = sock.recv(1024)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+        raw = b"".join(chunks)
+        sep_idx = raw.find(b"\r\n\r\n")
+        if sep_idx < 0:
+            return False
+        body = json.loads(raw[sep_idx + 4 :].decode("utf-8", errors="replace"))
+        if not isinstance(body, dict) or body.get("ok") is not True or body.get("mode") != "standalone":
+            return False
+        expected_pid = info.get("pid")
+        if expected_pid is not None and int(body.get("pid") or 0) != int(expected_pid):
+            return False
+        return True
+    except Exception:
         return False
 
 
@@ -251,34 +249,40 @@ def ensure_standalone_reader() -> str | None:
         return None
 
     RUN_DIR.mkdir(parents=True, exist_ok=True)
-    log_file = RUN_DIR / "standalone.log"
-    env = {
-        **os.environ,
-        "PDF_READER_NOTES_DIR": str(NOTES_ROOT),
-        "PDF_READER_RUN_DIR": str(RUN_DIR),
-        "PDF_READER_STANDALONE": "1",
-    }
-    try:
-        with open(log_file, "ab") as lf:
-            subprocess.Popen(
-                [node, str(READER_ENTRY), "--standalone"],
-                stdin=subprocess.DEVNULL,
-                stdout=lf,
-                stderr=lf,
-                env=env,
-                start_new_session=True,
-            )
-    except Exception:
-        return None
-
-    deadline = time.time() + 3.5
-    while time.time() < deadline:
-        time.sleep(0.12)
+    with FileLock(STANDALONE_FILE, timeout=8.0, stale_after=30.0):
         cur = read_json(STANDALONE_FILE, None)
         alive_url = _standalone_url(cur)
         if alive_url:
             return alive_url
-    return None
+
+        log_file = RUN_DIR / "standalone.log"
+        env = {
+            **os.environ,
+            "PDF_READER_NOTES_DIR": str(NOTES_ROOT),
+            "PDF_READER_RUN_DIR": str(RUN_DIR),
+            "PDF_READER_STANDALONE": "1",
+        }
+        try:
+            with open(log_file, "ab") as lf:
+                subprocess.Popen(
+                    [node, str(READER_ENTRY), "--standalone"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=lf,
+                    stderr=lf,
+                    env=env,
+                    start_new_session=True,
+                )
+        except Exception:
+            return None
+
+        deadline = time.time() + 3.5
+        while time.time() < deadline:
+            time.sleep(0.12)
+            cur = read_json(STANDALONE_FILE, None)
+            alive_url = _standalone_url(cur)
+            if alive_url:
+                return alive_url
+        return None
 
 
 def _open_target(target: str, reveal: bool = False, app: str = "") -> bool:
@@ -568,11 +572,15 @@ def _read_active_capture_png(active_context: dict | None) -> bytes | None:
     if not isinstance(active_context, dict):
         return None
     cap = str(active_context.get("capture_path") or "").strip()
-    if not cap or not os.path.isfile(cap):
+    if not cap:
         return None
     try:
-        p = Path(cap)
-        if p.stat().st_size > 12 * 1024 * 1024:
+        p = Path(cap).resolve()
+        ctx_file = CONTEXT_CAPTURE_FILE.resolve()
+        captures_dir = CAPTURES_DIR.resolve()
+        if p != ctx_file and captures_dir not in p.parents:
+            return None
+        if not p.is_file() or p.stat().st_size > 12 * 1024 * 1024:
             return None
         data = p.read_bytes()
         return data if len(data) >= 24 and data.startswith(PNG_SIG) else None

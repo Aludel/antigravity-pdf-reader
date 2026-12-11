@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import secrets
@@ -119,14 +120,15 @@ def _find_swiftc() -> str | None:
 
 
 def ensure_vision_binary() -> Path:
-    """Compile and cache `<DATA_DIR>/bin/vision_ocr` on macOS."""
+    """Compile and cache `<DATA_DIR>/bin/vision_ocr_<hash>` on macOS."""
     if sys.platform != "darwin":
         raise PdfError(
             "pdf_ocr uses macOS Vision.framework and is only available on macOS. "
             "On Linux/Windows, use pdf_page_image or pdf_crop_image to inspect scanned pages visually."
         )
     bin_dir = pdf_store.DATA_DIR / "bin"
-    bin_path = bin_dir / "vision_ocr"
+    src_hash = hashlib.sha256(VISION_OCR_SWIFT_SOURCE.encode("utf-8")).hexdigest()[:12]
+    bin_path = bin_dir / f"vision_ocr_{src_hash}"
     if bin_path.is_file() and os.access(bin_path, os.X_OK):
         return bin_path
 
@@ -138,7 +140,7 @@ def ensure_vision_binary() -> Path:
         )
 
     bin_dir.mkdir(parents=True, exist_ok=True)
-    with pdf_store.FileLock(bin_path):
+    with pdf_store.FileLock(bin_path, timeout=75.0, stale_after=120.0):
         if bin_path.is_file() and os.access(bin_path, os.X_OK):
             return bin_path
         tmp_out = bin_dir / f"vision_ocr.{os.getpid()}.{secrets.token_hex(3)}.tmp"

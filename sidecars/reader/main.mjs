@@ -21,6 +21,7 @@ import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -737,7 +738,7 @@ api('/api/client-log', (d) => {
 api('/api/pdf', async (d) => {
   const doc = await getDocCached(d.doc);
   if (!doc || !existsSync(doc.path)) return jsonError(404, 'PDF file not found');
-  return new ResponseClass(readFileSync(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
+  return new ResponseClass(await readFile(doc.path), { contentType: 'application/pdf', headers: NO_CACHE });
 });
 
 api('/api/pdf/info', async (d) => {
@@ -780,12 +781,15 @@ api('/api/poll', async (d) => {
   };
 
   const libSig = statSig(LIBRARY_FILE);
-  if (libSig !== lastLibSig) {
+  const libChanged = libSig !== lastLibSig;
+  if (libChanged) {
     lastLibSig = libSig;
-    if (docId && DOC_ID_RE.test(docId)) {
-      const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
-      if (freshDoc) out.doc = publicDoc(freshDoc);
-    }
+    docCache.clear();
+  }
+  out.libSig = libSig;
+  if (docId && DOC_ID_RE.test(docId) && (d.libSig ? d.libSig !== libSig : libChanged)) {
+    const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
+    if (freshDoc) out.doc = publicDoc(freshDoc);
   }
 
   if (docId && DOC_ID_RE.test(docId)) {
@@ -941,16 +945,22 @@ api('/api/pick', async () => {
 
 api('/api/upload', async (d) => {
   const b64 = String(d.data || '').replace(/^data:[^,]*,/, '');
-  const head = Buffer.from(b64.slice(0, 2048), 'base64');
-  if (head.length < 16 || !head.includes('%PDF-')) {
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 16 || !buf.subarray(0, 1024).includes('%PDF-')) {
     throw new Error('Dropped file is not a valid PDF');
   }
-  const res = await worker.call('save_upload', {
-    name: String(d.name || 'document.pdf'),
-    data_base64: b64,
-  }, 120000);
-  const doc = cacheDoc(res?.doc);
-  return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
+  const tempPath = join(RUN_DIR, `upload_${process.pid}_${randomBytes(6).toString('hex')}.pdf`);
+  writeBufferAtomic(tempPath, buf);
+  try {
+    const res = await worker.call('save_upload', {
+      name: String(d.name || 'document.pdf'),
+      temp_path: tempPath,
+    }, 120000);
+    const doc = cacheDoc(res?.doc);
+    return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
+  } finally {
+    safeUnlink(tempPath);
+  }
 });
 
 api('/api/doc', async (d) => {
@@ -1152,7 +1162,14 @@ function startStandaloneServer() {
           chunks.push(ch);
         }
         const raw = Buffer.concat(chunks).toString('utf-8');
-        const payload = raw ? JSON.parse(raw) : {};
+        let payload;
+        try {
+          payload = raw ? JSON.parse(raw) : {};
+        } catch {
+          res.writeHead(400, { 'Content-Type': MIME['.json'] });
+          res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+          return;
+        }
         sendHttp(res, await handler(payload));
         return;
       }

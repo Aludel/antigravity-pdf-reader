@@ -929,7 +929,6 @@ body.bar-tucked .subbar-pills { top: 8px; }
 .qa-question { margin-top: 4px; font-weight: 600; white-space: pre-wrap; word-break: break-word; }
 .qa-answer { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--ag-border); word-break: break-word; }
 .qa-answer.collapsed { max-height: 180px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
-.qa-wait { margin-top: 6px; color: var(--ag-fg-muted); font-size: 12px; }
 
 .md p { margin: 0 0 6px; }
 .md h1, .md h2, .md h3, .md h4 { margin: 8px 0 4px; font-size: 13px; }
