@@ -1872,6 +1872,44 @@ def notes_draft_save_rw(
         raise
 
 
+def notes_draft_stage_pending_rw(
+    conn: sqlite3.Connection,
+    doc_id: str,
+    expected_draft_version: int,
+    pending_text: str,
+    pending_base_version: str,
+) -> tuple[bool, dict[str, Any]]:
+    """Record the intended write in `notes_drafts` without advancing `draft_version`."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _ensure_doc_key_tx(conn, doc_id)
+        cur = get_notes_draft_ro(conn, doc_id)
+        if int(cur["draft_version"]) != int(expected_draft_version):
+            conn.execute("COMMIT")
+            return False, cur
+        conn.execute(
+            """
+            INSERT INTO notes_drafts(
+                doc_id, draft_version, draft_text, base_my_notes_version, draft_path, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(doc_id) DO UPDATE SET
+                draft_text = excluded.draft_text,
+                base_my_notes_version = excluded.base_my_notes_version,
+                draft_path = excluded.draft_path,
+                updated_at = excluded.updated_at
+            """,
+            (doc_id, int(cur["draft_version"]), pending_text, str(pending_base_version or ""), "", now),
+        )
+        updated = get_notes_draft_ro(conn, doc_id)
+        conn.execute("COMMIT")
+        return True, updated
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def notes_draft_clear_rw(
     conn: sqlite3.Connection,
     doc_id: str,

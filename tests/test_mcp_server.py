@@ -2346,5 +2346,98 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             self.assertEqual(len(res), 3)
 
 
+    def test_zero_cached_pages_still_rejects_out_of_range_and_preserves_answer_on_shrunk_pdf(self) -> None:
+        # doc_a was registered via register_doc() so doc["pages"] == 0, but the actual PDF has 1 page
+        self.assertEqual(self.store.get_doc(self.doc_a["id"])["pages"], 0)
+        with self.assertRaisesRegex(self.db.PdfError, "out of range"):
+            self.store.tray_add(self.doc_a["id"], page=5, kind="selection", quote="Out of range")
+        with self.assertRaisesRegex(self.db.PdfError, "out of range"):
+            self.store.ai_task_create(self.doc_a["id"], execution_mode="mcp", prompt="Out of range", anchor_page=5)
+        with self.assertRaisesRegex(self.db.PdfError, "Page number must be >= 1"):
+            self.store.ai_task_create(self.doc_a["id"], execution_mode="mcp", prompt="Negative", anchor_page=-1)
+
+        task = self.store.ai_task_create(self.doc_a["id"], execution_mode="mcp", prompt="Explain")["task"]
+        with self.assertRaisesRegex(self.db.PdfError, "Page number must be >= 1"):
+            self.srv.pdf_add_note(page=-1, comment="Bad page", source_task_id=task["id"])
+        with self.assertRaisesRegex(self.db.PdfError, "out of range"):
+            self.srv.pdf_add_note(page=5, comment="Too high", source_task_id=task["id"])
+
+        # Multi-page PDF shrunk on disk while task is pending: passing page=4 must still preserve answer
+        multi_pdf = _build_two_column_pdf(self.root / "shrinkable.pdf")
+        mdoc = self.store.register_doc(str(multi_pdf))
+        mtask = self.store.ai_task_create(mdoc["id"], execution_mode="mcp", prompt="Explain p.4")["task"]
+        TestM1SqliteStorageMigration._make_minimal_pdf(multi_pdf, "Shrunk to 1 page")
+        res = self.srv.pdf_add_note(page=4, comment="Preserved answer on shrunk PDF", source_task_id=mtask["id"])
+        self.assertFalse(res["ok"])
+        self.assertTrue(res["document_changed"])
+        self.assertEqual(res["result_text"], "Preserved answer on shrunk PDF")
+        self.assertEqual(self.store.ai_task_get(mtask["id"])["result_text"], "Preserved answer on shrunk PDF")
+
+    def test_notes_my_write_crash_after_disk_replace_does_not_leave_stale_prior_draft(self) -> None:
+        doc_a = self.doc_a["id"]
+        r0 = self.store.notes_my_read(doc_a)
+        w1 = self.store.notes_my_write(
+            doc_a,
+            my_notes="Original saved note",
+            base_my_notes_version=r0["my_notes_version"],
+            expected_draft_version=r0["draft_version"],
+        )
+        self.assertTrue(w1["ok"])
+        md_path = Path(w1["path"])
+
+        # Create a prior conflict draft ("Old stale draft A")
+        md_path.write_text(
+            md_path.read_text("utf-8").replace("Original saved note", "Typora edit"),
+            "utf-8",
+        )
+        w_conf = self.store.notes_my_write(
+            doc_a,
+            my_notes="Old stale draft A",
+            base_my_notes_version=w1["my_notes_version"],
+            expected_draft_version=w1["draft_version"],
+        )
+        self.assertTrue(w_conf["conflict"])
+        self.assertEqual(w_conf["draft_text"], "Old stale draft A")
+
+        # Now save "New converged note B" against latest base, simulating DB failure right after disk write
+        with patch.object(self.db, "notes_draft_clear_rw", side_effect=RuntimeError("simulated post-write DB crash")):
+            with self.assertRaisesRegex(RuntimeError, "simulated post-write DB crash"):
+                self.store.notes_my_write(
+                    doc_a,
+                    my_notes="New converged note B",
+                    base_my_notes_version=w_conf["my_notes_version"],
+                    expected_draft_version=w_conf["draft_version"],
+                )
+
+        # Disk has the new note, and notes_my_read must NOT resurface "Old stale draft A"
+        r_after = self.store.notes_my_read(doc_a)
+        self.assertEqual(r_after["my_notes"], "New converged note B")
+        self.assertIsNone(r_after["draft_text"])
+
+        # Subsequent write succeeds cleanly
+        w_next = self.store.notes_my_write(
+            doc_a,
+            my_notes="Follow-up edit C",
+            base_my_notes_version=r_after["my_notes_version"],
+            expected_draft_version=r_after["draft_version"],
+        )
+        self.assertTrue(w_next["ok"])
+        self.assertIn("Follow-up edit C", md_path.read_text("utf-8"))
+
+    def test_write_md_if_unchanged_detects_concurrent_edit_and_cleans_temp_files(self) -> None:
+        md = self.notes_dir / "atomic_check.md"
+        self.assertTrue(self.store._write_md_if_unchanged(md, "v1 content", False, "0:0", ""))
+        self.assertEqual(md.read_text("utf-8"), "v1 content")
+        # Creating again when file already exists returns False and leaves original intact
+        self.assertFalse(self.store._write_md_if_unchanged(md, "v2 content", False, "0:0", ""))
+        self.assertEqual(md.read_text("utf-8"), "v1 content")
+        # Mismatched expected hash returns False without overwriting
+        sig = self.store.stat_sig(md)
+        self.assertFalse(self.store._write_md_if_unchanged(md, "v2 content", True, sig, "0" * 64))
+        self.assertEqual(md.read_text("utf-8"), "v1 content")
+        # Zero leftover .tmp files
+        self.assertEqual(list(self.notes_dir.glob("*.tmp")), [])
+
+
 if __name__ == "__main__":
     unittest.main()

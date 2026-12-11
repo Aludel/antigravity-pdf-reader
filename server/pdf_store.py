@@ -1619,43 +1619,69 @@ def _write_md_if_unchanged(
     expected_hash: str,
 ) -> bool:
     """Atomically create a new Markdown file or replace an existing one only if unchanged on disk."""
-    if not expected_existed:
-        md.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(str(md), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-        except FileExistsError:
-            return False
-        try:
-            os.write(fd, rendered.encode("utf-8"))
-        finally:
-            os.close(fd)
-        return True
-
+    md.parent.mkdir(parents=True, exist_ok=True)
+    tmp = md.with_name(f"{md.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
     try:
-        with open(md, "rb") as fh:
-            if os.name != "nt":
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        tmp.write_text(rendered, "utf-8")
+        if not expected_existed:
             try:
-                fstat = os.fstat(fh.fileno())
-                try:
-                    pstat = md.stat()
-                except FileNotFoundError:
-                    return False
-                if (pstat.st_dev, pstat.st_ino) != (fstat.st_dev, fstat.st_ino):
-                    return False
-                cur_sig = f"{fstat.st_size}:{int(fstat.st_mtime_ns // 1_000_000)}"
-                if cur_sig != expected_sig:
-                    return False
-                raw = fh.read()
-                if hashlib.sha256(raw).hexdigest() != expected_hash:
-                    return False
-                write_text_atomic(md, rendered)
+                os.link(tmp, md)
                 return True
-            finally:
+            except FileExistsError:
+                return False
+            except OSError as exc:
+                if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
+                    raise
+                try:
+                    fd = os.open(str(md), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                except FileExistsError:
+                    return False
+                try:
+                    os.write(fd, rendered.encode("utf-8"))
+                finally:
+                    os.close(fd)
+                return True
+
+        try:
+            with open(md, "rb") as fh:
                 if os.name != "nt":
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-    except FileNotFoundError:
-        return False
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    fstat = os.fstat(fh.fileno())
+                    try:
+                        pstat = md.stat()
+                    except FileNotFoundError:
+                        return False
+                    if (pstat.st_dev, pstat.st_ino) != (fstat.st_dev, fstat.st_ino):
+                        return False
+                    cur_sig = f"{fstat.st_size}:{int(fstat.st_mtime_ns // 1_000_000)}"
+                    if cur_sig != expected_sig:
+                        return False
+                    raw = fh.read()
+                    if hashlib.sha256(raw).hexdigest() != expected_hash:
+                        return False
+                    try:
+                        pstat2 = md.stat()
+                    except FileNotFoundError:
+                        return False
+                    if (
+                        (pstat2.st_dev, pstat2.st_ino) != (fstat.st_dev, fstat.st_ino)
+                        or pstat2.st_size != fstat.st_size
+                        or pstat2.st_mtime_ns != fstat.st_mtime_ns
+                    ):
+                        return False
+                    os.replace(tmp, md)
+                    return True
+                finally:
+                    if os.name != "nt":
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except FileNotFoundError:
+            return False
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def notes_my_write(
@@ -1756,40 +1782,39 @@ def notes_my_write(
 
             if base_ver != current_ver:
                 return _save_external_conflict()
+            new_ver = my_notes_version(new_notes)
+            ok_stage, staged = pdf_db.notes_draft_stage_pending_rw(conn, did, exp_draft, new_notes, new_ver)
+            if not ok_stage:
+                return {
+                    "ok": False,
+                    "conflict": True,
+                    "reason": "stale_draft_version",
+                    "draft_version": int(staged["draft_version"]),
+                    "draft_text": staged["draft_text"],
+                    "external_my_notes": current_my_notes,
+                    "my_notes_version": current_ver,
+                    "draft_path": str(staged["draft_path"] or ""),
+                    "mtime_ms": cur_mtime_ms,
+                    "md_sig": before_sig,
+                }
             if not _write_md_if_unchanged(md, rendered, existed, before_sig, existing_hash):
                 return _save_external_conflict()
 
-            new_ver = my_notes_version(new_notes)
-            try:
-                ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
-            except BaseException:
-                try:
-                    if existing is not None:
-                        write_text_atomic(md, existing)
-                    else:
-                        md.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
+            ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
             if not ok:
-                try:
-                    if existing is not None:
-                        write_text_atomic(md, existing)
-                    else:
-                        md.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                latest_st = md.stat() if md.is_file() else None
+                latest_mtime_ms = int(latest_st.st_mtime_ns // 1_000_000) if latest_st else 0
                 return {
                     "ok": False,
                     "conflict": True,
                     "reason": "stale_draft_version",
                     "draft_version": int(cleared["draft_version"]),
                     "draft_text": cleared["draft_text"],
-                    "external_my_notes": current_my_notes,
-                    "my_notes_version": current_ver,
+                    "external_my_notes": new_notes,
+                    "my_notes_version": new_ver,
                     "draft_path": str(cleared["draft_path"] or ""),
-                    "mtime_ms": cur_mtime_ms,
-                    "md_sig": before_sig,
+                    "mtime_ms": latest_mtime_ms,
+                    "md_sig": f"{latest_st.st_size}:{latest_mtime_ms}" if latest_st else "0:0",
                 }
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             new_st = md.stat()
@@ -1884,6 +1909,36 @@ def tray_list(doc_id: str, selected_only: bool = False) -> dict:
     return {"items": [], "sig": "0:0"}
 
 
+def _resolve_doc_page_count(doc: dict) -> int:
+    total = int(doc.get("pages") or 0)
+    if total > 0:
+        return total
+    path = str(doc.get("path") or "").strip()
+    if not path or not os.path.isfile(path):
+        return 0
+    try:
+        if str(MODULE_DIR) not in sys.path:
+            sys.path.insert(0, str(MODULE_DIR))
+        import pdf_layout  # lazy import to keep top-level imports stdlib-only
+
+        if pdf_layout.get_pymupdf():
+            with pdf_layout.open_fitz(path) as d:
+                return int(d.page_count)
+    except Exception:
+        pass
+    try:
+        raw = Path(path).read_bytes()
+        counts = [int(m.group(1)) for m in re.finditer(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", raw)]
+        if counts:
+            return max(counts)
+        pages = len(re.findall(rb"/Type\s*/Page(?![a-zA-Z])", raw))
+        if pages > 0:
+            return pages
+    except OSError:
+        pass
+    return 0
+
+
 def _validate_doc_page(doc: dict, page: int) -> int:
     try:
         pg = int(page)
@@ -1891,7 +1946,7 @@ def _validate_doc_page(doc: dict, page: int) -> int:
         raise PdfError("Invalid page number") from exc
     if pg < 1:
         raise PdfError("Page number must be >= 1")
-    total = int(doc.get("pages") or 0)
+    total = _resolve_doc_page_count(doc)
     if total > 0 and pg > total:
         raise PdfError(f"Page number out of range: this PDF has {total} pages")
     return pg
@@ -2005,6 +2060,8 @@ def _freeze_tray_snapshot(
             }
         )
     eff_page = int(anchor_page or 0)
+    if eff_page < 0:
+        raise PdfError("Page number must be >= 1")
     if eff_page > 0:
         eff_page = _validate_doc_page(doc, eff_page)
     elif frozen_items:
@@ -2241,6 +2298,12 @@ def ai_task_complete(
     if not clean_comment:
         raise PdfError("AI annotation comment cannot be empty")
     clean_color = color if color in COLORS else "yellow"
+    try:
+        req_page = int(page or 0)
+    except (TypeError, ValueError) as exc:
+        raise PdfError("Invalid page number") from exc
+    if req_page < 0:
+        raise PdfError("Page number must be >= 1")
     clean_bbox = None
     if bbox is not None:
         cleaned = clean_rects([bbox])
@@ -2259,7 +2322,7 @@ def ai_task_complete(
     def _build_item(task: dict, doc: dict) -> dict:
         snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
         tray_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
-        eff_page = int(page or 0) or int(task.get("anchor_page") or 0)
+        eff_page = req_page or int(task.get("anchor_page") or 0)
         if eff_page <= 0 and tray_items:
             eff_page = int(tray_items[0].get("page") or 1)
         if eff_page <= 0:

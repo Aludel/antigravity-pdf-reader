@@ -1438,23 +1438,40 @@ def pdf_add_note(
 
         task_id = str(source_task_id or "").strip()
         if task_id:
-            eff_page = int(page or 0)
-            if eff_page:
+            try:
+                raw_page = int(page or 0)
+            except (TypeError, ValueError) as exc:
+                raise PdfError("Invalid page number") from exc
+            if raw_page < 0:
+                raise PdfError("Page number must be >= 1")
+            eff_page = raw_page
+            if raw_page > 0:
                 task_row = ai_task_get(task_id)
                 if task_row:
                     tdoc_pre = get_doc(str(task_row.get("doc_id") or ""))
                     if tdoc_pre:
-                        total = (
-                            _page_count_readonly(tdoc_pre)
-                            if os.path.exists(str(tdoc_pre.get("path") or ""))
-                            else int(tdoc_pre.get("pages") or 0)
-                        )
-                        if total > 0:
-                            eff_page = _resolve_target_page_readonly(
-                                tdoc_pre, eff_page, total, use_book_page=use_book_page
+                        expected_fp = str(task_row.get("source_fp") or "")
+                        pre_path = str(tdoc_pre.get("path") or "")
+                        fp_matches = str(tdoc_pre.get("fp") or "") == expected_fp
+                        if fp_matches and pre_path and os.path.isfile(pre_path):
+                            try:
+                                fp_matches = fingerprint(pre_path) == expected_fp
+                            except OSError:
+                                fp_matches = False
+                        if fp_matches:
+                            total = (
+                                _page_count_readonly(tdoc_pre)
+                                if pre_path and os.path.isfile(pre_path)
+                                else int(tdoc_pre.get("pages") or 0)
                             )
-                        elif use_book_page:
-                            eff_page = book_to_pdf_page(eff_page, tdoc_pre)
+                            if total > 0:
+                                eff_page = _resolve_target_page_readonly(
+                                    tdoc_pre, raw_page, total, use_book_page=use_book_page
+                                )
+                            elif use_book_page:
+                                eff_page = book_to_pdf_page(raw_page, tdoc_pre)
+                                if eff_page < 1:
+                                    raise PdfError("Page number must be >= 1")
             res = ai_task_complete(
                 task_id,
                 comment=clean_comment,
