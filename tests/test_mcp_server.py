@@ -1709,13 +1709,18 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
     def test_concurrent_legacy_v2_writer_after_migration_detected(self) -> None:
         doc_a, _doc_b, _fp_a = self._seed_v2_store()
         self.store.update_doc_meta(doc_a, {"last_page": 1})
+        existing_items = self.store.load_items(doc_a)
 
         # Simulate an older v2 process modifying docs/<doc_a>.json after migration
         legacy_doc = self.store.DOCS_DIR / f"{doc_a}.json"
         legacy_doc.write_text(legacy_doc.read_text("utf-8") + "\n", encoding="utf-8")
 
         with self.assertRaisesRegex(self.db.PdfError, "Concurrent legacy v2 write detected"):
-            self.store.save_items(doc_a, self.store.load_items(doc_a))
+            self.store.load_items(doc_a)
+        with self.assertRaisesRegex(self.db.PdfError, "Concurrent legacy v2 write detected"):
+            self.store.load_library()
+        with self.assertRaisesRegex(self.db.PdfError, "Concurrent legacy v2 write detected"):
+            self.store.save_items(doc_a, existing_items)
 
     def test_migration_locks_all_legacy_files_through_commit(self) -> None:
         doc_a, doc_b, _fp_a = self._seed_v2_store()

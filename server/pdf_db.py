@@ -792,6 +792,7 @@ def _import_v2_data_tx(
     docs_dir: Path,
     cache_dir: Path,
     now: str,
+    ensure_locked: Callable[[Path], None] | None = None,
 ) -> list[dict[str, str]]:
     """Import legacy v2 JSON files into SQLite inside an active transaction (never deletes legacy files).
 
@@ -799,6 +800,8 @@ def _import_v2_data_tx(
     """
     skipped: list[dict[str, str]] = []
     if library_file.is_file():
+        if ensure_locked is not None:
+            ensure_locked(library_file)
         raw_lib = _read_legacy_json(library_file, skipped)
         if isinstance(raw_lib, dict):
             raw_docs = raw_lib.get("docs")
@@ -834,6 +837,8 @@ def _import_v2_data_tx(
             doc_id = doc_path.stem
             if not DOC_ID_RE.match(doc_id):
                 continue
+            if ensure_locked is not None:
+                ensure_locked(doc_path)
             raw_doc = _read_legacy_json(doc_path, skipped)
             items = raw_doc.get("items") if isinstance(raw_doc, dict) else None
             if not isinstance(items, list):
@@ -853,6 +858,8 @@ def _import_v2_data_tx(
             doc_id = ocr_path.stem[4:]
             if not DOC_ID_RE.match(doc_id):
                 continue
+            if ensure_locked is not None:
+                ensure_locked(ocr_path)
             raw_ocr = _read_legacy_json(ocr_path, skipped)
             if not isinstance(raw_ocr, dict):
                 continue
@@ -916,17 +923,27 @@ def migrate_v2_if_needed(
         return False
 
     with contextlib.ExitStack() as stack:
+        locked_paths: set[Path] = set()
+
+        def _ensure_locked(path: Path) -> None:
+            if legacy_lock_factory is None:
+                return
+            key = path.resolve()
+            if key not in locked_paths:
+                stack.enter_context(legacy_lock_factory(path))
+                locked_paths.add(key)
+
         if legacy_lock_factory is not None:
             if library_file.is_file():
-                stack.enter_context(legacy_lock_factory(library_file))
+                _ensure_locked(library_file)
             if docs_dir.is_dir():
                 for doc_path in sorted(docs_dir.glob("*.json")):
                     if DOC_ID_RE.match(doc_path.stem):
-                        stack.enter_context(legacy_lock_factory(doc_path))
+                        _ensure_locked(doc_path)
             if cache_dir.is_dir():
                 for ocr_path in sorted(cache_dir.glob("ocr_*.json")):
                     if DOC_ID_RE.match(ocr_path.stem[4:]):
-                        stack.enter_context(legacy_lock_factory(ocr_path))
+                        _ensure_locked(ocr_path)
 
         migrated_now = False
         conn.execute("BEGIN IMMEDIATE")
@@ -945,7 +962,14 @@ def migrate_v2_if_needed(
 
             if not _read_meta_ro(conn, "v2_migrated"):
                 now = _local_iso()
-                skipped = _import_v2_data_tx(conn, library_file, docs_dir, cache_dir, now)
+                skipped = _import_v2_data_tx(
+                    conn,
+                    library_file,
+                    docs_dir,
+                    cache_dir,
+                    now,
+                    ensure_locked=_ensure_locked if legacy_lock_factory is not None else None,
+                )
                 if skipped:
                     conn.execute(
                         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('v2_migration_warnings', ?)",

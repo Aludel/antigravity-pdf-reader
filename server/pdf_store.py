@@ -382,6 +382,7 @@ def _open_ro() -> sqlite3.Connection | None:
         if not pdf_db.is_migrated_ro(conn):
             conn.close()
             return None
+        pdf_db.check_legacy_writer_conflict_ro(conn, LIBRARY_FILE, DOCS_DIR)
         return conn
     except BaseException:
         conn.close()
@@ -1003,6 +1004,7 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
                 conn = pdf_db.connect_ro(DB_FILE)
                 if conn is None or not pdf_db.is_migrated_ro(conn):
                     return 0
+                pdf_db.check_legacy_writer_conflict_ro(conn, LIBRARY_FILE, DOCS_DIR)
                 referenced.update(pdf_db.list_referenced_captures_ro(conn))
             except (sqlite3.Error, ValueError, PdfError, OSError) as exc:
                 print(f"[pdf-reader] capture cleanup skipped for {DB_FILE}: {exc}", file=sys.stderr)
