@@ -26,11 +26,13 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import time
 import urllib.parse
@@ -171,37 +173,55 @@ def write_json_atomic(path: Path, obj: Any) -> None:
 
 
 class FileLock:
-    """Cross-process mkdir-based lock (`<target>.lock`)."""
+    """Cross-process mkdir-based lock (`<target>.lock`) with inode ownership verification."""
 
     def __init__(self, target: Path, timeout: float = 15.0, stale_after: float = 30.0):
         self.lock = Path(f"{target}.lock")
         self.timeout = max(0.1, float(timeout))
         self.stale_after = max(1.0, float(stale_after))
+        self._inode: int | None = None
 
     def __enter__(self) -> "FileLock":
         self.lock.parent.mkdir(parents=True, exist_ok=True)
-        deadline = time.time() + self.timeout
+        deadline = time.monotonic() + self.timeout
         while True:
             try:
                 os.mkdir(self.lock)
+                try:
+                    self._inode = self.lock.stat().st_ino
+                except OSError:
+                    self._inode = 0
                 return self
             except FileExistsError:
                 try:
-                    age = time.time() - self.lock.stat().st_mtime
+                    st = self.lock.stat()
                 except FileNotFoundError:
                     continue
+                age = time.time() - st.st_mtime
                 if age > self.stale_after:
+                    reclaimed = self.lock.with_name(f"{self.lock.name}.reclaim.{os.getpid()}.{secrets.token_hex(3)}")
                     try:
-                        os.rmdir(self.lock)
+                        os.rename(self.lock, reclaimed)
                     except OSError:
                         pass
+                    else:
+                        try:
+                            os.rmdir(reclaimed)
+                        except OSError:
+                            pass
                     continue
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise PdfError(f"Timed out waiting for lock: {self.lock.name}")
                 time.sleep(0.015)
 
     def __exit__(self, *exc: Any) -> None:
+        inode = self._inode
+        self._inode = None
+        if inode is None:
+            return
         try:
+            if inode and self.lock.stat().st_ino != inode:
+                return
             os.rmdir(self.lock)
         except OSError:
             pass
@@ -774,21 +794,32 @@ def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -
     return item
 
 
-def cleanup_orphan_captures(min_age_seconds: float = 3600.0) -> int:
-    """Remove unreferenced `.pdfnotes/captures/*.png` files older than `min_age_seconds`."""
+def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
+    """Remove unreferenced `.pdfnotes/captures/*.png` files older than `min_age_seconds`.
+
+    Aborts without deleting anything if any document JSON cannot be parsed cleanly,
+    and preserves any capture currently referenced by `state.json`.
+    """
     if not CAPTURES_DIR.is_dir():
         return 0
     referenced: set[str] = set()
     if DOCS_DIR.is_dir():
         for doc_path in DOCS_DIR.glob("*.json"):
-            raw = read_json(doc_path, None)
-            items = raw.get("items") if isinstance(raw, dict) else None
-            if not isinstance(items, list):
-                continue
-            for it in items:
+            try:
+                raw = json.loads(doc_path.read_text("utf-8"))
+            except Exception:
+                return 0
+            if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
+                return 0
+            for it in raw["items"]:
                 img = str((it or {}).get("image") or "").strip()
                 if img:
                     referenced.add(os.path.basename(img))
+    st = read_json(STATE_FILE, None)
+    if isinstance(st, dict) and isinstance(st.get("active_context"), dict):
+        cap = str(st["active_context"].get("capture_path") or "").strip()
+        if cap:
+            referenced.add(os.path.basename(cap))
     now = time.time()
     removed = 0
     for png in CAPTURES_DIR.glob("*.png"):
@@ -823,10 +854,6 @@ def delete_item(doc_id: str, item_id: str) -> dict | None:
                 ext = extract_user_section(md.read_text("utf-8"))
                 if ext is not None and not ext.strip():
                     md.unlink(missing_ok=True)
-    try:
-        cleanup_orphan_captures()
-    except Exception:
-        pass
     return gone
 
 
@@ -1073,12 +1100,29 @@ def write_markdown(doc_id: str, now: dt.datetime | None = None) -> Path | None:
     return md
 
 
+def _install_file_atomic(src: Path, target: Path) -> None:
+    """Move `src` onto `target` atomically, falling back to same-filesystem copy on EXDEV."""
+    try:
+        os.replace(src, target)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    src.unlink(missing_ok=True)
+
+
 def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
     """Save an uploaded PDF into `Imported PDFs` (deduplicating by size + SHA-256) and register it."""
     base_name = os.path.basename(str(name or "document.pdf"))
     stem = sanitize_file_stem(re.sub(r"\.pdf$", "", base_name, flags=re.I))
     IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    target = IMPORT_DIR / f"{stem}.pdf"
 
     if temp_path:
         src = Path(temp_path).resolve()
@@ -1088,21 +1132,23 @@ def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
         if src_size < 16 or not looks_like_pdf(str(src)):
             raise PdfError("Dropped file is not a valid PDF")
         src_fp = fingerprint(str(src))
-        i = 2
-        duplicate = False
-        while target.exists():
-            try:
-                if target.stat().st_size == src_size and fingerprint(str(target)) == src_fp:
-                    duplicate = True
-                    break
-            except OSError:
-                pass
-            target = IMPORT_DIR / f"{stem} ({i}).pdf"
-            i += 1
-        if duplicate:
-            src.unlink(missing_ok=True)
-        else:
-            os.replace(src, target)
+        with FileLock(IMPORT_DIR / ".upload"):
+            target = IMPORT_DIR / f"{stem}.pdf"
+            i = 2
+            duplicate = False
+            while target.exists():
+                try:
+                    if target.stat().st_size == src_size and fingerprint(str(target)) == src_fp:
+                        duplicate = True
+                        break
+                except OSError:
+                    pass
+                target = IMPORT_DIR / f"{stem} ({i}).pdf"
+                i += 1
+            if duplicate:
+                src.unlink(missing_ok=True)
+            else:
+                _install_file_atomic(src, target)
     else:
         try:
             buf = base64.b64decode(str(data_base64 or ""), validate=False)
@@ -1112,17 +1158,19 @@ def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
             raise PdfError("Dropped file is not a valid PDF")
         buf_size = len(buf)
         buf_fp = hashlib.sha256(buf).hexdigest()
-        i = 2
-        while target.exists():
-            try:
-                if target.stat().st_size == buf_size and fingerprint(str(target)) == buf_fp:
-                    break
-            except OSError:
-                pass
-            target = IMPORT_DIR / f"{stem} ({i}).pdf"
-            i += 1
-        if not target.exists():
-            write_bytes_atomic(target, buf)
+        with FileLock(IMPORT_DIR / ".upload"):
+            target = IMPORT_DIR / f"{stem}.pdf"
+            i = 2
+            while target.exists():
+                try:
+                    if target.stat().st_size == buf_size and fingerprint(str(target)) == buf_fp:
+                        break
+                except OSError:
+                    pass
+                target = IMPORT_DIR / f"{stem} ({i}).pdf"
+                i += 1
+            if not target.exists():
+                write_bytes_atomic(target, buf)
     doc = register_doc(str(target))
     return {"doc": public_doc(doc), "savedAs": str(target), "name": target.name}
 
@@ -1258,6 +1306,10 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
 def run_stdio_worker() -> int:
     """Line-delimited JSON RPC loop on stdin/stdout."""
+    try:
+        cleanup_orphan_captures()
+    except Exception:
+        pass
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:

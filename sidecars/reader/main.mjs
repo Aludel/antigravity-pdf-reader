@@ -945,10 +945,11 @@ api('/api/pick', async () => {
 
 api('/api/upload', async (d) => {
   const b64 = String(d.data || '').replace(/^data:[^,]*,/, '');
-  const buf = Buffer.from(b64, 'base64');
-  if (buf.length < 16 || !buf.subarray(0, 1024).includes('%PDF-')) {
+  const head = Buffer.from(b64.slice(0, 2048), 'base64');
+  if (head.length < 16 || !head.subarray(0, 1024).includes('%PDF-')) {
     throw new Error('Dropped file is not a valid PDF');
   }
+  const buf = Buffer.from(b64, 'base64');
   const tempPath = join(RUN_DIR, `upload_${process.pid}_${randomBytes(6).toString('hex')}.pdf`);
   writeBufferAtomic(tempPath, buf);
   try {
