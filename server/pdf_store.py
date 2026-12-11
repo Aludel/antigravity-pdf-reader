@@ -399,6 +399,7 @@ def _open_rw() -> sqlite3.Connection:
             CACHE_DIR,
             legacy_lock_factory=FileLock,
         )
+        pdf_db.check_legacy_writer_conflict_ro(conn, LIBRARY_FILE, DOCS_DIR)
         return conn
     except BaseException:
         conn.close()
@@ -883,11 +884,21 @@ def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
     """Append a new highlight, area capture, or page note without modifying/deleting existing items."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
+    explicit_id = bool(ITEM_ID_RE.match(str((patch or {}).get("id") or "")))
     item = sanitize_item(patch, None, author=author)
     validate_item(item)
     conn = _open_rw()
     try:
-        pdf_db.upsert_annotation_rw(conn, doc_id, item)
+        for _attempt in range(3):
+            try:
+                pdf_db.insert_annotation_rw(conn, doc_id, item)
+                break
+            except PdfError:
+                if explicit_id:
+                    raise
+                item["id"] = new_item_id(str(item.get("kind") or "highlight"))
+        else:
+            pdf_db.insert_annotation_rw(conn, doc_id, item)
     finally:
         conn.close()
     after_items_changed(doc_id)
@@ -1167,23 +1178,24 @@ def read_ocr_cache_page(doc_id: str, page: int, fp: str | None = None) -> dict:
 def rebuild_ocr_mirror(doc_id: str) -> Path:
     """Atomically rebuild `CACHE_DIR/ocr_<doc_id>.json` from SQLite and clear pending marker."""
     cache_path = ocr_cache_file(doc_id)
-    conn = _open_rw()
-    try:
-        cur_ver, fp, lang, pages = pdf_db.read_all_ocr_pages_ro(conn, doc_id)
-        write_json_atomic(
-            cache_path,
-            {
-                "doc_id": doc_id,
-                "fp": fp,
-                "lang": lang,
-                "updated_at": local_iso(),
-                "pages": pages,
-            },
-        )
-        pdf_db.clear_ocr_mirror_pending_rw(conn, doc_id, cur_ver)
-        return cache_path
-    finally:
-        conn.close()
+    with FileLock(cache_path):
+        conn = _open_rw()
+        try:
+            cur_ver, fp, lang, pages = pdf_db.read_all_ocr_pages_ro(conn, doc_id)
+            write_json_atomic(
+                cache_path,
+                {
+                    "doc_id": doc_id,
+                    "fp": fp,
+                    "lang": lang,
+                    "updated_at": local_iso(),
+                    "pages": pages,
+                },
+            )
+            pdf_db.clear_ocr_mirror_pending_rw(conn, doc_id, cur_ver)
+            return cache_path
+        finally:
+            conn.close()
 
 
 def save_ocr_pages(doc_id: str, fp: str, lang: str, pages: dict[int, dict[str, Any]]) -> Path:

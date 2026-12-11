@@ -13,17 +13,42 @@ Design invariants:
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any, Callable
 
 TARGET_SCHEMA_VERSION = "3.1"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
+_ANNOTATION_KNOWN_KEYS = frozenset({
+    "id",
+    "doc_id",
+    "kind",
+    "page",
+    "color",
+    "quote",
+    "prefix",
+    "suffix",
+    "comment",
+    "question",
+    "answer",
+    "conversation_id",
+    "answered_at",
+    "answer_status",
+    "rects",
+    "anchor_fp",
+    "image",
+    "author",
+    "source_task_id",
+    "created_at",
+    "updated_at",
+})
 
 
 class PdfError(Exception):
@@ -111,6 +136,7 @@ CREATE TABLE IF NOT EXISTS annotations (
   image            TEXT NOT NULL DEFAULT '',
   author           TEXT NOT NULL DEFAULT 'user',
   source_task_id   TEXT NOT NULL DEFAULT '',
+  extra_json       TEXT NOT NULL DEFAULT '{}',
   created_at       TEXT NOT NULL,
   updated_at       TEXT NOT NULL,
   PRIMARY KEY (doc_id, id)
@@ -189,6 +215,9 @@ def _apply_schema_3_1(conn: sqlite3.Connection) -> None:
         sql = stmt.strip()
         if sql:
             conn.execute(sql)
+    cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(annotations)").fetchall()}
+    if "extra_json" not in cols:
+        conn.execute("ALTER TABLE annotations ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
 
 
 SCHEMA_UPGRADES: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
@@ -223,6 +252,8 @@ def _row_to_doc(row: sqlite3.Row, counts: dict[str, int] | None = None) -> dict[
         "last_page": int(row["last_page"] or 1),
         "pdf_offset": int(row["pdf_offset"] or 0),
         "md_name": row["md_name"] or "",
+        "doc_kind": str(row["doc_kind"] or "unknown"),
+        "init_stage": str(row["init_stage"] or "L0"),
         "added_at": row["added_at"] or "",
         "opened_at": row["opened_at"] or "",
         "updated_at": row["updated_at"] or "",
@@ -240,7 +271,14 @@ def _row_to_annotation(row: sqlite3.Row) -> dict[str, Any]:
     rects = _safe_json_loads(row["rects_json"], [])
     if not isinstance(rects, list):
         rects = []
-    item: dict[str, Any] = {
+    item: dict[str, Any] = {}
+    if "extra_json" in row.keys():
+        extra = _safe_json_loads(row["extra_json"], {})
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                if k not in _ANNOTATION_KNOWN_KEYS:
+                    item[k] = v
+    item.update({
         "id": row["id"],
         "kind": row["kind"],
         "page": int(row["page"] or 1),
@@ -251,7 +289,7 @@ def _row_to_annotation(row: sqlite3.Row) -> dict[str, Any]:
         "author": row["author"] or "user",
         "created_at": row["created_at"] or "",
         "updated_at": row["updated_at"] or "",
-    }
+    })
     if row["prefix"]:
         item["prefix"] = row["prefix"]
     if row["suffix"]:
@@ -494,9 +532,8 @@ def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
         img = str(row["image_rel"] or "").strip()
         if img:
             refs.add(os.path.basename(img))
-    placeholders = ",".join("?" for _ in ACTIVE_TASK_EXCLUDED_STATUSES)
     for row in conn.execute(
-        f"SELECT snapshot_json FROM ai_tasks WHERE status NOT IN ({placeholders})",
+        "SELECT snapshot_json FROM ai_tasks WHERE status NOT IN (?, ?, ?)",
         ACTIVE_TASK_EXCLUDED_STATUSES,
     ).fetchall():
         raw_snap = str(row["snapshot_json"] or "").strip()
@@ -597,46 +634,156 @@ def _upsert_doc_tx(conn: sqlite3.Connection, doc: dict[str, Any], now: str | Non
     )
 
 
-def _upsert_annotation_tx(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any], now: str | None = None) -> None:
+def _annotation_params(doc_id: str, item: dict[str, Any], now: str | None = None) -> tuple[Any, ...]:
     ts = now or _local_iso()
-    _ensure_doc_key_tx(conn, doc_id)
     rects = item.get("rects")
     rects_json = json.dumps(rects if isinstance(rects, list) else [], ensure_ascii=False)
+    extra = {k: v for k, v in item.items() if k not in _ANNOTATION_KNOWN_KEYS}
+    extra_json = json.dumps(extra, ensure_ascii=False) if extra else "{}"
     created_at = str(item.get("created_at") or ts)
     updated_at = str(item.get("updated_at") or created_at)
+    return (
+        str(item["id"]),
+        doc_id,
+        str(item.get("kind") or "highlight"),
+        int(item.get("page") or 1),
+        str(item.get("color") or "yellow"),
+        str(item.get("quote") or ""),
+        str(item.get("prefix") or ""),
+        str(item.get("suffix") or ""),
+        str(item.get("comment") or ""),
+        str(item.get("question") or ""),
+        str(item.get("answer") or ""),
+        str(item.get("conversation_id") or ""),
+        str(item.get("answered_at") or ""),
+        str(item.get("answer_status") or ""),
+        rects_json,
+        str(item.get("anchor_fp") or ""),
+        str(item.get("image") or ""),
+        str(item.get("author") or "user"),
+        str(item.get("source_task_id") or ""),
+        extra_json,
+        created_at,
+        updated_at,
+    )
+
+
+def _upsert_annotation_tx(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any], now: str | None = None) -> None:
+    _ensure_doc_key_tx(conn, doc_id)
     conn.execute(
         """
-        INSERT OR REPLACE INTO annotations(
+        INSERT INTO annotations(
             id, doc_id, kind, page, color, quote, prefix, suffix, comment,
             question, answer, conversation_id, answered_at, answer_status,
-            rects_json, anchor_fp, image, author, source_task_id,
+            rects_json, anchor_fp, image, author, source_task_id, extra_json,
             created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(doc_id, id) DO UPDATE SET
+            kind = excluded.kind,
+            page = excluded.page,
+            color = excluded.color,
+            quote = excluded.quote,
+            prefix = excluded.prefix,
+            suffix = excluded.suffix,
+            comment = excluded.comment,
+            question = excluded.question,
+            answer = excluded.answer,
+            conversation_id = excluded.conversation_id,
+            answered_at = excluded.answered_at,
+            answer_status = excluded.answer_status,
+            rects_json = excluded.rects_json,
+            anchor_fp = excluded.anchor_fp,
+            image = excluded.image,
+            author = excluded.author,
+            source_task_id = excluded.source_task_id,
+            extra_json = excluded.extra_json,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at
         """,
-        (
-            str(item["id"]),
-            doc_id,
-            str(item.get("kind") or "highlight"),
-            int(item.get("page") or 1),
-            str(item.get("color") or "yellow"),
-            str(item.get("quote") or ""),
-            str(item.get("prefix") or ""),
-            str(item.get("suffix") or ""),
-            str(item.get("comment") or ""),
-            str(item.get("question") or ""),
-            str(item.get("answer") or ""),
-            str(item.get("conversation_id") or ""),
-            str(item.get("answered_at") or ""),
-            str(item.get("answer_status") or ""),
-            rects_json,
-            str(item.get("anchor_fp") or ""),
-            str(item.get("image") or ""),
-            str(item.get("author") or "user"),
-            str(item.get("source_task_id") or ""),
-            created_at,
-            updated_at,
-        ),
+        _annotation_params(doc_id, item, now=now),
     )
+
+
+def _insert_annotation_tx(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any], now: str | None = None) -> None:
+    _ensure_doc_key_tx(conn, doc_id)
+    try:
+        conn.execute(
+            """
+            INSERT INTO annotations(
+                id, doc_id, kind, page, color, quote, prefix, suffix, comment,
+                question, answer, conversation_id, answered_at, answer_status,
+                rects_json, anchor_fp, image, author, source_task_id, extra_json,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            _annotation_params(doc_id, item, now=now),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise PdfError(f"Annotation already exists: {item['id']}") from exc
+
+
+def _legacy_file_sig(path: Path) -> str:
+    try:
+        st = path.stat()
+        return f"{st.st_size}:{st.st_mtime_ns}"
+    except OSError:
+        return ""
+
+
+def _snapshot_legacy_signatures(library_file: Path, docs_dir: Path) -> dict[str, Any]:
+    docs_sigs: dict[str, str] = {}
+    if docs_dir.is_dir():
+        for p in sorted(docs_dir.glob("*.json")):
+            if DOC_ID_RE.match(p.stem):
+                sig = _legacy_file_sig(p)
+                if sig:
+                    docs_sigs[p.stem] = sig
+    return {
+        "library": _legacy_file_sig(library_file) if library_file.is_file() else None,
+        "docs": docs_sigs,
+    }
+
+
+def check_legacy_writer_conflict_ro(
+    conn: sqlite3.Connection,
+    library_file: Path,
+    docs_dir: Path,
+) -> None:
+    """Detect if a concurrent legacy v2 process modified legacy JSON files after SQLite migration."""
+    raw_snap = _read_meta_ro(conn, "v2_legacy_snapshot")
+    if not raw_snap:
+        return
+    snap = _safe_json_loads(raw_snap, None)
+    if not isinstance(snap, dict):
+        return
+    expected_lib = snap.get("library")
+    current_lib = _legacy_file_sig(library_file) if library_file.is_file() else None
+    if current_lib is not None and current_lib != expected_lib:
+        raise PdfError(
+            "Concurrent legacy v2 write detected in library.json after SQLite migration. "
+            "Close older antigravity-pdf-reader instances before continuing."
+        )
+    expected_docs = snap.get("docs") if isinstance(snap.get("docs"), dict) else {}
+    if docs_dir.is_dir():
+        for p in sorted(docs_dir.glob("*.json")):
+            if not DOC_ID_RE.match(p.stem):
+                continue
+            cur_sig = _legacy_file_sig(p)
+            if cur_sig and cur_sig != expected_docs.get(p.stem):
+                raise PdfError(
+                    f"Concurrent legacy v2 write detected in docs/{p.name} after SQLite migration. "
+                    "Close older antigravity-pdf-reader instances before continuing."
+                )
+
+
+def _read_legacy_json(path: Path, skipped: list[dict[str, str]]) -> Any | None:
+    try:
+        return json.loads(path.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        msg = f"{type(exc).__name__}: {exc}"
+        print(f"[pdf-reader] Skipping unreadable legacy JSON {path}: {msg}", file=sys.stderr)
+        skipped.append({"path": str(path), "error": msg})
+        return None
 
 
 def _import_v2_data_tx(
@@ -645,10 +792,14 @@ def _import_v2_data_tx(
     docs_dir: Path,
     cache_dir: Path,
     now: str,
-) -> None:
-    """Import legacy v2 JSON files into SQLite inside an active transaction (never deletes legacy files)."""
+) -> list[dict[str, str]]:
+    """Import legacy v2 JSON files into SQLite inside an active transaction (never deletes legacy files).
+
+    Returns a list of skipped unreadable/corrupt files (`[{"path": ..., "error": ...}]`).
+    """
+    skipped: list[dict[str, str]] = []
     if library_file.is_file():
-        raw_lib = json.loads(library_file.read_text("utf-8"))
+        raw_lib = _read_legacy_json(library_file, skipped)
         if isinstance(raw_lib, dict):
             raw_docs = raw_lib.get("docs")
             if isinstance(raw_docs, dict):
@@ -683,7 +834,7 @@ def _import_v2_data_tx(
             doc_id = doc_path.stem
             if not DOC_ID_RE.match(doc_id):
                 continue
-            raw_doc = json.loads(doc_path.read_text("utf-8"))
+            raw_doc = _read_legacy_json(doc_path, skipped)
             items = raw_doc.get("items") if isinstance(raw_doc, dict) else None
             if not isinstance(items, list):
                 continue
@@ -702,7 +853,7 @@ def _import_v2_data_tx(
             doc_id = ocr_path.stem[4:]
             if not DOC_ID_RE.match(doc_id):
                 continue
-            raw_ocr = json.loads(ocr_path.read_text("utf-8"))
+            raw_ocr = _read_legacy_json(ocr_path, skipped)
             if not isinstance(raw_ocr, dict):
                 continue
             pages = raw_ocr.get("pages")
@@ -744,6 +895,7 @@ def _import_v2_data_tx(
                     "UPDATE document_keys SET ocr_version_seq = MAX(ocr_version_seq, 1) WHERE id = ?",
                     (doc_id,),
                 )
+    return skipped
 
 
 def migrate_v2_if_needed(
@@ -755,13 +907,27 @@ def migrate_v2_if_needed(
 ) -> bool:
     """Ensure schema is upgraded to TARGET_SCHEMA_VERSION and v2 JSON data is migrated exactly once.
 
+    Holds legacy file locks (library, docs, and OCR cache files) from before reading through
+    the SQLite commit so concurrent legacy edits cannot be lost during migration.
     Returns True if migration ran in this call, False if already migrated.
     """
     ver = check_schema_version_ro(conn)
     if ver == TARGET_SCHEMA_VERSION and _read_meta_ro(conn, "v2_migrated"):
         return False
 
-    def _run_upgrade_and_migrate() -> bool:
+    with contextlib.ExitStack() as stack:
+        if legacy_lock_factory is not None:
+            if library_file.is_file():
+                stack.enter_context(legacy_lock_factory(library_file))
+            if docs_dir.is_dir():
+                for doc_path in sorted(docs_dir.glob("*.json")):
+                    if DOC_ID_RE.match(doc_path.stem):
+                        stack.enter_context(legacy_lock_factory(doc_path))
+            if cache_dir.is_dir():
+                for ocr_path in sorted(cache_dir.glob("ocr_*.json")):
+                    if DOC_ID_RE.match(ocr_path.stem[4:]):
+                        stack.enter_context(legacy_lock_factory(ocr_path))
+
         migrated_now = False
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -779,7 +945,17 @@ def migrate_v2_if_needed(
 
             if not _read_meta_ro(conn, "v2_migrated"):
                 now = _local_iso()
-                _import_v2_data_tx(conn, library_file, docs_dir, cache_dir, now)
+                skipped = _import_v2_data_tx(conn, library_file, docs_dir, cache_dir, now)
+                if skipped:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('v2_migration_warnings', ?)",
+                        (json.dumps(skipped, ensure_ascii=False),),
+                    )
+                legacy_snap = _snapshot_legacy_signatures(library_file, docs_dir)
+                conn.execute(
+                    "INSERT OR REPLACE INTO schema_meta(key, value) VALUES ('v2_legacy_snapshot', ?)",
+                    (json.dumps(legacy_snap, ensure_ascii=False),),
+                )
                 conn.execute(
                     "INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('lib_version_seq', '1')"
                 )
@@ -794,11 +970,6 @@ def migrate_v2_if_needed(
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
-
-    if legacy_lock_factory is not None and library_file.is_file():
-        with legacy_lock_factory(library_file):
-            return _run_upgrade_and_migrate()
-    return _run_upgrade_and_migrate()
 
 
 # ---------------------------------------------------------------------------
@@ -859,8 +1030,24 @@ def save_items_rw(conn: sqlite3.Connection, doc_id: str, items: list[dict[str, A
         raise
 
 
+def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> int:
+    """Insert a new annotation row atomically, rejecting duplicate `(doc_id, id)`."""
+    now = _local_iso()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        _insert_annotation_tx(conn, doc_id, item, now=now)
+        ver = _bump_items_version_tx(conn, doc_id)
+        _bump_lib_version_tx(conn)
+        conn.execute("COMMIT")
+        return ver
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def upsert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> int:
-    """Insert or update a single annotation row atomically."""
+    """Insert or update a single annotation row in place atomically."""
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:

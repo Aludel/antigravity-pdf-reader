@@ -1380,6 +1380,13 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
 
     def test_v2_to_v3_lossless_migration_readonly_zero_files_and_forget_restore(self) -> None:
         doc_a, doc_b, fp_a = self._seed_v2_store()
+        legacy_files = [
+            self.store.LIBRARY_FILE,
+            self.store.DOCS_DIR / f"{doc_a}.json",
+            self.store.DOCS_DIR / f"{doc_b}.json",
+            self.store.CACHE_DIR / f"ocr_{doc_a}.json",
+        ]
+        legacy_before = {p: p.read_bytes() for p in legacy_files}
 
         # Pure read-only calls on a v2 directory MUST NOT create knowledge.db
         self.assertFalse(self.store.DB_FILE.exists())
@@ -1394,9 +1401,10 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         updated = self.store.update_doc_meta(doc_a, {"last_page": 1})
         self.assertIsNotNone(updated)
         self.assertTrue(self.store.DB_FILE.exists())
-        # Legacy JSON files are preserved untouched
-        self.assertTrue(self.store.LIBRARY_FILE.exists())
-        self.assertTrue((self.store.DOCS_DIR / f"{doc_a}.json").exists())
+        # Legacy JSON files are preserved byte-for-byte untouched
+        for path, before_bytes in legacy_before.items():
+            self.assertTrue(path.exists(), f"Legacy file missing: {path}")
+            self.assertEqual(path.read_bytes(), before_bytes, f"Legacy file modified: {path}")
 
         # Verify lossless migration of docs, forgotten, annotations (incl. legacy qa), and OCR
         items = {x["id"]: x for x in self.store.load_items(doc_a)}
@@ -1454,8 +1462,9 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         pages_payload = {
             1: {"text": "Scanned theorem", "blocks": [{"text": "Scanned theorem", "bbox": [0.1, 0.1, 0.5, 0.05]}], "lang": "en-US", "at": self.store.local_iso()}
         }
-        with patch.object(self.store, "rebuild_ocr_mirror", side_effect=OSError("disk full")):
+        with patch.object(self.store, "rebuild_ocr_mirror", side_effect=OSError("disk full")) as mock_rebuild:
             cache_path = self.store.save_ocr_pages(doc["id"], doc["fp"], "en-US", pages_payload)
+        mock_rebuild.assert_called_once_with(doc["id"])
         self.assertFalse(cache_path.exists())
         # SQLite is immediately readable even when mirror rebuild failed
         ro = self.store.read_ocr_cache_page(doc["id"], 1, fp=doc["fp"])
@@ -1630,6 +1639,130 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
                     stream.close()
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_doc_metadata_extra_annotation_fields_append_and_order_preservation(self) -> None:
+        doc_a, _doc_b, _fp_a = self._seed_v2_store()
+        # Seed non-default doc_kind/init_stage and extra unmodeled annotation field in legacy JSON
+        lib = json.loads(self.store.LIBRARY_FILE.read_text("utf-8"))
+        lib["docs"][doc_a]["doc_kind"] = "paper"
+        lib["docs"][doc_a]["init_stage"] = "L2"
+        self.store.write_json_atomic(self.store.LIBRARY_FILE, lib)
+
+        doc_json_path = self.store.DOCS_DIR / f"{doc_a}.json"
+        doc_payload = json.loads(doc_json_path.read_text("utf-8"))
+        doc_payload["items"][0]["custom_tag"] = "important"
+        doc_payload["items"][0]["legacy_meta"] = {"rank": 7}
+        self.store.write_json_atomic(doc_json_path, doc_payload)
+
+        # Trigger migration via update_doc_meta and verify doc_kind/init_stage persist
+        updated = self.store.update_doc_meta(doc_a, {"last_page": 1})
+        self.assertIsNotNone(updated)
+        assert updated is not None
+        self.assertEqual(updated["doc_kind"], "paper")
+        self.assertEqual(updated["init_stage"], "L2")
+        reloaded = self.store.get_doc(doc_a)
+        self.assertIsNotNone(reloaded)
+        assert reloaded is not None
+        self.assertEqual(reloaded["doc_kind"], "paper")
+        self.assertEqual(reloaded["init_stage"], "L2")
+
+        # Extra annotation fields survive migration and in-place edits without changing row order
+        items_before = self.store.load_items(doc_a)
+        order_before = [it["id"] for it in items_before]
+        self.assertEqual(items_before[0]["custom_tag"], "important")
+        self.assertEqual(items_before[0]["legacy_meta"], {"rank": 7})
+
+        first_id = order_before[0]
+        self.store.modify_item(doc_a, first_id, {"comment": "Edited in place"})
+        items_after = self.store.load_items(doc_a)
+        self.assertEqual([it["id"] for it in items_after], order_before)
+        self.assertEqual(items_after[0]["comment"], "Edited in place")
+        self.assertEqual(items_after[0]["custom_tag"], "important")
+        self.assertEqual(items_after[0]["legacy_meta"], {"rank": 7})
+
+        # append_item rejects duplicate explicit ID instead of replacing existing note
+        with self.assertRaises(self.db.PdfError):
+            self.store.append_item(doc_a, {"id": first_id, "kind": "note", "page": 1, "comment": "Overwrite attempt"})
+        self.assertEqual(self.store.load_items(doc_a)[0]["comment"], "Edited in place")
+
+    def test_corrupt_legacy_json_does_not_block_writes_and_reports_warning(self) -> None:
+        doc_a, _doc_b, _fp_a = self._seed_v2_store()
+        corrupt_doc = self.store.DOCS_DIR / "abcdef123456.json"
+        corrupt_doc.write_text("{not valid json", encoding="utf-8")
+
+        with patch("sys.stderr"):
+            updated = self.store.update_doc_meta(doc_a, {"last_page": 1})
+        self.assertIsNotNone(updated)
+        self.assertEqual(len(self.store.load_items(doc_a)), 3)
+
+        conn = self.db.connect_ro(self.store.DB_FILE)
+        self.assertIsNotNone(conn)
+        assert conn is not None
+        try:
+            raw_warn = self.db._read_meta_ro(conn, "v2_migration_warnings")
+            self.assertIsNotNone(raw_warn)
+            warnings = json.loads(raw_warn or "[]")
+            self.assertTrue(any("abcdef123456.json" in w.get("path", "") for w in warnings))
+        finally:
+            conn.close()
+
+    def test_concurrent_legacy_v2_writer_after_migration_detected(self) -> None:
+        doc_a, _doc_b, _fp_a = self._seed_v2_store()
+        self.store.update_doc_meta(doc_a, {"last_page": 1})
+
+        # Simulate an older v2 process modifying docs/<doc_a>.json after migration
+        legacy_doc = self.store.DOCS_DIR / f"{doc_a}.json"
+        legacy_doc.write_text(legacy_doc.read_text("utf-8") + "\n", encoding="utf-8")
+
+        with self.assertRaisesRegex(self.db.PdfError, "Concurrent legacy v2 write detected"):
+            self.store.save_items(doc_a, self.store.load_items(doc_a))
+
+    def test_migration_locks_all_legacy_files_through_commit(self) -> None:
+        doc_a, doc_b, _fp_a = self._seed_v2_store()
+        locked_paths: list[Path] = []
+        active_locks: set[Path] = set()
+        locks_held_during_import: set[Path] = set()
+
+        class RecordingLock:
+            def __init__(self, target: Path) -> None:
+                self.target = target
+
+            def __enter__(self) -> "RecordingLock":
+                locked_paths.append(self.target)
+                active_locks.add(self.target)
+                return self
+
+            def __exit__(self, *exc: object) -> None:
+                active_locks.discard(self.target)
+
+        orig_import = self.db._import_v2_data_tx
+
+        def spy_import(*args: object, **kwargs: object) -> list[dict[str, str]]:
+            locks_held_during_import.update(active_locks)
+            return orig_import(*args, **kwargs)
+
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            with patch.object(self.db, "_import_v2_data_tx", side_effect=spy_import):
+                migrated = self.db.migrate_v2_if_needed(
+                    conn,
+                    self.store.LIBRARY_FILE,
+                    self.store.DOCS_DIR,
+                    self.store.CACHE_DIR,
+                    legacy_lock_factory=RecordingLock,
+                )
+            self.assertTrue(migrated)
+        finally:
+            conn.close()
+
+        expected = {
+            self.store.LIBRARY_FILE,
+            self.store.DOCS_DIR / f"{doc_a}.json",
+            self.store.DOCS_DIR / f"{doc_b}.json",
+            self.store.CACHE_DIR / f"ocr_{doc_a}.json",
+        }
+        self.assertTrue(expected.issubset(locks_held_during_import))
+        self.assertEqual(active_locks, set())
 
 
 if __name__ == "__main__":
