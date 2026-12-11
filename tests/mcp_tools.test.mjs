@@ -122,7 +122,7 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
 
   const pyproject = readFileSync(join(ROOT, 'pyproject.toml'), 'utf-8');
   assert.match(pyproject, new RegExp(`version\\s*=\\s*"${pkg.version.replaceAll('.', '\\.')}"`));
-  for (const mod of ['mcp_server', 'pdf_store', 'pdf_layout', 'pdf_ocr_mac']) {
+  for (const mod of ['mcp_server', 'pdf_store', 'pdf_db', 'pdf_layout', 'pdf_ocr_mac']) {
     assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
   }
   assert.ok(!pyproject.includes('lib/*.mjs'), 'pyproject.toml should not reference removed lib/*.mjs');

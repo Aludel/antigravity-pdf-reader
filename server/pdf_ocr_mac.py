@@ -240,25 +240,7 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
                 "at": pdf_store.local_iso(),
             }
 
-    cache_path = pdf_store.ocr_cache_file(doc["id"])
-    with pdf_store.FileLock(cache_path):
-        existing = pdf_store.read_json(cache_path, None)
-        if isinstance(existing, dict) and existing.get("fp") == fp and isinstance(existing.get("pages"), dict):
-            merged_pages = dict(existing["pages"])
-        else:
-            merged_pages = {}
-        for pno, entry in results.items():
-            merged_pages[str(pno)] = entry
-        pdf_store.write_json_atomic(
-            cache_path,
-            {
-                "doc_id": doc["id"],
-                "fp": fp,
-                "lang": clean_lang,
-                "updated_at": pdf_store.local_iso(),
-                "pages": merged_pages,
-            },
-        )
+    cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, results)
 
     return {
         "cache_path": str(cache_path),

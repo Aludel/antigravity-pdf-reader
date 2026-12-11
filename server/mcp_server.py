@@ -66,6 +66,7 @@ from pdf_store import (  # noqa: E402
     count_items,
     delete_item,
     file_url,
+    find_note_docs,
     fingerprint,
     forget_doc,
     format_book_page,
@@ -1342,13 +1343,18 @@ def pdf_edit_note(
                 f"Cannot edit or delete native PDF annotation '{nid}': native PDF /Annot items are read-only. "
                 "Edit them in your PDF viewer or add a new plugin note instead."
             )
-        candidates = (
-            [resolve_doc(doc)["id"]]
-            if doc
-            else [p.stem for p in DOCS_DIR.glob("*.json") if DOC_ID_RE.match(p.stem)]
-            if DOCS_DIR.is_dir()
-            else []
-        )
+        if doc:
+            candidates = [resolve_doc(doc)["id"]]
+        else:
+            matched = find_note_docs(nid)
+            if not matched:
+                raise PdfError(f"Note not found: {nid}")
+            if len(matched) > 1:
+                raise PdfError(
+                    f"Note '{nid}' exists in multiple documents ({', '.join(matched)}); "
+                    "specify `doc` to disambiguate."
+                )
+            candidates = matched
         for doc_id in candidates:
             if not any(x.get("id") == nid for x in load_items(doc_id)):
                 continue
