@@ -93,6 +93,7 @@ export function renderTray() {
   const btnAi = document.getElementById('tray-ai-note');
   const btnDirect = document.getElementById('tray-direct');
   const btnClear = document.getElementById('tray-clear');
+  const clearSelected = document.getElementById('tray-clear-selected');
   if (!root || !listEl) return;
 
   const items = M1State.trayItems;
@@ -121,19 +122,25 @@ export function renderTray() {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.className = 'tray-cb';
+    cb.disabled = busy;
     cb.checked = item.selected !== false;
     cb.title = tr('Include in submission', '勾选参与发送');
     cb.addEventListener('change', async () => {
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId) return;
+      if (!docId || busy) return;
+      const selected = cb.checked;
+      busy = true;
+      renderTray();
       try {
-        const res = await trayApi.update(docId, item.id, { selected: cb.checked });
+        const res = await trayApi.update(docId, item.id, { selected });
         if (!M1State.doc || M1State.doc.id !== docId) return;
-        const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected: cb.checked } : x));
+        const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected } : x));
         setTray(next, res.sig);
       } catch (err) {
-        if (M1State.doc && M1State.doc.id === docId) cb.checked = !cb.checked;
         toast(err.message || String(err));
+      } finally {
+        busy = false;
+        renderTray();
       }
     });
 
@@ -163,18 +170,24 @@ export function renderTray() {
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.className = 'tray-rm';
+    rm.disabled = busy;
     rm.textContent = '×';
     rm.title = tr('Remove', '移除');
     rm.addEventListener('click', async (e) => {
       e.stopPropagation();
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId) return;
+      if (!docId || busy) return;
+      busy = true;
+      renderTray();
       try {
         const res = await trayApi.remove(docId, item.id);
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(M1State.trayItems.filter((x) => x.id !== item.id), res.sig);
       } catch (err) {
         toast(err.message || String(err));
+      } finally {
+        busy = false;
+        renderTray();
       }
     });
 
@@ -210,6 +223,11 @@ export function renderTray() {
     );
   }
 
+  if (clearSelected) {
+    clearSelected.classList.toggle('hidden', !selectedCount || selectedCount === items.length);
+    clearSelected.disabled = busy;
+    clearSelected.textContent = tr('Clear selected', '清除已选');
+  }
   if (btnClear) {
     btnClear.disabled = busy;
     btnClear.title = tr('Clear tray', '清空托盘');
@@ -310,16 +328,17 @@ function handleWriteAiNote(mode = 'mcp') {
   });
 }
 
-async function handleClearTray() {
+async function handleClearTray(onlySelected) {
   const docId = M1State.doc ? M1State.doc.id : '';
   if (busy || !docId) return;
   busy = true;
   renderTray();
   try {
-    const res = await trayApi.clear(docId, false);
+    const res = await trayApi.clear(docId, onlySelected);
     if (M1State.doc && M1State.doc.id === docId) {
-      setTray([], res.sig || '0:0');
-      setTrayPrompt('');
+      const remaining = onlySelected ? M1State.trayItems.filter(it => it.selected === false) : [];
+      if (!remaining.length) setTrayPrompt('');
+      setTray(remaining, res.sig || '0:0');
       getBridge()?.reportState?.();
     }
   } catch (err) {
@@ -339,6 +358,7 @@ export function initTray() {
   const btnAi = document.getElementById('tray-ai-note');
   const btnDirect = document.getElementById('tray-direct');
   const btnClear = document.getElementById('tray-clear');
+  const clearSelected = document.getElementById('tray-clear-selected');
   const btnPreviewClose = document.getElementById('tray-preview-close');
   const previewModal = document.getElementById('tray-preview-modal');
 
@@ -357,7 +377,8 @@ export function initTray() {
   if (btnChat) btnChat.addEventListener('click', handleSendToChat);
   if (btnAi) btnAi.addEventListener('click', () => handleWriteAiNote());
   btnDirect?.addEventListener('click', () => handleWriteAiNote('direct'));
-  if (btnClear) btnClear.addEventListener('click', handleClearTray);
+  btnClear?.addEventListener('click', () => handleClearTray(false));
+  clearSelected?.addEventListener('click', () => handleClearTray(true));
   if (btnPreviewClose) btnPreviewClose.addEventListener('click', closePreviewModal);
   if (previewModal) {
     previewModal.addEventListener('click', (e) => {

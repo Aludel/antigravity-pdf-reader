@@ -79,11 +79,18 @@ doc.save(sys.argv[1])
   await page.mouse.up();
   await page.click('#area-tray');
   await page.waitForSelector('.tray-card img');
+  await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
+  await page.locator('.tray-cb').nth(1).uncheck();
+  await page.waitForSelector('#tray-clear-selected');
   await page.fill('#tray-prompt', 'Explain this area');
   assert.equal(await page.isVisible('#tray-direct'), false);
   await page.click('#tray-ai-note');
   await page.waitForSelector('.pr-task-anchor');
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
+  await page.click('#tray-clear-selected');
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
+  assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
