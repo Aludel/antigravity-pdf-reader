@@ -1668,58 +1668,6 @@ def _publish_markdown(conn: sqlite3.Connection, doc: dict, now: dt.datetime | No
     return draft
 
 
-def _notes_snapshot(doc: dict, *, include_knowledge: bool = False) -> tuple[list[dict], dict, bool, tuple]:
-    """Read annotations, the book draft and optional graph at one SQLite revision."""
-    draft = {
-        "doc_id": doc["id"],
-        "draft_version": 0,
-        "draft_text": None,
-        "base_my_notes_version": "",
-        "draft_path": "",
-        "updated_at": "",
-    }
-    unpublished = False
-    graph = ([], [])
-    conn = _open_ro()
-    if conn is not None:
-        try:
-            # The displayed annotations and the version used to clear the
-            # proposal must come from the same SQLite read snapshot.
-            conn.execute("BEGIN")
-            if not conn.execute("SELECT 1 FROM documents WHERE id=? AND fp=?",
-                                (doc["id"], doc["fp"])).fetchone():
-                raise PdfError("Document changed. Reopen the PDF.")
-            items = pdf_db.load_items_ro(conn, doc["id"])
-            draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
-            unpublished = pdf_db.pending_markdown_ro(conn, doc["id"]) is not None
-            if include_knowledge and pdf_db.has_knowledge_schema_ro(conn):
-                import pdf_knowledge
-                graph = pdf_knowledge.read_graph(conn, doc["id"], doc["fp"])
-        finally:
-            conn.close()
-    else:
-        items = load_items(doc["id"])
-    return items, draft, unpublished, graph
-
-
-def pdf_export_snapshot(doc: dict, include_book_notes: bool, include_knowledge: bool) -> tuple[list, str, str, tuple]:
-    """Never attach the generated Markdown, which includes paths and unfiltered items."""
-    lock = _md_doc_lock(doc["id"]) if include_book_notes else contextlib.nullcontext()
-    with lock:
-        items, draft, _, graph = _notes_snapshot(doc, include_knowledge=include_knowledge)
-        if not include_book_notes:
-            return items, "", "off", graph
-        if draft["draft_text"] is not None:
-            return items, draft["draft_text"], "draft", graph
-        existing, _ = _read_original(markdown_path(doc))
-    if existing is None:
-        return items, "", "empty", graph
-    text = extract_user_section(existing)
-    if text is None:
-        raise PdfError("Missing My Notes markers. Review the Markdown or disable book notes for this export.")
-    return items, text, "markdown", graph
-
-
 def notes_my_read(doc_id: str) -> dict:
     """Pure read-only lookup of `My Notes`, full Markdown preview, and any pending working draft."""
     doc = _require_doc(doc_id)
@@ -1729,7 +1677,28 @@ def notes_my_read(doc_id: str) -> dict:
     markers_missing = ext is None
     my_notes = ext or ""
     mtime_ms = int(md_sig.split(":")[1])
-    items, draft, unpublished, _ = _notes_snapshot(doc)
+    draft = {
+        "doc_id": doc["id"],
+        "draft_version": 0,
+        "draft_text": None,
+        "base_my_notes_version": "",
+        "draft_path": "",
+        "updated_at": "",
+    }
+    unpublished = False
+    conn = _open_ro()
+    if conn is not None:
+        try:
+            # The displayed annotations and the version used to clear the
+            # proposal must come from the same SQLite read snapshot.
+            conn.execute("BEGIN")
+            items = pdf_db.load_items_ro(conn, doc["id"])
+            draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
+            unpublished = pdf_db.pending_markdown_ro(conn, doc["id"]) is not None
+        finally:
+            conn.close()
+    else:
+        items = load_items(doc["id"])
     full_md = existing if existing is not None else render_markdown(doc, items, "")
     draft = _recover_staged_draft(draft, existing)
     draft_text = draft["draft_text"]
@@ -2693,14 +2662,16 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
     if method == "export_annotated_pdf":
         doc = _require_doc(str(p.get("doc") or ""))
-        import pdf_export
+        if str(MODULE_DIR) not in sys.path:
+            sys.path.insert(0, str(MODULE_DIR))
+        import pdf_layout  # lazy import to keep cold start <20ms
 
-        if p.get("fp") is not None and p["fp"] != doc.get("fp"):
-            raise PdfError("Document changed. Reopen the PDF before exporting.")
-        return pdf_export.export_annotated_pdf(
-            doc, output_path=str(p.get("output_path") or ""), options=p.get("options"),
-            deadline_ms=p.get("deadline_ms")
+        dest = pdf_layout.export_annotated_pdf(
+            doc,
+            load_items(doc["id"]),
+            output_path=str(p.get("output_path") or ""),
         )
+        return {"path": str(dest)}
 
     if method == "read_ocr_cache":
         doc_id = str(p.get("doc") or "")

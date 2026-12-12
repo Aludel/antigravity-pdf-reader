@@ -64,8 +64,7 @@
   - `pdf_notes` reads both plugin notes and native PDF `/Annot` highlights/comments (created in Preview, iPad, or Zotero).
   - Save notes manually or through `pdf_add_note`. The first save creates `~/Documents/PDF Notes/<Title>.md` if needed. For existing files, changes go to a single working draft per book. The proposal includes the `My Notes` section and legacy `qa` notes.
   - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. If the original changed since you opened it, **Copy proposal** refreshes the original and pauses so you can review it again. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
-  - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Reading changes stay in the local notes library. The source PDF stays unchanged.
-  - **Export one PDF (development source)**. In **More → Export Annotated PDF**, select AI items, highlighter strokes, area boxes and comments, page notes, and book notes. All five start checked. Select the optional printable summary or knowledge cards to include linked pages at the end. Select all for a full review copy. Book notes use the saved draft when available and appear as both an appendix and an embedded Markdown file. Original annotations and attachments remain. For MCP, use `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`. See the [export guide in Chinese](docs/pdf-export.md).
+  - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Export a separate annotated PDF with `pdf_export_notes(format="annotated_pdf")` without modifying the source PDF.
 - **14-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
   - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
@@ -188,9 +187,7 @@ bin/run-mcp-server.sh           POSIX shell launcher & CLI tool runner
 bin/install.sh                  Safe multi-host installer (--target antigravity|claude-desktop|deepseek-harness|all)
 server/mcp_server.py            14-tool FastMCP server & standalone reader supervisor
 server/pdf_store.py             Pure-stdlib single storage kernel, book page offset, Markdown sync & --stdio-worker RPC
-server/pdf_layout.py            PyMuPDF dual-column reorder, header/footer denoise, BM25 search, bbox crop & native annotation reading
-server/pdf_export.py            PDF copy, annotation filters and native annotations
-server/pdf_appendix.py          Printable notes, annotation summary, knowledge cards, source links and Markdown attachment
+server/pdf_layout.py            PyMuPDF dual-column reorder, header/footer denoise, BM25 search, bbox crop & native /Annot I/O
 server/pdf_index.py             Resumable per-edition text indexing and page checks
 server/pdf_knowledge.py         Knowledge cards, relationships, evidence and candidate review
 server/pdf_ocr_mac.py           Local macOS Vision.framework on-demand OCR & cache

@@ -45,7 +45,7 @@
     { "name": "pdf_notes", "description": "Read-only listing of plugin highlights, area captures, page notes, legacy Q&A, and native PDF annotations" },
     { "name": "pdf_add_note", "description": "Append a text highlight, high-res area capture note (bbox), or page note and prepare Markdown drafts" },
     { "name": "pdf_edit_note", "description": "Update or permanently delete an existing plugin highlight, area note, or page note and prepare Markdown drafts" },
-    { "name": "pdf_export_notes", "description": "Export Markdown notes (and optionally open Typora/Finder) or create a PDF copy with selected annotations, optional book notes, Markdown attachment, printable summary and knowledge cards" }
+    { "name": "pdf_export_notes", "description": "Export Markdown notes (and optionally open Typora/Finder) or export a separate copy with native PDF annotations" }
   ],
   "user_config": {
     "notes_dir": {

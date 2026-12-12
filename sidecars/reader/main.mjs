@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -1118,17 +1118,15 @@ api('/api/export', async (d) => {
   const openMode = d.open || (format === 'annotated_pdf' ? 'finder' : 'none');
 
   if (format === 'annotated_pdf') {
-    // The worker enforces the deadline before publication. Wait for its actual
-    // outcome so a slow save cannot publish a copy after a reported timeout.
     const res = await worker.call('export_annotated_pdf', {
-      doc: doc.id, fp: d.fp, options: d.options, deadline_ms: Date.now() + 90000,
+      doc: doc.id,
       ...(d.output_path ? { output_path: String(d.output_path) } : {}),
-    }, null);
+    }, 90000);
     const outPath = String(res?.path || '');
     if (!outPath) return { ok: false, error: 'Failed to export annotated PDF' };
     if (openMode === 'finder') await openPathDefault(outPath, { reveal: true });
     else if (openMode === 'typora' || openMode === 'external') await openPathDefault(outPath);
-    return { ...res, ok: true, path: outPath, format: 'annotated_pdf' };
+    return { ok: true, path: outPath, format: 'annotated_pdf' };
   }
 
   const res = await worker.call('write_markdown', { doc: doc.id });
