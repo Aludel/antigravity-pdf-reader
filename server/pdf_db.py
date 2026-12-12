@@ -1613,7 +1613,12 @@ def ai_task_update_stage_rw(
         raise
 
 
-def ai_task_cancel_rw(conn: sqlite3.Connection, task_id: str) -> tuple[dict[str, Any], bool]:
+def ai_task_cancel_rw(
+    conn: sqlite3.Connection,
+    task_id: str,
+    doc_id: str | None = None,
+    owner_id: str | None = None,
+) -> tuple[dict[str, Any], bool]:
     """Transition an active task to `cancelled`. If already terminal, return `(task, True)` unchanged."""
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
@@ -1622,6 +1627,15 @@ def ai_task_cancel_rw(conn: sqlite3.Connection, task_id: str) -> tuple[dict[str,
         if row is None:
             raise PdfError(f"AI task not found: {task_id}")
         task = _row_to_ai_task(row)
+        if doc_id is not None and task["doc_id"] != doc_id:
+            raise PdfError(f"AI task '{task_id}' not found for document '{doc_id}'")
+        if (
+            task["execution_mode"] == "direct"
+            and owner_id is not None
+            and task["owner_id"]
+            and task["owner_id"] != owner_id
+        ):
+            raise PdfError(f"AI task '{task_id}' owner mismatch")
         if task["status"] in TERMINAL_TASK_STATUSES:
             conn.execute("COMMIT")
             return task, True

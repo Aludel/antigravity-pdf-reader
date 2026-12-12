@@ -170,6 +170,25 @@ PY
   fi
 }
 
+ensure_katex_assets() {
+  local katex_js="${PLUGIN_SRC}/sidecars/reader/vendor/katex/katex.min.js"
+  if [[ -f "${katex_js}" ]]; then
+    return 0
+  fi
+  if [[ "${DRY_RUN}" -eq 1 ]]; then
+    echo "[dry-run] vendor offline KaTeX via ${PLUGIN_SRC}/bin/vendor-katex.sh"
+    return 0
+  fi
+  if [[ -f "${PLUGIN_SRC}/bin/vendor-katex.sh" ]] && command -v npm >/dev/null 2>&1; then
+    echo "==> Vendoring offline KaTeX assets for LaTeX rendering..."
+    if ! bash "${PLUGIN_SRC}/bin/vendor-katex.sh"; then
+      echo "  ! KaTeX download skipped (offline or npm unavailable); math will fall back to plain text until bin/vendor-katex.sh is run." >&2
+    fi
+  fi
+}
+
+ensure_katex_assets
+
 case "${TARGET}" in
   antigravity)      install_antigravity ;;
   claude|claude-desktop) install_claude ;;

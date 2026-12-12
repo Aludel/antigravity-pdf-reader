@@ -1499,13 +1499,12 @@ api('/api/ai/task-cancel', async (d) => {
   if (!existing || existing.doc_id !== doc.id) {
     throw new Error('AI task not found for this document');
   }
-  if (
-    existing.execution_mode === 'direct'
-    && existing.owner_id
-    && existing.owner_id !== GATEWAY_OWNER_ID
-    && isGatewayOwnerAlive(existing.owner_id)
-  ) {
-    throw new Error('AI task is owned by another active gateway instance');
+  let cancelOwnerId = GATEWAY_OWNER_ID;
+  if (existing.execution_mode === 'direct' && existing.owner_id && existing.owner_id !== GATEWAY_OWNER_ID) {
+    if (isGatewayOwnerAlive(existing.owner_id)) {
+      throw new Error('AI task is owned by another active gateway instance');
+    }
+    cancelOwnerId = existing.owner_id;
   }
   const job = activeAiJobs.get(id);
   if (job) {
@@ -1514,7 +1513,11 @@ api('/api/ai/task-cancel', async (d) => {
     job.controller.abort('user_cancelled');
     activeAiJobs.delete(id);
   }
-  const res = await worker.call('ai_task_cancel', { id });
+  const res = await worker.call('ai_task_cancel', {
+    id,
+    doc: doc.id,
+    ...(existing.execution_mode === 'direct' ? { owner_id: cancelOwnerId } : {}),
+  });
   return { ok: true, task: res?.task || null, already_terminal: Boolean(res?.already_terminal) };
 });
 

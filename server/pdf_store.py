@@ -2256,10 +2256,15 @@ def ai_task_update(
         conn.close()
 
 
-def ai_task_cancel(task_id: str) -> dict:
+def ai_task_cancel(task_id: str, doc_id: str | None = None, owner_id: str | None = None) -> dict:
     conn = _open_rw()
     try:
-        task, already_terminal = pdf_db.ai_task_cancel_rw(conn, str(task_id or ""))
+        task, already_terminal = pdf_db.ai_task_cancel_rw(
+            conn,
+            str(task_id or ""),
+            doc_id=str(doc_id) if doc_id is not None else None,
+            owner_id=str(owner_id) if owner_id is not None else None,
+        )
         return {"task": task, "already_terminal": already_terminal}
     finally:
         conn.close()
@@ -2664,7 +2669,11 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         return {"task": ai_task_get(str(p.get("id") or ""))}
 
     if method == "ai_task_cancel":
-        return ai_task_cancel(str(p.get("id") or ""))
+        return ai_task_cancel(
+            str(p.get("id") or ""),
+            doc_id=str(p.get("doc") or "") or None,
+            owner_id=str(p.get("owner_id")) if p.get("owner_id") is not None else None,
+        )
 
     if method == "ai_task_fail":
         return ai_task_fail(
