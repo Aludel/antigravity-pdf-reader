@@ -61,6 +61,10 @@ export function initM1() {
     mountDualModeEditor,
     addToTray,
     openNotesSplit,
+    reviewNotes() {
+      openNotesSplit('book');
+      emit('notes:review');
+    },
     closeNotesSplit,
     isNotesSplitOpen,
     flushNotes,

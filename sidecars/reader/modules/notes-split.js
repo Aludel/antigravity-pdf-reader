@@ -48,7 +48,6 @@ const NS = {
   bookLoaded: false,
   bookVersion: '',
   draftVersion: 0,
-  automatic: false,
   hasDraft: false,
   externalConflict: null,
 
@@ -181,15 +180,6 @@ function renderStatusBar() {
     confirmBtn.disabled = NS.syncStatus === 'saving' || Boolean(NS.externalConflict);
     confirmBtn.textContent = tr('Review merge', '查看合并稿');
   }
-  const automatic = $('ns-automatic');
-  if (automatic) {
-    $('ns-sync-mode').classList.toggle('hidden', NS.tab !== 'book' || !NS.bookLoaded);
-    automatic.checked = NS.automatic;
-    automatic.disabled = NS.syncStatus === 'saving' || NS.bookDirty || NS.hasDraft || Boolean(NS.externalConflict);
-    $('ns-sync-label').textContent = tr('Auto-sync this book', '本书自动同步');
-    automatic.title = tr('When enabled, future saves update the original Markdown.', '开启后，后续保存会直接更新 Markdown 原文件。');
-  }
-
   if (hint) {
     hint.textContent = tr('⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save', '⌘B 加粗 · ⌘I 斜体 · ⌘M 公式 · ⌘S 保存');
   }
@@ -225,8 +215,8 @@ function renderConflictBanner() {
       );
     } else {
       msg.textContent = tr(
-        'The Markdown file was modified externally (e.g. in Typora). Reload external changes or overwrite with your editor text.',
-        'Markdown 文件已在外部（如 Typora）修改。请选择重载外部内容或用当前编辑内容强制覆盖。',
+        'The Markdown file was modified externally (e.g. in Typora). Reload external changes or keep your text in a draft.',
+        'Markdown 文件已在外部（如 Typora）修改。请选择重载外部内容，或将当前编辑内容保存为草稿。',
       );
     }
   }
@@ -326,8 +316,8 @@ function syncTabsAndModesUi() {
         '记录本页要点、公式（$...$ 或 $$...$$）或疑问…',
       )
       : tr(
-        'Write freeform book notes synced 1:1 with the My Notes block in Markdown…',
-        '撰写全书自由笔记，与 Markdown 中 My Notes 区块 1:1 双向同步…',
+        'Write book notes here. Review the draft before merging into an existing Markdown file…',
+        '撰写全书笔记。已有 Markdown 文件时，请核对草稿后手动合并…',
       );
   }
 
@@ -362,7 +352,6 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
     NS.bookFullMd = String(res.proposed_md || res.full_md || '');
     NS.bookVersion = String(res.my_notes_version || '');
     NS.draftVersion = Number(res.draft_version || 0);
-    NS.automatic = Boolean(res.automatic);
     NS.diskVersion = NS.bookVersion;
     NS.diskText = String(res.my_notes || '');
     NS.hasDraft = Boolean(res.draft_path && typeof res.draft_text === 'string');
@@ -698,11 +687,53 @@ function bindMergeDialog() {
   const dialog = $('ns-merge');
   if (!dialog) return;
   const status = $('ns-merge-status');
+  const copy = $('ns-merge-copy');
   const confirm = $('ns-merge-confirm');
   const proposal = $('ns-proposal');
   let review = null;
   const isCurrent = snapshot => snapshot === review && snapshot.docId === NS.docId && dialog.open;
-  $('ns-confirm-btn').addEventListener('click', async () => {
+
+  function showOriginal(res) {
+    const missing = res.original_exists === false;
+    $('ns-merge-path').textContent = res.path;
+    $('ns-merge-open').disabled = missing;
+    $('ns-original').value = missing ? '' : res.full_md;
+    $('ns-original-label').textContent = missing
+      ? tr('No original file', '原文件不存在')
+      : tr('Original file · read only', '原文件 · 只读');
+    $('ns-merge-help').textContent = missing
+      ? tr('Save the proposal at the path below in your editor, then verify the saved file.',
+        '请用外部编辑器将合并稿保存到下方路径，再核对并确认。')
+      : tr('Compare both versions. Edit the proposal, copy it into the original file and save externally. Verify the saved file to clear the draft.',
+        '对照原文件修改合并稿，复制到外部编辑器并保存到原文件。确认时会重新读取原文件，内容一致才清除草稿。');
+  }
+
+  // Check the content even if an editor preserved file length and mtime.
+  async function checkReview(snapshot) {
+    const latest = await notesMyApi.read(snapshot.docId);
+    if (!isCurrent(snapshot)) return false;
+    if (latest.draft_version !== snapshot.version || !latest.draft_path) {
+      status.textContent = tr('Draft changed. Keep your edits and reopen to review the new draft.',
+        '草稿已变化，请先保留临时修改，再重新打开核对最新草稿。');
+      return false;
+    }
+    const hash = latest.original_exists === false ? null : latest.merged_md_hash;
+    if (hash !== snapshot.hash || latest.path !== snapshot.path) {
+      showOriginal(latest);
+      snapshot.hash = hash;
+      snapshot.path = latest.path;
+      status.textContent = tr('Original changed. Review the updated file before copying. Your edits are preserved.',
+        '原文件已变化，请核对更新后的原文再复制。合并稿中的修改已保留。');
+      return false;
+    }
+    return true;
+  }
+
+  function busy(value) {
+    copy.disabled = confirm.disabled = proposal.readOnly = value;
+  }
+
+  async function openReview() {
     const docId = NS.docId;
     if (dialog.open || !await flushNotes() || docId !== NS.docId) return;
     try {
@@ -713,43 +744,55 @@ function bindMergeDialog() {
         toast(tr('No working draft to merge.', '当前没有待合并的草稿。'));
         return;
       }
-      review = { docId, version: res.draft_version };
+      review = { docId, version: res.draft_version, path: res.path,
+        hash: res.original_exists === false ? null : res.merged_md_hash };
+      busy(false);
       $('ns-merge-title').textContent = tr('Review Markdown merge', '核对 Markdown 合并稿');
-      $('ns-merge-help').textContent = tr(
-        'Compare both versions. Edit the proposal here, then copy it into the original file and save externally. Confirm checks the saved file before clearing the draft.',
-        '对照原文件修改合并稿，复制到外部编辑器并保存到原文件。确认时会重新读取原文件，内容一致才清除草稿。',
-      );
-      $('ns-original-label').textContent = tr('Original file · read only', '原文件 · 只读');
       $('ns-proposal-label').textContent = tr('Merge proposal · temporary edits', '合并稿 · 此处修改为临时内容');
-      $('ns-original').value = res.full_md;
+      showOriginal(res);
       proposal.value = res.proposed_md;
       $('ns-merge-close').textContent = tr('Close', '关闭');
       $('ns-merge-open').textContent = tr('Open original', '打开原文件');
-      $('ns-merge-copy').textContent = tr('Copy proposal', '复制合并稿');
+      copy.textContent = tr('Copy proposal', '复制合并稿');
       confirm.textContent = tr('Verify saved file', '核对并确认');
-      status.textContent = res.path;
+      status.textContent = '';
       dialog.showModal();
     } catch (err) { toast(err.message); }
-  });
+  }
+  $('ns-confirm-btn').addEventListener('click', openReview);
+  on('notes:review', openReview);
   $('ns-merge-close').addEventListener('click', () => dialog.close());
   $('ns-merge-open').addEventListener('click', () => bridge()?.exportNotes?.());
-  $('ns-merge-copy').addEventListener('click', async () => {
+  copy.addEventListener('click', async () => {
+    const snapshot = review;
+    if (!snapshot || !isCurrent(snapshot) || copy.disabled) return;
+    busy(true);
     try {
-      await navigator.clipboard.writeText(proposal.value);
-      status.textContent = tr('Proposal copied', '合并稿已复制');
-    } catch {
-      proposal.select();
-      status.textContent = tr('Use Ctrl/Cmd+C to copy the selected text.', '请按 Ctrl/Cmd+C 复制选中内容。');
+      if (!await checkReview(snapshot) || !isCurrent(snapshot)) return;
+      try {
+        await navigator.clipboard.writeText(proposal.value);
+        if (isCurrent(snapshot)) status.textContent = tr('Proposal copied', '合并稿已复制');
+      } catch {
+        if (!isCurrent(snapshot)) return;
+        proposal.select();
+        status.textContent = tr('Use Ctrl/Cmd+C to copy the selected text.', '请按 Ctrl/Cmd+C 复制选中内容。');
+      }
+    } catch (err) {
+      if (isCurrent(snapshot)) status.textContent = err.message;
+    } finally {
+      if (snapshot === review) busy(false);
     }
   });
   confirm.addEventListener('click', async () => {
     const snapshot = review;
     if (!snapshot || !isCurrent(snapshot) || confirm.disabled) return;
-    confirm.disabled = proposal.readOnly = true;
+    busy(true);
     try {
       const res = await notesMyApi.confirm(snapshot.docId, snapshot.version, proposal.value);
       if (!isCurrent(snapshot)) return;
       if (res.conflict) {
+        if (res.reason === 'md_hash_mismatch' && !await checkReview(snapshot)) return;
+        if (!isCurrent(snapshot)) return;
         status.textContent = res.reason === 'stale_draft_version'
           ? tr('Draft changed. Reopen to compare the latest versions.', '草稿已变化，请重新打开核对最新版本。')
           : tr('File differs from proposal. Draft retained.', '原文件与合并稿不一致，草稿已保留。');
@@ -762,19 +805,8 @@ function bindMergeDialog() {
     } catch (err) {
       if (isCurrent(snapshot)) status.textContent = err.message;
     } finally {
-      confirm.disabled = proposal.readOnly = false;
+      if (snapshot === review) busy(false);
     }
-  });
-  const automatic = $('ns-automatic');
-  automatic.addEventListener('change', async () => {
-    const docId = NS.docId;
-    const enabled = automatic.checked;
-    automatic.disabled = true;
-    try {
-      const res = await notesMyApi.mode(docId, enabled);
-      if (docId === NS.docId) NS.automatic = res.automatic;
-    } catch (err) { toast(err.message); }
-    finally { renderStatusBar(); }
   });
 }
 
@@ -829,7 +861,6 @@ export function initNotesSplit() {
     NS.bookLoaded = false;
     NS.bookVersion = '';
     NS.draftVersion = 0;
-    NS.automatic = false;
     if ($('ns-merge')?.open) $('ns-merge').close();
     NS.hasDraft = false;
     NS.externalConflict = null;

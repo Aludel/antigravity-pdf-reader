@@ -14,7 +14,7 @@ On-disk layout:
   <NOTES_ROOT>/.pdfnotes/docs/<id>.json       highlights / area captures / page notes / legacy Q&A
   <NOTES_ROOT>/.pdfnotes/captures/<id>.png    saved PNG crops for `ar_...` and legacy `qa_...`
   <NOTES_ROOT>/.pdfnotes/cache/ocr_<id>.json  macOS Vision OCR cache keyed by `fp`
-  <NOTES_ROOT>/.pdfnotes/backups/*.md         safety backups when user removes My Notes markers
+  <NOTES_ROOT>/.pdfnotes/drafts/<id>.md       reader-managed proposal for manual Markdown merge
   <RUN_DIR>/state.json                        live reader state + selection + active_context
   <RUN_DIR>/open_request.json                 "open this PDF" command file
   <RUN_DIR>/nav_request.json                  "navigate & spotlight" command file
@@ -63,7 +63,6 @@ NOTES_ROOT: Path = HOME / "Documents" / "PDF Notes"
 DATA_DIR: Path = NOTES_ROOT / ".pdfnotes"
 DOCS_DIR: Path = DATA_DIR / "docs"
 CACHE_DIR: Path = DATA_DIR / "cache"
-BACKUP_DIR: Path = DATA_DIR / "backups"
 CAPTURES_DIR: Path = DATA_DIR / "captures"
 DRAFTS_DIR: Path = DATA_DIR / "drafts"
 BIN_DIR: Path = DATA_DIR / "bin"
@@ -81,7 +80,7 @@ CONTEXT_CAPTURE_FILE: Path = RUN_DIR / "context_capture.png"
 
 def refresh_paths() -> None:
     """Recompute storage & runtime paths from current environment variables."""
-    global NOTES_ROOT, DATA_DIR, DOCS_DIR, CACHE_DIR, BACKUP_DIR, CAPTURES_DIR, DRAFTS_DIR
+    global NOTES_ROOT, DATA_DIR, DOCS_DIR, CACHE_DIR, CAPTURES_DIR, DRAFTS_DIR
     global BIN_DIR, IMPORT_DIR, LIBRARY_FILE, DB_FILE, DEFAULT_RUN_DIR, RUN_DIR
     global STATE_FILE, OPEN_REQUEST_FILE, NAV_REQUEST_FILE, STANDALONE_FILE, CONTEXT_CAPTURE_FILE
 
@@ -89,7 +88,6 @@ def refresh_paths() -> None:
     DATA_DIR = NOTES_ROOT / ".pdfnotes"
     DOCS_DIR = DATA_DIR / "docs"
     CACHE_DIR = DATA_DIR / "cache"
-    BACKUP_DIR = DATA_DIR / "backups"
     CAPTURES_DIR = DATA_DIR / "captures"
     DRAFTS_DIR = DATA_DIR / "drafts"
     BIN_DIR = DATA_DIR / "bin"
@@ -911,9 +909,9 @@ def mirror_status(doc_id: str) -> dict:
             "markdown_pending": bool(status.get("markdown_pending"))}
 
 
-def after_items_changed(doc_id: str, sync: dict | None = None, *, cleanup: bool = False) -> None:
+def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
     try:
-        write_markdown(doc_id, rebuild=True, sync=sync, cleanup=cleanup)
+        write_markdown(doc_id, rebuild=True, sync=sync)
     except Exception as exc:  # never fail a tool because of the Markdown mirror
         if sync is not None:
             sync["markdown_pending"] = True
@@ -1120,7 +1118,7 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
 
 
 def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None) -> dict | None:
-    """Delete an item. Only automatic mode may remove an empty generated file."""
+    """Delete an item, keeping any existing Markdown for review even on final deletion."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
     with _legacy_file_lock(doc_file(doc_id)):
@@ -1131,7 +1129,7 @@ def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None) -> dict 
             conn.close()
     if gone is None:
         return None
-    after_items_changed(doc_id, sync, cleanup=True)
+    after_items_changed(doc_id, sync)
     return gone
 
 
@@ -1466,7 +1464,8 @@ def my_notes_version(text: str) -> str:
 
 
 def md_content_hash(text: str) -> str:
-    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+    canonical = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _extract_user_start_line(text: str) -> str:
@@ -1501,21 +1500,6 @@ def markdown_status(doc: dict) -> dict:
             "working_draft": str(draft) if pending else None}
 
 
-def markdown_auto_sync(doc_id: str) -> bool:
-    # Opt in per book. A missing or unreadable preference always protects the original.
-    setting = read_json(DATA_DIR / "sync" / f"{doc_id}.json", {})
-    return isinstance(setting, dict) and setting.get("automatic") is True
-
-
-def set_markdown_sync(doc_id: str, automatic: bool) -> dict:
-    doc = _require_doc(doc_id)
-    with _md_doc_lock(doc["id"]):
-        if automatic and notes_my_read(doc_id)["draft_path"]:
-            raise PdfError("Confirm the pending merge before enabling automatic sync.")
-        write_json_atomic(DATA_DIR / "sync" / f"{doc_id}.json", {"automatic": automatic})
-    return {"automatic": automatic}
-
-
 def _draft_proposal(doc: dict, items: list[dict], row: dict, existing: str | None) -> str:
     # The file can lag after a crash, even if the My Notes block itself didn't change.
     return _render_markdown_preserving_marker(
@@ -1544,16 +1528,16 @@ def _record_mirror_status(doc_id: str, pending: bool) -> dict:
 
 def write_markdown(
     doc_id: str, now: dt.datetime | None = None, *, rebuild: bool = False,
-    sync: dict | None = None, cleanup: bool = False,
+    sync: dict | None = None,
 ) -> Path | None:
-    """Return the latest export, preserving existing originals unless explicitly opted in."""
+    """Create a new export or prepare a draft for manual merge into an existing file."""
     doc = get_doc(doc_id)
     if not doc:
         return None
     with _md_doc_lock(doc_id):
         pending = True
         try:
-            result = _publish_markdown(doc, now, rebuild, cleanup)
+            result = _publish_markdown(doc, now, rebuild)
             pending = bool(result and result.parent == DRAFTS_DIR)
             return result
         finally:
@@ -1562,42 +1546,79 @@ def write_markdown(
                 sync.update(status)
 
 
-def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool, cleanup: bool) -> Path | None:
+def create_markdown(md: Path, rendered: str) -> bool:
+    """Link a complete file into a vacant name. Never open the destination for writing."""
+    md.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=md.parent, prefix=".pdf-reader-") as staging:
+        tmp = Path(staging) / "notes.md"
+        tmp.write_text(rendered, "utf-8")
+        try:
+            os.link(tmp, md)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            # On filesystems without hard links, offer a draft instead of exposing
+            # a partially written original to an editor.
+            if exc.errno in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
+                return False
+            raise
+    return True
+
+
+def _read_original(md: Path) -> tuple[str | None, str]:
+    """Read content and signature from the same handle, even across editor renames."""
+    if md.exists() and not md.is_file():
+        raise PdfError("Expected a regular Markdown file.")
+    try:
+        with md.open("r", encoding="utf-8") as source:
+            st = os.fstat(source.fileno())
+            return source.read(), f"{st.st_size}:{st.st_mtime_ns // 1_000_000}"
+    except FileNotFoundError:
+        return None, "0:0"
+
+
+def _recover_staged_draft(row: dict, existing: str | None) -> dict:
+    """A first save may stop after SQLite staging, before publication or cleanup."""
+    if row["draft_path"] or row["draft_text"] is None:
+        return row
+    user = extract_user_section(existing) if existing is not None else None
+    if user is not None and my_notes_version(user) == my_notes_version(row["draft_text"]):
+        return {**row, "draft_text": None}
+    return {**row, "draft_path": str(DRAFTS_DIR / f"{row['doc_id']}.md")}
+
+
+def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool) -> Path | None:
     doc_id = doc["id"]
     items = load_items(doc_id)
     md = markdown_path(doc)
-    raw = md.read_bytes() if md.is_file() else None
-    existing = raw.decode("utf-8") if raw is not None else None
-    user = extract_user_section(existing) if existing is not None else ""
-    if not markdown_auto_sync(doc_id):
-        conn = _open_rw()
-        try:
-            row = pdf_db.get_notes_draft_ro(conn, doc_id)
-            if existing is not None or row["draft_path"]:
-                draft = DRAFTS_DIR / f"{doc_id}.md"
-                if not rebuild:
-                    if not row["draft_path"]:
-                        return md
-                    proposal = _draft_proposal(doc, items, row, existing)
-                    if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
-                        _write_working_draft_file(doc_id, proposal)
-                    return draft
-                text = row["draft_text"] if row["draft_text"] is not None else user or ""
-                base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user or "")
-                rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
-                _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
-                return draft
-        finally:
-            conn.close()
-    if user is None:
-        raise PdfError("Markdown markers missing. Restore the My Notes markers before syncing.")
-    empty = not items and not user.strip()
-    if empty and (raw is None or not cleanup):
-        return None
-    rendered = None if empty else _render_markdown_preserving_marker(doc, items, user, existing_md=existing, now=now)
-    if not _write_md_if_unchanged(md, rendered, raw is not None, stat_sig(md), hashlib.sha256(raw or b"").hexdigest()):
-        raise PdfError("Markdown changed during export. Review the external edits and retry.")
-    return None if empty else md
+    draft = DRAFTS_DIR / f"{doc_id}.md"
+    conn = _open_rw()
+    try:
+        existing, _ = _read_original(md)
+        row = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, doc_id), existing)
+        if existing is None and not row["draft_path"]:
+            if not items:
+                return None
+            if create_markdown(md, render_markdown(doc, items, "", now)):
+                return md
+            # Another writer may have created the file after our read.
+            existing, _ = _read_original(md)
+        elif not rebuild:
+            if not row["draft_path"]:
+                return md
+            proposal = _draft_proposal(doc, items, row, existing)
+            if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
+                _write_working_draft_file(doc_id, proposal)
+            return draft
+
+        user = extract_user_section(existing or "") or ""
+        text = row["draft_text"] if row["draft_text"] is not None else user
+        base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user)
+        rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
+        _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+        return draft
+    finally:
+        conn.close()
 
 
 def notes_my_read(doc_id: str) -> dict:
@@ -1605,20 +1626,12 @@ def notes_my_read(doc_id: str) -> dict:
     doc = _require_doc(doc_id)
     md = markdown_path(doc)
     items = load_items(doc["id"])
-    markers_missing = False
-    if md.is_file():
-        full_md = md.read_text("utf-8")
-        ext = extract_user_section(full_md)
-        markers_missing = ext is None
-        my_notes = ext if ext is not None else ""
-        st = md.stat()
-        mtime_ms = int(st.st_mtime_ns // 1_000_000)
-        md_sig = f"{st.st_size}:{mtime_ms}"
-    else:
-        my_notes = ""
-        full_md = render_markdown(doc, items, "")
-        mtime_ms = 0
-        md_sig = "0:0"
+    existing, md_sig = _read_original(md)
+    full_md = existing if existing is not None else render_markdown(doc, items, "")
+    ext = extract_user_section(existing) if existing is not None else ""
+    markers_missing = ext is None
+    my_notes = ext or ""
+    mtime_ms = int(md_sig.split(":")[1])
     draft = {
         "doc_id": doc["id"],
         "draft_version": 0,
@@ -1633,22 +1646,14 @@ def notes_my_read(doc_id: str) -> dict:
             draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
         finally:
             conn.close()
+    draft = _recover_staged_draft(draft, existing)
     draft_text = draft["draft_text"]
     draft_path = str(draft["draft_path"] or "")
-    # If a prior process crashed after disk write before clearing DB draft, treat identical draft as converged.
-    if (
-        not draft_path
-        and not markers_missing
-        and draft_text is not None
-        and _normalize_my_notes(draft_text) == _normalize_my_notes(my_notes)
-    ):
-        draft_text = None
-        draft_path = ""
     proposed = ""
     if draft_path and draft_text is not None:
         proposed = _draft_proposal(doc, items, draft, full_md)
     return {
-        "automatic": markdown_auto_sync(doc_id),
+        "original_exists": existing is not None,
         "proposed_md": proposed,
         "proposed_hash": md_content_hash(proposed) if proposed else "",
         "path": str(md),
@@ -1707,83 +1712,13 @@ def _remove_working_draft_file(doc_id: str, draft_path: str = "") -> None:
             pass
 
 
-def _write_md_if_unchanged(
-    md: Path,
-    rendered: str | None,
-    expected_existed: bool,
-    expected_sig: str,
-    expected_hash: str,
-) -> bool:
-    """Publish exclusively. Never replace an editor's save, even if it ignores flock."""
-    md.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=md.parent, prefix=".pdf-reader-") as staging:
-        tmp = Path(staging) / "notes.md"
-        if rendered is not None:
-            tmp.write_text(rendered, "utf-8")
-        if not expected_existed:
-            try:
-                os.link(tmp, md)
-                return True
-            except FileExistsError:
-                return False
-            except OSError as exc:
-                if exc.errno not in (errno.EXDEV, errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP):
-                    raise
-                try:
-                    fd = os.open(str(md), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-                except FileExistsError:
-                    return False
-                try:
-                    os.write(fd, rendered.encode("utf-8"))
-                finally:
-                    os.close(fd)
-                return True
-
-        # Move the actual directory entry out of the way *before* validating it.
-        # A concurrent save can now win the vacant name, but cannot be overwritten.
-        if md.is_symlink() or not md.is_file() or stat_sig(md) != expected_sig:
-            return False
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        # Refuse the update before moving anything on filesystems without hard links.
-        probe = Path(staging) / "probe"
-        probe.touch()
-        os.link(probe, Path(staging) / "probe-link")
-        saved = BACKUP_DIR / f"{md.stem}.{secrets.token_hex(8)}.md"
-        try:
-            os.rename(md, saved)
-        except FileNotFoundError:
-            return False
-        published = False
-        try:
-            if saved.is_symlink() or hashlib.sha256(saved.read_bytes()).hexdigest() != expected_hash:
-                return False
-            if rendered is not None:
-                try:
-                    os.link(tmp, md)
-                except FileExistsError:
-                    return False
-            published = True
-            # Keep the previous inode for editors still writing through an open handle.
-            os.replace(saved, BACKUP_DIR / f"{md.name}.previous")
-            return True
-        finally:
-            if not published:
-                try:
-                    os.link(saved, md, follow_symlinks=False)
-                except FileExistsError:
-                    # Both versions survive a competing create.
-                    print(f"[pdf-reader] Markdown conflict backup: {saved}", file=sys.stderr)
-                else:
-                    os.replace(saved, BACKUP_DIR / f"{md.name}.conflict")
-
-
 def notes_my_write(
     doc_id: str,
     my_notes: str,
     base_my_notes_version: str,
     expected_draft_version: int,
 ) -> dict:
-    """Save one versioned draft per book. Publish new files and opted-in updates."""
+    """Create a new file once. All subsequent writes update only the working draft."""
     doc = _require_doc(doc_id)
     did = doc["id"]
     new_notes = _normalize_my_notes(my_notes)
@@ -1791,153 +1726,57 @@ def notes_my_write(
     exp_draft = int(expected_draft_version or 0)
     with _md_doc_lock(did):
         md = markdown_path(doc)
-        existed = md.is_file()
-        existing_bytes = md.read_bytes() if existed else None
-        existing = existing_bytes.decode("utf-8") if existing_bytes is not None else None
-        existing_hash = hashlib.sha256(existing_bytes).hexdigest() if existing_bytes is not None else ""
-        before_sig = stat_sig(md) if existed else "0:0"
-        extracted = extract_user_section(existing) if existing is not None else ""
-        markers_missing = existing is not None and extracted is None
-        current_my_notes = extracted if extracted is not None else ""
-        current_ver = my_notes_version(current_my_notes)
-        cur_mtime_ms = int(md.stat().st_mtime_ns // 1_000_000) if existed else 0
-
+        existing, sig = _read_original(md)
         conn = _open_rw()
         try:
-            cur_draft = pdf_db.get_notes_draft_ro(conn, did)
-            if int(cur_draft["draft_version"]) != exp_draft:
+            cur = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, did), existing)
+
+            def stale(row: dict) -> dict:
+                external = extract_user_section(existing or "") or ""
                 return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "stale_draft_version",
-                    "draft_version": int(cur_draft["draft_version"]),
-                    "draft_text": cur_draft["draft_text"],
-                    "external_my_notes": current_my_notes,
-                    "my_notes_version": current_ver,
-                    "draft_path": str(cur_draft["draft_path"] or ""),
-                    "mtime_ms": cur_mtime_ms,
-                    "md_sig": before_sig,
+                    "ok": False, "conflict": True, "reason": "stale_draft_version",
+                    "draft_version": row["draft_version"], "draft_text": row["draft_text"],
+                    "draft_path": row["draft_path"], "external_my_notes": external,
+                    "my_notes_version": my_notes_version(external), "md_sig": sig,
                 }
 
-            if (existed or cur_draft["draft_path"]) and not markdown_auto_sync(did):
-                items = pdf_db.load_items_ro(conn, did)
-                proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
-                row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
-                _record_mirror_status(did, True)
-                changed = base_ver != current_ver or markers_missing
-                return {
-                    "ok": not changed, "conflict": changed, "markdown_pending": True,
-                    "reason": "missing_markers" if markers_missing else "external_modified" if changed else "",
-                    "external_my_notes": current_my_notes,
-                    "my_notes_version": current_ver, "draft_text": new_notes,
-                    "draft_version": row["draft_version"], "draft_path": row["draft_path"],
-                    "proposed_hash": md_content_hash(proposal), "md_sig": before_sig,
-                    "merged_md_hash": md_content_hash(existing or ""),
-                }
-
-            if markers_missing and existing is not None:
-                backup_path = BACKUP_DIR / f"{md.stem}.{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.md"
-                write_text_atomic(backup_path, existing)
-                draft_file = _write_working_draft_file(did, new_notes)
-                ok, saved = pdf_db.notes_draft_save_rw(conn, did, exp_draft, new_notes, base_ver, str(draft_file))
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "missing_markers" if ok else "stale_draft_version",
-                    "backup_path": str(backup_path),
-                    "draft_version": int(saved["draft_version"]),
-                    "draft_text": saved["draft_text"],
-                    "external_my_notes": "",
-                    "my_notes_version": current_ver,
-                    "draft_path": str(saved["draft_path"] or str(draft_file)),
-                    "mtime_ms": cur_mtime_ms,
-                    "md_sig": before_sig,
-                }
-
+            if cur["draft_version"] != exp_draft:
+                return stale(cur)
             items = pdf_db.load_items_ro(conn, did)
-            rendered = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
-
-            def _save_external_conflict() -> dict:
-                latest_existing = md.read_text("utf-8") if md.is_file() else None
-                latest_my = (extract_user_section(latest_existing) or "") if latest_existing is not None else ""
-                latest_ver = my_notes_version(latest_my)
-                draft_file = _write_working_draft_file(did, new_notes)
-                ok_save, saved_row = pdf_db.notes_draft_save_rw(conn, did, exp_draft, new_notes, base_ver, str(draft_file))
-                if not ok_save:
+            if existing is None and not cur["draft_path"] and base_ver == my_notes_version(""):
+                rendered = render_markdown(doc, items, new_notes)
+                new_ver = my_notes_version(new_notes)
+                ok, staged = pdf_db.notes_draft_stage_pending_rw(conn, did, exp_draft, new_notes, new_ver)
+                if not ok:
+                    return stale(staged)
+                if create_markdown(md, rendered):
+                    ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
+                    if not ok:
+                        return stale(cleared)
+                    status = _record_mirror_status(did, False)
+                    sig = stat_sig(md)
                     return {
-                        "ok": False,
-                        "conflict": True,
-                        "reason": "stale_draft_version",
-                        "draft_version": int(saved_row["draft_version"]),
-                        "draft_text": saved_row["draft_text"],
-                        "external_my_notes": latest_my,
-                        "my_notes_version": latest_ver,
-                        "draft_path": str(saved_row["draft_path"] or ""),
-                        "mtime_ms": int(md.stat().st_mtime_ns // 1_000_000) if md.is_file() else 0,
-                        "md_sig": stat_sig(md) if md.is_file() else "0:0",
+                        "ok": True, "conflict": False, **status,
+                        "draft_version": cleared["draft_version"], "my_notes_version": new_ver,
+                        "merged_md_hash": md_content_hash(rendered), "path": str(md),
+                        "mtime_ms": int(sig.split(":")[1]), "md_sig": sig,
                     }
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "external_modified",
-                    "draft_version": int(saved_row["draft_version"]),
-                    "draft_text": saved_row["draft_text"],
-                    "external_my_notes": latest_my,
-                    "my_notes_version": latest_ver,
-                    "draft_path": str(draft_file),
-                    "mtime_ms": int(md.stat().st_mtime_ns // 1_000_000) if md.is_file() else 0,
-                    "md_sig": stat_sig(md) if md.is_file() else "0:0",
-                }
+                existing, sig = _read_original(md)
 
-            if base_ver != current_ver:
-                return _save_external_conflict()
-            new_ver = my_notes_version(new_notes)
-            ok_stage, staged = pdf_db.notes_draft_stage_pending_rw(conn, did, exp_draft, new_notes, new_ver)
-            if not ok_stage:
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "stale_draft_version",
-                    "draft_version": int(staged["draft_version"]),
-                    "draft_text": staged["draft_text"],
-                    "external_my_notes": current_my_notes,
-                    "my_notes_version": current_ver,
-                    "draft_path": str(staged["draft_path"] or ""),
-                    "mtime_ms": cur_mtime_ms,
-                    "md_sig": before_sig,
-                }
-            if not _write_md_if_unchanged(md, rendered, existed, before_sig, existing_hash):
-                return _save_external_conflict()
-
-            ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
-            if not ok:
-                latest_st = md.stat() if md.is_file() else None
-                latest_mtime_ms = int(latest_st.st_mtime_ns // 1_000_000) if latest_st else 0
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "stale_draft_version",
-                    "draft_version": int(cleared["draft_version"]),
-                    "draft_text": cleared["draft_text"],
-                    "external_my_notes": new_notes,
-                    "my_notes_version": new_ver,
-                    "draft_path": str(cleared["draft_path"] or ""),
-                    "mtime_ms": latest_mtime_ms,
-                    "md_sig": f"{latest_st.st_size}:{latest_mtime_ms}" if latest_st else "0:0",
-                }
-            _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
-            _record_mirror_status(did, False)
-            new_st = md.stat()
-            new_mtime_ms = int(new_st.st_mtime_ns // 1_000_000)
+            extracted = extract_user_section(existing) if existing is not None else ""
+            external = extracted or ""
+            current_ver = my_notes_version(external)
+            proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
+            row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
+            status = _record_mirror_status(did, True)
+            changed = base_ver != current_ver or extracted is None
             return {
-                "ok": True,
-                "conflict": False,
-                "draft_version": int(cleared["draft_version"]),
-                "my_notes_version": new_ver,
-                "merged_md_hash": md_content_hash(rendered),
-                "mtime_ms": new_mtime_ms,
-                "md_sig": f"{new_st.st_size}:{new_mtime_ms}",
-                "path": str(md),
+                "ok": not changed, "conflict": changed, **status,
+                "reason": "missing_markers" if extracted is None else "external_modified" if changed else "",
+                "external_my_notes": external, "my_notes_version": current_ver, "draft_text": new_notes,
+                "draft_version": row["draft_version"], "draft_path": row["draft_path"],
+                "proposed_hash": md_content_hash(proposal), "md_sig": sig,
+                "merged_md_hash": md_content_hash(existing or ""),
             }
         finally:
             conn.close()
@@ -1952,21 +1791,14 @@ def notes_my_confirm(
     exp_draft = int(expected_draft_version or 0)
     exp_hash = str(expected_merged_md_hash or "").strip()
     if merged_text is not None:
-        exp_hash = md_content_hash(merged_text.replace("\r\n", "\n"))
+        exp_hash = md_content_hash(merged_text)
     with _md_doc_lock(did):
         md = markdown_path(doc)
         conn = _open_rw()
         try:
-            cur_draft = pdf_db.get_notes_draft_ro(conn, did)
-            if not md.is_file():
-                return {
-                    "ok": False,
-                    "conflict": True,
-                    "reason": "md_hash_mismatch",
-                    "draft_version": int(cur_draft["draft_version"]),
-                }
-            disk_text = md.read_text("utf-8")
-            if md_content_hash(disk_text) != exp_hash or extract_user_section(disk_text) is None:
+            disk_text, _ = _read_original(md)
+            cur_draft = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, did), disk_text)
+            if disk_text is None or md_content_hash(disk_text) != exp_hash or extract_user_section(disk_text) is None:
                 return {
                     "ok": False,
                     "conflict": True,
@@ -1976,7 +1808,7 @@ def notes_my_confirm(
             if exp_draft != int(cur_draft["draft_version"]):
                 return {"ok": False, "conflict": True, "reason": "stale_draft_version",
                         "draft_version": int(cur_draft["draft_version"])}
-            if cur_draft["draft_path"] and merged_text is None and not markdown_auto_sync(did):
+            if cur_draft["draft_path"] and merged_text is None:
                 # Hash-only clients cannot confirm the original disk hash in place of the draft.
                 if exp_hash != notes_my_read(did)["proposed_hash"]:
                     return {"ok": False, "conflict": True, "reason": "md_hash_mismatch",
@@ -1990,6 +1822,23 @@ def notes_my_confirm(
                     "reason": "stale_draft_version",
                     "draft_version": int(updated["draft_version"]),
                 }
+            # An external writer need not honor our lock. Verify *after* the SQLite
+            # commit, while we still have the proposal and the per-book lock.
+            try:
+                latest, _ = _read_original(md)
+            except (OSError, UnicodeError, PdfError):
+                latest = None
+            if latest is None or md_content_hash(latest) != exp_hash:
+                if cur_draft["draft_path"]:
+                    restored, updated = pdf_db.notes_draft_save_rw(
+                        conn, did, updated["draft_version"], cur_draft["draft_text"],
+                        cur_draft["base_my_notes_version"], cur_draft["draft_path"],
+                    )
+                    if not restored:
+                        raise PdfError("Draft changed during confirmation. Reload before retrying.")
+                _record_mirror_status(did, True)
+                return {"ok": False, "conflict": True, "reason": "md_hash_mismatch",
+                        "draft_version": updated["draft_version"], "markdown_pending": True}
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             _record_mirror_status(did, False)
             return {
@@ -2848,11 +2697,6 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             owner_id=p.get("owner_id"),
             author=p.get("author"),
         )
-
-    if method == "notes_sync_mode":
-        if not isinstance(p.get("automatic"), bool):
-            raise PdfError("Missing automatic sync preference")
-        return set_markdown_sync(str(p.get("doc") or ""), p["automatic"])
 
     if method == "notes_my_read":
         return notes_my_read(str(p.get("doc") or ""))

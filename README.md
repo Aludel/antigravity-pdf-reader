@@ -54,8 +54,8 @@
 - **Native PDF Annotations and Markdown Drafts**:
   - `pdf_notes` reads both plugin notes and native PDF `/Annot` highlights/comments (created in Preview, iPad, or Zotero).
   - Save notes manually or through `pdf_add_note`. The first save creates `~/Documents/PDF Notes/<Title>.md` if needed. For existing files, changes go to a single working draft per book. The proposal includes the `My Notes` section and legacy `qa` notes.
-  - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
-  - After confirmation, you can enable **Auto-sync this book** in the book tab. This allows direct updates to that book’s Markdown. Avoid simultaneous external edits in this mode. Export a separate annotated PDF with `pdf_export_notes(format="annotated_pdf")` without modifying the source PDF.
+  - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. If the original changed since you opened it, **Copy proposal** refreshes the original and pauses so you can review it again. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
+  - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Export a separate annotated PDF with `pdf_export_notes(format="annotated_pdf")` without modifying the source PDF.
 - **14-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
   - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
@@ -160,7 +160,7 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 | `pdf_notes` | Read-Only | Lists plugin highlights, area captures, page notes, legacy Q&A items, and native PDF `/Annot` annotations (`include_native=True`) |
 | `pdf_add_note` | Write (Append) | Appends a text highlight (`quote`), high-res area capture note (`bbox`), or page note (`comment`) and reports pending Markdown drafts |
 | `pdf_edit_note` | Destructive | Updates a plugin note's comment/color or permanently deletes it (read-only native `pdf_*` annotations cannot be deleted) |
-| `pdf_export_notes` | Destructive (Overwrite) | Exports the working draft when `markdown_pending` is true (`original_path` identifies the original), opens Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
+| `pdf_export_notes` | Destructive (Overwrite) | Exports the working draft when `markdown_pending` is true (`original_path` identifies the original), opens the original or a new custom export in Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
 
 ---
 

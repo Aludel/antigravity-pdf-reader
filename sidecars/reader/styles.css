@@ -1685,7 +1685,6 @@ body.ns-resizing .split-resizer {
 }
 #ns-original { background: var(--ag-muted); }
 .ns-merge-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-#ns-sync-mode { display: inline-flex; gap: 4px; align-items: center; }
 @media (max-width: 700px) {
   .ns-merge-columns { grid-template-columns: minmax(0, 1fr); }
   .ns-merge-columns textarea { height: 23vh; }

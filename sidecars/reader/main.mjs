@@ -1106,6 +1106,9 @@ api('/api/export', async (d) => {
 
   const res = await worker.call('write_markdown', { doc: doc.id });
   const md = String(res?.original && res.markdown_pending ? res.original : res?.path || '');
+  if (res?.markdown_pending && (!res.original || !existsSync(res.original))) {
+    return { ok: true, format, markdown_pending: true, review_required: true, path: res.original };
+  }
   if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or crop an area first' };
   if (openMode === 'typora') {
     const openRes = await openPathDefault(md, { app: TYPORA_APP });
@@ -1538,12 +1541,6 @@ api('/api/ai/task-cancel', async (d) => {
 });
 
 // --- M1 Markdown My Notes Sync APIs ---
-
-api('/api/notes/my/sync-mode', async (d) => {
-  const doc = await requireDoc(d.doc);
-  const res = await worker.call('notes_sync_mode', { doc: doc.id, automatic: d.automatic });
-  return { ok: true, ...res };
-});
 
 api('/api/notes/my/read', async (d) => {
   const doc = await requireDoc(d.doc);

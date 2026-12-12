@@ -72,7 +72,6 @@ export const aiApi = {
 };
 
 export const notesMyApi = {
-  mode: (doc, automatic) => apiPost('/api/notes/my/sync-mode', { doc, automatic }),
   read: (doc) => apiPost('/api/notes/my/read', { doc }),
   write: (doc, myNotes, baseVersion, expectedDraftVersion) => apiPost('/api/notes/my/write', {
     doc,

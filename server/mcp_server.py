@@ -67,6 +67,7 @@ from pdf_store import (  # noqa: E402
     book_to_pdf_page,
     clip,
     count_items,
+    create_markdown,
     delete_item,
     file_url,
     find_note_docs,
@@ -82,7 +83,6 @@ from pdf_store import (  # noqa: E402
     local_iso,
     local_now,
     markdown_path,
-    markdown_auto_sync,
     markdown_status,
     match_doc,
     modify_item,
@@ -112,7 +112,6 @@ from pdf_store import (  # noqa: E402
     write_bytes_atomic,
     write_json_atomic,
     write_markdown,
-    write_text_atomic,
 )
 
 try:
@@ -1653,7 +1652,7 @@ def pdf_edit_note(
 def pdf_export_notes(
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     format: Annotated[str, Field(description='"markdown" (default, Typora-ready .md) or "annotated_pdf" (separate PDF copy with native /Annots)')] = "markdown",
-    output_path: Annotated[str, Field(description="Optional absolute destination path; annotated_pdf NEVER overwrites the source PDF")] = "",
+    output_path: Annotated[str, Field(description="Optional absolute destination. Use a new path for Markdown. Annotated PDF exports preserve the source PDF.")] = "",
     open_in: Annotated[str, Field(description="typora (for markdown) / finder (reveal in file manager) / default / none")] = "typora",
 ):
     """Export a PDF's reading notes as Typora-friendly Markdown (`format="markdown"`, preserving `My Notes`) or as a
@@ -1684,33 +1683,26 @@ def pdf_export_notes(
         md = write_markdown(d["id"])
         if not md:
             raise PdfError("No notes exist for this PDF yet")
+        original = markdown_path(d)
         target_path = md
         if str(output_path or "").strip():
             custom = Path(normalize_input_path(output_path))
-            if os.path.realpath(str(custom)) != os.path.realpath(str(md)):
-                if not markdown_auto_sync(d["id"]):
-                    try:
-                        with custom.open("x", encoding="utf-8") as output:
-                            output.write(md.read_text("utf-8"))
-                    except FileExistsError as exc:
-                        raise PdfError("Choose a new export path. Existing Markdown is protected.") from exc
-                else:
-                    write_text_atomic(custom, md.read_text("utf-8"))
+            if custom.resolve() != md.resolve() and not create_markdown(custom, md.read_text("utf-8")):
+                raise PdfError("Choose an unused Markdown path on a filesystem supporting hard links.")
             target_path = custom
 
+        # The reader regenerates its working copy. Never direct an editor to save into it.
+        edit_path = original if target_path.resolve() == md.resolve() else target_path
         opened = False
-        if open_in == "typora":
-            app = next((a for a in TYPORA_APPS if a.exists()), None)
-            opened = _open_target(str(target_path), app=str(app) if app else "")
-        elif open_in == "finder":
-            opened = _open_target(str(target_path), reveal=True)
-        elif open_in == "default":
-            opened = _open_target(str(target_path))
+        if edit_path.is_file() and open_in in ("typora", "default", "finder"):
+            app = next((a for a in TYPORA_APPS if a.exists()), None) if open_in == "typora" else None
+            opened = _open_target(str(edit_path), reveal=open_in == "finder", app=str(app) if app else "")
         return {
             "ok": True,
             "format": "markdown",
-            "markdown_pending": md != markdown_path(d),
-            "original_path": str(markdown_path(d)),
+            "markdown_pending": md != original,
+            "original_path": str(original),
+            "opened_path": str(edit_path) if opened else None,
             "path": str(target_path),
             "file_link": f"[{target_path.name}]({file_url(str(target_path))})",
             "opened": opened,

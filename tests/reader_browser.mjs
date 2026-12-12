@@ -2,7 +2,7 @@
 // PyMuPDF installed: node tests/reader_browser.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -84,6 +84,15 @@ doc.save(sys.argv[1])
   await page.keyboard.press('Control+s');
   await page.waitForSelector('#ns-status-badge.is-draft');
   assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
+  // No original to open (e.g. the filesystem could not publish a hard link).
+  renameSync(md, md + '.away');
+  await page.click('#ns-typora');
+  await page.waitForSelector('#ns-merge:visible');
+  assert.equal(await page.locator('#ns-merge-open').isDisabled(), true);
+  assert.equal(await page.innerText('#ns-merge-path'), md);
+  assert.match(await page.inputValue('#ns-proposal'), /Book summary/);
+  await page.click('#ns-merge-close');
+  renameSync(md + '.away', md);
   await page.click('#ns-confirm-btn');
   await page.waitForSelector('#ns-merge:visible');
   const proposal = await page.inputValue('#ns-proposal');
@@ -92,16 +101,23 @@ doc.save(sys.argv[1])
   await page.click('#ns-merge-confirm');
   await page.waitForFunction(() => /retained|保留/.test(document.querySelector('#ns-merge-status').textContent));
   assert.match(await page.inputValue('#ns-original'), /External edit/);
-  const merged = proposal.replace('Book summary', 'External edit\nBook summary');
+  const revised = readFileSync(md, 'utf8').replace('External edit', 'Revised again');
+  writeFileSync(md, revised);
+  await page.fill('#ns-proposal', proposal + 'temporary');
+  await page.click('#ns-merge-copy');
+  await page.waitForFunction(() => /Original changed|原文件已变化/.test(document.querySelector('#ns-merge-status').textContent));
+  assert.equal(await page.inputValue('#ns-original'), revised);
+  assert.equal(await page.inputValue('#ns-proposal'), proposal + 'temporary');
+  const merged = proposal.replace('Book summary', 'Revised again\nBook summary');
   await page.fill('#ns-proposal', merged);
   writeFileSync(md, merged);
   await page.click('#ns-merge-confirm');
   await page.waitForSelector('#ns-merge', { state: 'hidden' });
+  assert.equal(await page.locator('#ns-automatic').count(), 0);
+  const docId = await page.evaluate(() => window.__pdfReaderM1.state.doc.id);
+  const draft = join(notes, '.pdfnotes', 'drafts', docId + '.md');
+  assert.equal(readFileSync(md, 'utf8'), merged);
   await page.waitForSelector('#ns-status-badge.is-synced');
-  const modeChanged = page.waitForResponse(r => r.url().endsWith('/api/notes/my/sync-mode'));
-  await page.check('#ns-automatic');
-  assert.equal((await (await modeChanged).json()).automatic, true);
-  assert.match(readFileSync(md, 'utf8'), /Book summary/);
   await page.click('#ns-close');
   await page.setViewportSize({ width: 1180, height: 800 });
   await page.click('#btn-area');
@@ -143,7 +159,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.fill('#pop-comment textarea', 'Edited $z=3$');
   await page.keyboard.press('Control+Enter');
   await page.waitForSelector('#pop-comment .m1-md-preview .katex');
-  assert.match(readFileSync(md, 'utf8'), /Edited \$z=3\$/);
+  assert.match(readFileSync(draft, 'utf8'), /Edited \$z=3\$/);
   assert.equal(requests.length, 0);
   await page.click('#pop-comment .m1-md-preview');
   await page.locator('.tray-cb').check();
@@ -151,16 +167,17 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
   assert.equal(requests[0].stream, true);
-  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-preview', { state: 'hidden' });
-  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
   await page.click('#tray-direct');
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(requests.length, 2);
   pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
   await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
-  assert.equal(readFileSync(md, 'utf8').match(/partial answer completed/g)?.length, 1);
+  assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
+  assert.equal(readFileSync(md, 'utf8'), merged);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

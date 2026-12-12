@@ -344,6 +344,7 @@
           <label><span id="ns-original-label"></span><textarea id="ns-original" readonly spellcheck="false"></textarea></label>
           <label><span id="ns-proposal-label"></span><textarea id="ns-proposal" spellcheck="false"></textarea></label>
         </div>
+        <p id="ns-merge-path" dir="auto"></p>
         <p id="ns-merge-status" role="status"></p>
         <div class="ns-merge-actions">
           <button id="ns-merge-close" class="ghost-btn small" type="button"></button>
@@ -373,7 +374,6 @@
           <select id="ns-page-note" class="ns-tab hidden" aria-label="Page note"></select>
           <span id="ns-status-badge" class="ns-status">Ready</span>
           <button id="ns-confirm-btn" type="button" class="pill-act hidden">Review merge</button>
-          <label id="ns-sync-mode" class="hidden"><input type="checkbox" id="ns-automatic"><span id="ns-sync-label"></span></label>
           <span id="ns-shortcut-hint" class="ns-shortcut-hint">⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save</span>
         </div>
         <div id="ns-conflict-banner" class="ns-conflict hidden" role="alert">
@@ -381,7 +381,7 @@
           <pre id="ns-conflict-comparison" dir="auto"></pre>
           <div class="ns-conflict-actions">
             <button id="ns-conflict-reload" type="button" class="ghost-btn small">Reload External</button>
-            <button id="ns-conflict-overwrite" type="button" class="primary-btn small">Force Overwrite</button>
+            <button id="ns-conflict-overwrite" type="button" class="primary-btn small">Use editor text</button>
           </div>
         </div>
         <div id="ns-body" class="ns-body mode-split">
