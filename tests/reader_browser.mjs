@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
 import { once } from 'node:events';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -13,7 +14,16 @@ const root = mkdtempSync(join(tmpdir(), 'reader-browser-'));
 const pdf = join(root, 'sample.pdf');
 const notes = join(root, 'notes');
 const python = process.env.PDF_READER_PYTHON || 'python3';
-let browser, server;
+let browser, server, pending;
+const requests = [];
+const provider = createServer(async (req, res) => {
+  let source = '';
+  for await (const chunk of req) source += chunk;
+  requests.push(JSON.parse(source));
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
+  pending = res;
+});
 try {
   execFileSync(python, ['-c', `
 import pymupdf, sys
@@ -22,9 +32,12 @@ doc.new_page().insert_text((72, 72), "Reader test")
 doc.new_page()
 doc.save(sys.argv[1])
 `, pdf]);
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
     env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run'),
-      PDF_READER_AI_PROVIDER: 'test-disabled', PDF_READER_PYTHON: python },
+      PDF_READER_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'local-test',
+      OPENAI_BASE_URL: 'http://127.0.0.1:' + provider.address().port, PDF_READER_PYTHON: python },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   const [output] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(10000) });
@@ -83,7 +96,7 @@ doc.save(sys.argv[1])
   await page.locator('.tray-cb').nth(1).uncheck();
   await page.waitForSelector('#tray-clear-selected');
   await page.fill('#tray-prompt', 'Explain this area');
-  assert.equal(await page.isVisible('#tray-direct'), false);
+  await page.waitForSelector('#tray-direct');
   await page.click('#tray-ai-note');
   await page.waitForSelector('.pr-task-anchor');
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
@@ -112,9 +125,28 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.keyboard.press('Control+Enter');
   await page.waitForSelector('#pop-comment .m1-md-preview .katex');
   assert.match(readFileSync(md, 'utf8'), /Edited \$z=3\$/);
+  assert.equal(requests.length, 0);
+  await page.click('#pop-comment .m1-md-preview');
+  await page.locator('.tray-cb').check();
+  await page.click('#tray-direct');
+  await page.waitForSelector('#ai-preview:visible');
+  assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
+  assert.equal(requests[0].stream, true);
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-preview', { state: 'hidden' });
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  await page.click('#tray-direct');
+  await page.waitForSelector('#ai-preview:visible');
+  assert.equal(requests.length, 2);
+  pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
+  await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
+  assert.equal(readFileSync(md, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {
+  provider.close();
+  provider.closeAllConnections();
   await browser?.close();
   if (server && server.exitCode === null) {
     const exited = once(server, 'exit');

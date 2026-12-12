@@ -111,6 +111,16 @@ export function renderAiPill() {
   if (!pill) return;
 
   const task = M1State.activeTask;
+  const preview = document.getElementById('ai-preview');
+  if (preview) {
+    const partial = task?.partial_text || '';
+    preview.classList.toggle('hidden', !partial);
+    if (preview.textContent !== partial) {
+      const follow = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 6;
+      preview.textContent = partial;
+      if (follow) preview.scrollTop = preview.scrollHeight;
+    }
+  }
   getBridge()?.showTaskAnchor?.(task && !TERMINAL_STATUSES.has(task.status) ? task : null, stageLabel(task));
   if (!task || task.status === 'done' || task.status === 'cancelled') {
     pill.classList.add('hidden');
@@ -173,15 +183,16 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
   pollTimer = setTimeout(async () => {
     if (!current()) return;
     try {
-      const { task } = await aiApi.taskStatus(docId, { id: taskId });
+      const { task, partial_text = '' } = await aiApi.taskStatus(docId, { id: taskId });
       if (!current()) return;
       if (!task) return setActiveTask(null);
       if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
       const previous = M1State.activeTask;
-      if (previous.status !== task.status) lastProgress = Date.now();
+      const progressed = previous.status !== task.status || (previous.partial_text || '') !== partial_text;
+      if (progressed) lastProgress = Date.now();
       const stalled = Date.now() - lastProgress >= 90000;
-      if (previous.status !== task.status || Boolean(previous.stalled) !== stalled) {
-        setActiveTask({ ...task, stalled });
+      if (progressed || Boolean(previous.stalled) !== stalled) {
+        setActiveTask({ ...task, stalled, partial_text });
       }
       schedulePoll(docId, taskId, stalled ? 3000 : POLL_MS);
     } catch {

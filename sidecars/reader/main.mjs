@@ -15,6 +15,7 @@
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
 
+import { readAnswer } from './direct-stream.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -1292,9 +1293,9 @@ function buildDirectAiPrompt(task) {
   return parts.join('\n\n');
 }
 
-async function callDirectAiProvider(cfg, promptText, images, signal) {
+async function callDirectAiProvider(cfg, promptText, images, signal, onProgress) {
   if (cfg.provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
     for (const img of images) {
       parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
@@ -1302,14 +1303,10 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
     const res = await fetch(url, {
       method: 'POST', redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
       body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
     });
-    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}`);
-    const data = await res.json();
-    const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('').trim();
-    if (!text) throw new Error('Gemini returned empty response');
-    return text;
+    return readAnswer(res, cfg.provider, onProgress);
   }
   if (cfg.provider === 'anthropic') {
     const content = [{ type: 'text', text: promptText }];
@@ -1324,13 +1321,9 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
         'x-api-key': cfg.apiKey,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({ model: cfg.model, max_tokens: 2048, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: 2048, messages: [{ role: 'user', content }] }),
     });
-    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}`);
-    const data = await res.json();
-    const text = (data?.content || []).filter((b) => b?.type === 'text').map((b) => b.text).join('').trim();
-    if (!text) throw new Error('Anthropic returned empty response');
-    return text;
+    return readAnswer(res, cfg.provider, onProgress);
   }
   const content = [{ type: 'text', text: promptText }];
   for (const img of images) {
@@ -1343,13 +1336,9 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cfg.apiKey}`,
     },
-    body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content }] }),
+    body: JSON.stringify({ model: cfg.model, stream: true, messages: [{ role: 'user', content }] }),
   });
-  if (!res.ok) throw new Error(`${cfg.provider} API HTTP ${res.status}`);
-  const data = await res.json();
-  const text = String(data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error(`${cfg.provider} returned empty response`);
-  return text;
+  return readAnswer(res, cfg.provider, onProgress);
 }
 
 function runDirectAiJob(task, cfg) {
@@ -1364,10 +1353,15 @@ function runDirectAiJob(task, cfg) {
       expected_status: currentStage,
       stage: currentStage,
       lease_seconds: 90,
-    }).catch(() => {});
+    }).catch(() => {
+      if (currentStage === 'streaming' && !controller.signal.aborted) {
+        controller.abort(new Error('AI task lease renewal failed'));
+      }
+    });
   }, 30000);
   renewTimer.unref?.();
-  activeAiJobs.set(taskId, { controller, renewTimer, timeoutTimer });
+  const job = { controller, renewTimer, timeoutTimer, preview: '' };
+  activeAiJobs.set(taskId, job);
 
   (async () => {
     try {
@@ -1381,8 +1375,12 @@ function runDirectAiJob(task, cfg) {
       currentStage = 'streaming';
       const promptText = buildDirectAiPrompt(task);
       const images = loadTaskImagesBase64(task);
-      const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal);
-      if (controller.signal.aborted) return;
+      const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
+        job.preview = partial;
+        timeoutTimer.refresh();
+      });
+      controller.signal.throwIfAborted();
+      clearTimeout(timeoutTimer);
       await worker.call('ai_task_update', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1399,7 +1397,7 @@ function runDirectAiJob(task, cfg) {
       });
     } catch (err) {
       if (controller.signal.aborted && String(controller.signal.reason || '') === 'user_cancelled') return;
-      const msg = err?.message || String(err || 'AI annotation failed');
+      const msg = controller.signal.reason?.message || err?.message || 'AI annotation failed';
       await worker.call('ai_task_fail', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1452,6 +1450,9 @@ api('/api/ai/annotate', async (d) => {
     ok: true,
     task,
     execution_mode: executionMode,
+    mode: executionMode === 'direct' ? 'direct' : 'mcp_queued',
+    task_id: task?.id,
+    status: task?.status,
     provider: executionMode === 'direct' && cfg ? cfg.provider : null,
     model: executionMode === 'direct' && cfg ? cfg.model : null,
   };
@@ -1479,10 +1480,17 @@ api('/api/ai/task-status', async (d) => {
     await worker.call('ai_task_expire_stale', {});
   }
   const doc = await requireDoc(d.doc);
-  if (d.id) {
-    const res = await worker.call('ai_task_get', { id: String(d.id) });
+  const id = d.id || d.task_id;
+  if (id) {
+    const res = await worker.call('ai_task_get', { id: String(id) });
     const task = res?.task && res.task.doc_id === doc.id ? res.task : null;
-    return { ok: true, task };
+    if (!task) return { ok: true, task: null };
+    const job = task.owner_id === GATEWAY_OWNER_ID && ['streaming', 'anchoring'].includes(task.status)
+      ? activeAiJobs.get(task.id) : null;
+    return {
+      ok: true, task, task_id: task.id, status: task.status, partial_text: job?.preview || '',
+      note_id: task.result_note_id, error: task.error_msg,
+    };
   }
   const res = await worker.call('ai_task_list', {
     doc: doc.id,

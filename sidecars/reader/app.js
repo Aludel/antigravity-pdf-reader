@@ -1644,9 +1644,10 @@ function updateCounts() {
 let taskAnchor = null;
 
 function showTaskAnchor(task, label) {
+  if (taskAnchor && taskAnchor.id === task?.id && taskAnchor.label === label) return;
   const previous = taskAnchor?.page;
   taskAnchor = task?.doc_id === S.doc?.id && task?.anchor_page
-    ? { page: task.anchor_page, bbox: task.anchor_bbox, label, stalled: task.stalled }
+    ? { id: task.id, page: task.anchor_page, bbox: task.anchor_bbox, label, stalled: task.stalled }
     : null;
   if (previous && previous !== taskAnchor?.page) renderPageHighlights(previous);
   if (taskAnchor) renderPageHighlights(taskAnchor.page);
