@@ -25,8 +25,11 @@ PR Standards / PR 规范（必须遵守）:
 
 - [ ] PR title follows `<type>: <description>` (e.g., `fix: fix the ...`)
 - [ ] Single-purpose scope: one PR does one thing only (no mixed features or unrelated refactors)
-- [ ] Maintainer review requested / approved (`@Aludel` via CODEOWNERS)
+- [ ] Code-owner review requested where applicable. All actionable discussions addressed before merge.
 - [ ] Syntax checks pass (`python3 -m py_compile server/mcp_server.py`, `node --check`, `bash -n`)
-- [ ] If Markdown rendering or note item schema changed: verified byte-for-byte parity between `store.mjs` and `mcp_server.py --render-json`
-- [ ] Tested on target host(s): `Antigravity` / `Claude Desktop` / `DeepSeek Harness`
+- [ ] Ran `CI=true npm test` and `node tests/check_npm_pack.mjs`. Include the tested commit and run link.
+- [ ] For Markdown changes, checked the original file, working draft and confirmed export through HTTP and MCP.
+- [ ] For reader changes, ran `node tests/reader_browser.mjs` with Playwright.
+- [ ] Listed real hosts tested, simulated services, and unverified scenarios.
+- [ ] Updated both README files for user-facing changes.
 - [ ] No runtime files (`run/`, `__pycache__/`, `.DS_Store`) or personal data included

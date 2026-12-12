@@ -6,12 +6,12 @@ Thank you for your interest in improving **PDF Reader** across **Google Antigrav
 
 A key design goal of this plugin is **zero npm dependency bloat** paired with **shared atomic storage** between the Node.js reader UI and the Python MCP server:
 
-- `sidecars/reader/` — Dual-mode `pdf.js` reader (`main.mjs`, `app.js`, `lib/store.mjs`, `lib/transcript.mjs`). Runs natively via `sidecar_sdk` inside Antigravity, or over built-in `node:http` (`127.0.0.1`) in standalone mode for Claude Desktop and DeepSeek Harness.
-- `server/mcp_server.py` — `FastMCP` server (`pdf_reader_mcp`) exposing 11 tools for PDF reading, search, high-DPI page rendering, highlights, Q&A archiving (`pdf_save_answer`), and Typora export.
+- `sidecars/reader/` — Dual-mode `pdf.js` reader (`main.mjs`, `app.js`, `loader.js`, `modules/*.js`). Runs natively via `sidecar_sdk` inside Antigravity, or over built-in `node:http` (`127.0.0.1`) in standalone mode for Claude Desktop and DeepSeek Harness.
+- `server/mcp_server.py` — `FastMCP` server (`pdf_reader_mcp`) exposing 14 tools for reading, search, rendering, OCR, navigation, annotations and export. `pdf_current` reads live selections or frozen tasks and chat handoffs.
 - `bin/mcp-launcher.mjs` — Cross-platform Node stdio launcher that discovers Python 3 (`mcp` + `pymupdf` / `pypdf`, or `uv`) and starts `mcp_server.py`.
 - `skills/pdf-reader/SKILL.md` & `rules/AGENTS.md` — Agent skill instructions and `<PDF_READER_REQUEST>` handling rules.
 
-> **Important Invariant**: The reader and MCP server share storage through `server/pdf_store.py`, which owns file locking, document fingerprints, and Markdown rendering. New IDs use the first 24 hex digits of the full-file SHA-256 fingerprint, while existing IDs are preserved.
+> **Important Invariant**: The reader and MCP server share storage through `server/pdf_store.py` and `server/pdf_db.py`. The storage layer owns SQLite transactions, file locking, document fingerprints and Markdown drafts. Existing Markdown originals require manual merging. New IDs use the first 24 hex digits of the full-file SHA-256 fingerprint, while existing IDs are preserved.
 
 ## Pull Request Standards
 
@@ -67,48 +67,59 @@ Each Pull Request must follow the **One PR, One Purpose (Atomic Scope)** rule �
 
 All Pull Requests targeting `main` are protected by [`.github/CODEOWNERS`](.github/CODEOWNERS) and the repository's branch ruleset:
 
-- **Code owner approval**: Every PR requires approval from `@Aludel` (automatically requested via `CODEOWNERS`), and stale approvals are dismissed when new commits are pushed.
+- **Code owner approval**: The standard merge path requires one approval including code-owner review (`@Aludel`). New commits dismiss stale approvals.
 - **Required CI checks**: Both the `test` and `validate-pr-title` status checks must pass, and all review conversations must be resolved before merging.
-- **Maintainer self-PR note**: Because GitHub does not allow a PR author to approve their own Pull Request, repository administrator bypass is configured solely to prevent the maintainer from being locked out when merging their own PRs after CI passes.
+- **Maintainer self-PR note**: Authors cannot approve their own PRs. The ruleset lists administrator and deploy-key bypass actors. Maintainers should wait for CI, address all discussions and document any exceptional merge. Automated review comments do not count as approval.
 
 ## Local Development Setup
 
-1. Clone the repository and install Python dependencies:
-   ```bash
-   git clone https://github.com/Aludel/antigravity-pdf-reader
-   cd antigravity-pdf-reader
-   pip install -r requirements.txt
-   ```
-2. Install into your local host(s) for live testing:
-   ```bash
-   bash bin/install.sh --target all
-   ```
-3. Run the standalone reader directly for UI development:
-   ```bash
-   node sidecars/reader/main.mjs --standalone
-   ```
+Use Node 24 and Python 3.12 to match CI. A clean checkout needs no runtime npm install. In a POSIX shell, create an isolated environment outside the checkout and run the reader with disposable data.
+
+~~~bash
+git clone https://github.com/Aludel/antigravity-pdf-reader
+cd antigravity-pdf-reader
+work=$(mktemp -d)
+python3 -m venv "$work/venv"
+. "$work/venv/bin/activate"
+python -m pip install -r requirements.txt
+export PDF_READER_PYTHON="$(command -v python)"
+export PDF_READER_NOTES_DIR="$work/notes"
+export PDF_READER_RUN_DIR="$work/run"
+node sidecars/reader/main.mjs --standalone
+~~~
+
+Stop the server with Ctrl+C before continuing. For host testing, use the specific installation target in the README. Installing into all hosts is optional.
 
 ## Pre-PR Verification Checklist
 
-Before opening a Pull Request, run these checks from the repository root:
+Run from the repository root with the environment above active.
 
-```bash
-# 1. Python, JS, and Shell syntax checks
-python3 -m py_compile server/mcp_server.py
-for f in bin/mcp-launcher.mjs integrations/deepseek-harness/index.mjs sidecars/reader/*.mjs sidecars/reader/*.js sidecars/reader/lib/*.mjs; do
-  node --check "$f"
+~~~bash
+python -m compileall -q server tests
+for f in bin/*.mjs integrations/deepseek-harness/index.mjs sidecars/reader/*.mjs sidecars/reader/*.js sidecars/reader/modules/*.js tests/*.mjs; do
+  node --check "$f" || exit 1
 done
-bash -n bin/run-mcp-server.sh
-bash -n bin/install.sh
+for f in bin/*.sh; do bash -n "$f" || exit 1; done
+python -c "import json; [json.load(open(f)) for f in ['plugin.json','manifest.json','package.json','.claude-plugin/plugin.json','mcp_config.json','sidecars/reader/sidecar.json','server.json']]"
+CI=true npm test
+node tests/check_npm_pack.mjs
+~~~
 
-# 2. Standalone HTTP server self-test
-node sidecars/reader/main.mjs --standalone --self-test
+The test command includes the standalone HTTP self-test, Python unittest discovery and a gateway-to-MCP round trip. For Markdown changes, verify the original, proposed draft and confirmed export with a fixed example in the integration tests. Include external edits, stale versions and recovery after an interrupted save.
 
-# 3. Validate all JSON manifests
-python3 -c "import json; [json.load(open(f)) for f in ['plugin.json','manifest.json','package.json','.claude-plugin/plugin.json','mcp_config.json','sidecars/reader/sidecar.json']]"
-```
+For reader changes, run the browser suite against temporary PDFs and a local simulated provider.
 
-If you touch `renderMarkdown` / `render_markdown`, verify byte-for-byte parity using `python3 server/mcp_server.py --render-json <payload.json>` against `store.mjs`.
+~~~bash
+npm install --prefix "$work/browser" --no-save --no-audit --no-fund playwright@1.65.1
+"$work/browser/node_modules/.bin/playwright" install chromium --only-shell
+NODE_PATH="$work/browser/node_modules" node tests/reader_browser.mjs
+~~~
+
+Use the regular PR workflow for cloud verification. Record the tested commit and report which real hosts were tested separately. Do not open a second PR that adds a temporary verification workflow.
+
+## Release verification
+
+Publish from a version tag matching all package manifests. The PyPI workflow runs CI on that revision, builds the distributions, checks installed assets and passes only the verified files to the upload job. For a manual publication, select the matching tag. Record the separate ZIP and MCPB installation checks in the release notes.
 
 ## Submitting Changes
 
