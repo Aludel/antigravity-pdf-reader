@@ -129,7 +129,7 @@ export async function collectIndex(state, node, fetchPages, active) {
     const sources = [];
     for (const row of rows) {
       const parts = pageSources(row);
-      if (row.status === 'failed') failed.push(row.page);
+      if (row.status === 'failed' && !row.ocr.text?.trim()) failed.push(row.page);
       else if (!parts.some(part => /\p{L}/u.test(part.text))) empty.push(row.page);
       sources.push(...parts);
     }
@@ -268,6 +268,37 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
+    function ocrButton(getPage) {
+      const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
+        const page = getPage();
+        if (!page) return;
+        error.textContent = '';
+        section.inert = true;
+        ocr.textContent = tr('Recognizing…', '识别中…');
+        try {
+          const answer = await request(doc, 'ocr', { page });
+          if (valid()) {
+            if (answer.recognized) refresh();
+            else ocr.textContent = tr('No text · retry', '无文字 · 重试');
+          }
+        } catch (err) {
+          if (valid()) { error.textContent = err.message; ocr.textContent = tr('Retry OCR', '重试 OCR'); }
+        } finally { section.inert = false; }
+      }, 'kg-ocr');
+      return ocr;
+    }
+    if (state.can_ocr) {
+      const manual = el('details', 'kg-ocr-page');
+      const input = el('input');
+      Object.assign(input, { type: 'number', min: 1, max: state.total, required: true,
+        value: window.__pdfReaderBridge.page || 1 });
+      input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
+      manual.append(el('summary', '', tr('OCR any indexed page', '指定已索引页进行 OCR')),
+        el('p', '', tr('For scans with selectable headers, enter the PDF page number.',
+          '若扫描页只有页眉可选，可输入 PDF 物理页码识别正文。')),
+        input, ocrButton(() => input.reportValidity() ? input.valueAsNumber : null));
+      results.append(manual);
+    }
     if (empty.length || failed.length) {
       const gaps = el('details', 'kg-gaps');
       gaps.append(el('summary', '', tr('Pages to check', '查看待检查页')), el('p', '', state.can_ocr
@@ -281,22 +312,7 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
         for (const page of pages.slice(offset, offset + 20)) {
           const row = el('div', 'kg-gap');
           row.append(button('p.' + page + (failed.includes(page) ? tr(' · Failed', ' · 失败') : ''), () => jump({ page })));
-          if (state.can_ocr) {
-            const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
-              section.inert = true;
-              ocr.textContent = tr('Recognizing…', '识别中…');
-              try {
-                const answer = await request(doc, 'ocr', { page });
-                if (valid()) {
-                  if (answer.recognized) refresh();
-                  else ocr.textContent = tr('No text · retry', '无文字 · 重试');
-                }
-              } catch (err) {
-                if (valid()) { error.textContent = err.message; ocr.textContent = tr('Retry OCR', '重试 OCR'); }
-              } finally { section.inert = false; }
-            }, 'kg-ocr');
-            row.append(ocr);
-          }
+          if (state.can_ocr) row.append(ocrButton(() => page));
           next.before(row);
         }
         offset += 20;

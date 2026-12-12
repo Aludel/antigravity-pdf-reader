@@ -546,7 +546,33 @@ with pymupdf.open() as doc:
       await page.unroute('**/api/book-index', hold);
     }
   }
+  // Start after a gap. Pausing during the final response must still render results.
+  await page.route('**/api/book-index', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), can_ocr: true } });
+  }, { times: 1 });
   await initialize();
+  await page.fill('.kg-range [name=first]', '7');
+  await page.fill('.kg-range [name=last]', '8');
+  await duringBatch('.kg-start', '.kg-pause');
+  await page.waitForSelector('.kg-hit');
+  assert.equal(await page.innerText('.kg-error'), '');
+  assert.match(await page.innerText('.kg-coverage'), /2\/18/);
+  assert.equal(await page.locator('.kg-resume').count(), 0);
+  assert.equal(await page.locator('.kg-hit').count(), 2);
+  assert.match(await page.innerText('.kg-index-results'), /导数 · p\.7/);
+  assert.match(await page.innerText('.kg-index-results'), /梯度 · p\.8/);
+  // Even pages with native text can request Vision. Simulate its response on Linux.
+  await page.click('.kg-ocr-page summary');
+  await page.fill('.kg-ocr-page input', '8');
+  await page.route('**/api/book-index', async route => {
+    const request = route.request().postDataJSON();
+    assert.equal(request.op, 'ocr');
+    assert.equal(request.page, 8);
+    await route.fulfill({ json: { ok: true, recognized: false } });
+  }, { times: 1 });
+  await page.click('.kg-ocr-page button');
+  await page.locator('.kg-ocr-page button').filter({ hasText: /retry|重试/ }).waitFor();
   await duringBatch('.kg-start', '.kg-pause');
   await page.waitForSelector('.kg-resume');
   assert.match(await page.innerText('.kg-coverage'), /8\/18/);
