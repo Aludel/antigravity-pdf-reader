@@ -6,7 +6,7 @@
 
 import { emit } from './bus.js';
 import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './state.js';
-import { renderMdMath, mountDualModeEditor } from './md-math.js';
+import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { initTray, refreshTray, addToTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 
@@ -39,6 +39,7 @@ export function initM1() {
   window.__pdfReaderM1 = {
     state: M1State,
     renderMdMath,
+    renderMdMathInto,
     mountDualModeEditor,
     addToTray,
     onDocOpened(doc) {

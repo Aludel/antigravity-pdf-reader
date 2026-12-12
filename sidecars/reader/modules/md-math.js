@@ -189,6 +189,53 @@ export function renderMdMath(src) {
   return out.join('\n');
 }
 
+const BLOCKED_TAGS = new Set(['SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'STYLE', 'LINK', 'META', 'BASE', 'FORM']);
+
+function sanitizeDomTree(node, doc) {
+  if (node.nodeType === 3) {
+    return doc.createTextNode(node.nodeValue || '');
+  }
+  if (node.nodeType !== 1) return null;
+  const tag = node.tagName.toUpperCase();
+  if (BLOCKED_TAGS.has(tag)) return null;
+  const clone = node.namespaceURI === 'http://www.w3.org/2000/svg' || node.namespaceURI === 'http://www.w3.org/1998/Math/MathML'
+    ? doc.createElementNS(node.namespaceURI, node.localName)
+    : doc.createElement(node.localName);
+  for (const attr of Array.from(node.attributes || [])) {
+    const name = attr.name.toLowerCase();
+    const val = attr.value || '';
+    if (name.startsWith('on') || name === 'srcdoc') continue;
+    if ((name === 'href' || name === 'src' || name === 'xlink:href') && !safeUrl(val)) continue;
+    clone.setAttribute(attr.name, val);
+  }
+  for (const child of Array.from(node.childNodes || [])) {
+    const cleanChild = sanitizeDomTree(child, doc);
+    if (cleanChild) clone.appendChild(cleanChild);
+  }
+  return clone;
+}
+
+/**
+ * Safely render Markdown + LaTeX into `container` via DOMParser + node sanitization
+ * and `replaceChildren()` (zero innerHTML / outerHTML / document.write).
+ */
+export function renderMdMathInto(container, src) {
+  if (!container) return;
+  const html = renderMdMath(src);
+  if (!html) {
+    container.replaceChildren();
+    return;
+  }
+  const ownerDoc = container.ownerDocument || document;
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const frag = ownerDoc.createDocumentFragment();
+  for (const child of Array.from(parsed.body.childNodes)) {
+    const clean = sanitizeDomTree(child, ownerDoc);
+    if (clean) frag.appendChild(clean);
+  }
+  container.replaceChildren(frag);
+}
+
 /**
  * Mount a click-to-edit dual-mode Markdown+KaTeX editor inside `container`.
  * - Default: rendered HTML preview (click or Edit button switches to source mode).
@@ -205,13 +252,13 @@ export function mountDualModeEditor(container, {
   let editing = Boolean(autoEdit);
 
   const renderView = () => {
-    container.innerHTML = '';
+    container.replaceChildren();
     container.classList.add('m1-dual-editor');
     if (!editing) {
       const preview = document.createElement('div');
       preview.className = 'm1-md-preview md';
       if (current.trim()) {
-        preview.innerHTML = renderMdMath(current);
+        renderMdMathInto(preview, current);
       } else {
         preview.classList.add('placeholder');
         preview.textContent = placeholder;
@@ -240,10 +287,10 @@ export function mountDualModeEditor(container, {
       const txt = ta.value;
       if (txt.trim()) {
         live.classList.remove('hidden');
-        live.innerHTML = renderMdMath(txt);
+        renderMdMathInto(live, txt);
       } else {
         live.classList.add('hidden');
-        live.innerHTML = '';
+        live.replaceChildren();
       }
     };
     ta.addEventListener('input', updateLive);

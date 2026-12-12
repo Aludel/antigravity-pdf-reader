@@ -22,7 +22,7 @@ export async function apiPost(path, body = {}) {
   } catch {
     throw new Error(`${path} → HTTP ${res.status}`);
   }
-  if (!res.ok) {
+  if (!res.ok || (data && data.ok === false && !data.cancelled && !data.conflict)) {
     throw new Error((data && data.error) || `${path} → HTTP ${res.status}`);
   }
   return data;
@@ -34,7 +34,15 @@ export async function apiBytes(path, body = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (!res.ok) throw new Error(`${path} → HTTP ${res.status}`);
+  const ct = res.headers.get('Content-Type') || '';
+  if (!res.ok || ct.includes('application/json')) {
+    let msg = `${path} → HTTP ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data && data.error) msg = data.error;
+    } catch {}
+    throw new Error(msg);
+  }
   return new Uint8Array(await res.arrayBuffer());
 }
 
@@ -59,8 +67,8 @@ export const trayApi = {
 export const aiApi = {
   config: () => apiPost('/api/ai/config', {}),
   annotate: (doc, payload) => apiPost('/api/ai/annotate', { doc, ...payload }),
-  taskStatus: (params) => apiPost('/api/ai/task-status', params),
-  taskCancel: (id) => apiPost('/api/ai/task-cancel', { id }),
+  taskStatus: (doc, params = {}) => apiPost('/api/ai/task-status', { doc, ...params }),
+  taskCancel: (doc, id) => apiPost('/api/ai/task-cancel', { doc, id }),
 };
 
 export const notesMyApi = {

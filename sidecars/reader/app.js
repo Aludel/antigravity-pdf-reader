@@ -2986,6 +2986,22 @@ function parseList(lines, start) {
   return { html: `${html}${ordered ? '</ol>' : '</ul>'}`, next: i };
 }
 
+function setRenderedHtml(node, html) {
+  if (!node) return;
+  const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+  const frag = document.createDocumentFragment();
+  for (const child of Array.from(parsed.body.childNodes)) frag.appendChild(child);
+  node.replaceChildren(frag);
+}
+
+function renderCommentInto(node, src) {
+  if (window.__pdfReaderM1?.renderMdMathInto) {
+    window.__pdfReaderM1.renderMdMathInto(node, src);
+  } else {
+    setRenderedHtml(node, renderMd(src));
+  }
+}
+
 function renderMd(src) {
   if (window.__pdfReaderM1?.renderMdMath) return window.__pdfReaderM1.renderMdMath(src);
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
@@ -3139,7 +3155,7 @@ function noteCard(it) {
     }
     const commentText = it.comment || '';
     const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
-    if (commentText) cm.innerHTML = renderMd(commentText);
+    if (commentText) renderCommentInto(cm, commentText);
     else cm.textContent = isNative ? '' : T().addCommentHint;
     if (!isNative) {
       cm.addEventListener('click', () => {
@@ -3166,7 +3182,7 @@ function noteCard(it) {
     const commentText = it.comment || '';
     if (commentText || !isNative) {
       const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
-      if (commentText) cm.innerHTML = renderMd(commentText);
+      if (commentText) renderCommentInto(cm, commentText);
       else cm.textContent = (it.kind === 'note' || it.kind === 'ai_note') ? '' : T().addCommentHint;
       if (!isNative) {
         cm.addEventListener('click', () => {
@@ -3874,6 +3890,7 @@ async function boot() {
     copyText,
     refreshItems,
     goToPage,
+    reportState,
     focusAnnotation(id, page) {
       const it = itemById(id);
       if (it) {

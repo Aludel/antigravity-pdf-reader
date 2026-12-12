@@ -1975,25 +1975,33 @@ def tray_add(
     item_id = new_item_id("tray")
     with FileLock(CAPTURES_DIR / ".captures"):
         image_rel = save_capture_png(item_id, image_base64) if image_base64 else ""
-        conn = _open_rw()
         try:
-            created, items, sig = pdf_db.tray_add_rw(
-                conn,
-                did,
-                {
-                    "id": item_id,
-                    "page": pg,
-                    "kind": clean_kind,
-                    "quote": one_line(quote)[:4000],
-                    "bbox": clean_bbox,
-                    "image_rel": image_rel,
-                    "selected": True,
-                    "created_at": local_iso(),
-                },
-            )
-            return {"item": created, "items": items, "sig": sig}
-        finally:
-            conn.close()
+            conn = _open_rw()
+            try:
+                created, items, sig = pdf_db.tray_add_rw(
+                    conn,
+                    did,
+                    {
+                        "id": item_id,
+                        "page": pg,
+                        "kind": clean_kind,
+                        "quote": one_line(quote)[:4000],
+                        "bbox": clean_bbox,
+                        "image_rel": image_rel,
+                        "selected": True,
+                        "created_at": local_iso(),
+                    },
+                )
+                return {"item": created, "items": items, "sig": sig}
+            finally:
+                conn.close()
+        except BaseException:
+            if image_rel:
+                try:
+                    (NOTES_ROOT / image_rel).unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
 
 
 def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_order: int | None = None) -> dict:

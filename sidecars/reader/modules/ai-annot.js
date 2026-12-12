@@ -8,7 +8,7 @@
 import { on } from './bus.js';
 import { M1State, setActiveTask, setAiConfig, tr } from './state.js';
 import { aiApi } from './api.js';
-import { renderMdMath } from './md-math.js';
+import { renderMdMathInto } from './md-math.js';
 
 let initialized = false;
 let pollTimer = null;
@@ -25,8 +25,16 @@ function toast(msg) {
   if (b && typeof b.toast === 'function') b.toast(msg);
 }
 
+function isDocumentChangedTask(task) {
+  return Boolean(task && (
+    task.status === 'document_changed'
+    || (task.status === 'error' && task.error_msg === 'document_changed')
+  ));
+}
+
 function stageLabel(task) {
   if (!task) return '';
+  if (isDocumentChangedTask(task)) return tr('Source PDF changed — answer preserved', '源 PDF 已变更，回答已保留');
   const st = task.status;
   if (st === 'queued') {
     return task.execution_mode === 'mcp'
@@ -35,10 +43,9 @@ function stageLabel(task) {
   }
   if (st === 'thinking') return tr('Understanding context…', '正在理解上下文…');
   if (st === 'streaming') return tr('Reasoning & drafting note…', '正在推导与组织回答…');
-  if (st === 'writing') return tr('Writing PDF annotation…', '正在写入 PDF 批注…');
+  if (st === 'anchoring' || st === 'writing') return tr('Writing PDF annotation…', '正在写入 PDF 批注…');
   if (st === 'error') return tr(`AI note failed: ${task.error_msg || 'error'}`, `AI 批注失败：${task.error_msg || '未知错误'}`);
   if (st === 'expired') return tr('AI task timed out', 'AI 任务已超时');
-  if (st === 'document_changed') return tr('Source PDF changed — answer preserved', '源 PDF 已变更，回答已保留');
   if (st === 'cancelled') return tr('Cancelled', '已取消');
   if (st === 'done') return tr('AI note written', 'AI 批注已写入');
   return st || '';
@@ -65,7 +72,13 @@ function openRecoveryModal(task) {
   }
   const text = String(task.result_text || '').trim();
   if (body) {
-    body.innerHTML = text ? renderMdMath(text) : `<p>${tr('(Empty response)', '（无文本内容）')}</p>`;
+    if (text) {
+      renderMdMathInto(body, text);
+    } else {
+      const p = document.createElement('p');
+      p.textContent = tr('(Empty response)', '（无文本内容）');
+      body.replaceChildren(p);
+    }
   }
   if (copyBtn) {
     copyBtn.onclick = () => {
@@ -98,7 +111,7 @@ export function renderAiPill() {
   }
 
   pill.classList.remove('hidden');
-  const isError = task.status === 'error' || task.status === 'expired' || task.status === 'document_changed';
+  const isError = task.status === 'error' || task.status === 'expired' || isDocumentChangedTask(task);
   pill.classList.toggle('is-error', isError);
   if (dot) dot.classList.toggle('breathing', !isError);
   if (text) text.textContent = stageLabel(task);
@@ -121,14 +134,15 @@ async function handleTaskTerminal(task) {
     if (b && typeof b.refreshItems === 'function') {
       await b.refreshItems().catch(() => {});
     }
-    if (task.result_annotation_id && b && typeof b.focusAnnotation === 'function') {
-      b.focusAnnotation(task.result_annotation_id, task.anchor_page);
+    const noteId = task.result_note_id || task.result_annotation_id;
+    if (noteId && b && typeof b.focusAnnotation === 'function') {
+      b.focusAnnotation(noteId, task.anchor_page);
     } else if (task.anchor_page && b && typeof b.goToPage === 'function') {
       b.goToPage(task.anchor_page);
     }
     return;
   }
-  if (task.status === 'document_changed') {
+  if (isDocumentChangedTask(task)) {
     setActiveTask(task);
     openRecoveryModal(task);
     return;
@@ -141,11 +155,20 @@ async function handleTaskTerminal(task) {
   setActiveTask(task);
 }
 
-function schedulePoll(taskId) {
+function nextPollDelay(task) {
+  if (!task) return 3000;
+  if (task.status === 'queued') return 3000;
+  return 1200;
+}
+
+function schedulePoll(docId, taskId, delayMs = 1200, errCount = 0) {
   stopPolling();
+  if (!docId || !taskId || !M1State.doc || M1State.doc.id !== docId) return;
   pollTimer = setTimeout(async () => {
+    if (!M1State.doc || M1State.doc.id !== docId) return;
     try {
-      const res = await aiApi.taskStatus({ id: taskId });
+      const res = await aiApi.taskStatus(docId, { id: taskId });
+      if (!M1State.doc || M1State.doc.id !== docId) return;
       const task = res.task;
       if (!task) {
         setActiveTask(null);
@@ -156,24 +179,33 @@ function schedulePoll(taskId) {
         return;
       }
       setActiveTask(task);
-      schedulePoll(taskId);
+      schedulePoll(docId, taskId, nextPollDelay(task), 0);
     } catch {
-      schedulePoll(taskId);
+      if (!M1State.doc || M1State.doc.id !== docId) return;
+      const nextErr = errCount + 1;
+      if (nextErr >= 5) {
+        stopPolling();
+        return;
+      }
+      const backoff = Math.min(10000, 1500 * (2 ** errCount));
+      schedulePoll(docId, taskId, backoff, nextErr);
     }
-  }, 300);
+  }, delayMs);
 }
 
 export async function startAiAnnotationTask(payload) {
   if (!payload || !payload.docId) return;
+  const docId = payload.docId;
   lastLaunchPayload = payload;
   try {
-    const res = await aiApi.annotate(payload.docId, {
+    const res = await aiApi.annotate(docId, {
       prompt: payload.prompt || '',
       ...(Array.isArray(payload.trayIds) ? { tray_ids: payload.trayIds } : {}),
       anchor_page: payload.anchorPage || 0,
       ...(payload.anchorBbox ? { anchor_bbox: payload.anchorBbox } : {}),
       anchor_quote: payload.anchorQuote || '',
     });
+    if (!M1State.doc || M1State.doc.id !== docId) return;
     const task = res.task;
     if (!task) throw new Error('Failed to create AI task');
     setActiveTask(task);
@@ -189,7 +221,7 @@ export async function startAiAnnotationTask(payload) {
         'AI 批注任务已入队（MCP 模式），指令已复制，粘贴到对话即可触发写回',
       ));
     }
-    schedulePoll(task.id);
+    schedulePoll(docId, task.id, nextPollDelay(task), 0);
   } catch (err) {
     toast(err.message || String(err));
   }
@@ -197,6 +229,7 @@ export async function startAiAnnotationTask(payload) {
 
 async function handleCancelOrDismiss() {
   const task = M1State.activeTask;
+  const docId = M1State.doc ? M1State.doc.id : '';
   if (!task) return;
   if (TERMINAL_STATUSES.has(task.status)) {
     setActiveTask(null);
@@ -204,7 +237,7 @@ async function handleCancelOrDismiss() {
   }
   stopPolling();
   try {
-    await aiApi.taskCancel(task.id);
+    if (docId) await aiApi.taskCancel(docId, task.id);
   } catch {}
   setActiveTask(null);
   toast(tr('AI task cancelled', '已取消 AI 任务'));
@@ -218,13 +251,14 @@ export async function loadAiConfig() {
 }
 
 export function syncActiveTasksFromPoll(tasks) {
-  if (!Array.isArray(tasks) || !tasks.length) return;
+  if (!Array.isArray(tasks) || !tasks.length || !M1State.doc) return;
+  const docId = M1State.doc.id;
   const current = M1State.activeTask;
   if (!current || TERMINAL_STATUSES.has(current.status)) {
-    const first = tasks[0];
-    if (first && first.id && !TERMINAL_STATUSES.has(first.status)) {
+    const first = tasks.find((t) => t && t.id && t.doc_id === docId && !TERMINAL_STATUSES.has(t.status));
+    if (first) {
       setActiveTask(first);
-      schedulePoll(first.id);
+      schedulePoll(docId, first.id, nextPollDelay(first), 0);
     }
   }
 }

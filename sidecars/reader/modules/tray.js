@@ -100,7 +100,7 @@ export function renderTray() {
   if (!items.length) {
     root.classList.add('tray-empty');
     document.body.classList.remove('tray-open');
-    listEl.innerHTML = '';
+    listEl.replaceChildren();
     return;
   }
 
@@ -111,7 +111,7 @@ export function renderTray() {
   const selectedCount = selectedItems.length;
   const imgCount = selectedItems.filter((it) => Boolean(it.image_rel)).length;
 
-  listEl.innerHTML = '';
+  listEl.replaceChildren();
   for (const item of items) {
     const card = document.createElement('div');
     card.className = `tray-card${item.selected === false ? ' unselected' : ''}`;
@@ -123,13 +123,15 @@ export function renderTray() {
     cb.checked = item.selected !== false;
     cb.title = tr('Include in submission', '勾选参与发送');
     cb.addEventListener('change', async () => {
-      if (!M1State.doc) return;
+      const docId = M1State.doc ? M1State.doc.id : '';
+      if (!docId) return;
       try {
-        const res = await trayApi.update(M1State.doc.id, item.id, { selected: cb.checked });
+        const res = await trayApi.update(docId, item.id, { selected: cb.checked });
+        if (!M1State.doc || M1State.doc.id !== docId) return;
         const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected: cb.checked } : x));
         setTray(next, res.sig);
       } catch (err) {
-        cb.checked = !cb.checked;
+        if (M1State.doc && M1State.doc.id === docId) cb.checked = !cb.checked;
         toast(err.message || String(err));
       }
     });
@@ -164,9 +166,11 @@ export function renderTray() {
     rm.title = tr('Remove', '移除');
     rm.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!M1State.doc) return;
+      const docId = M1State.doc ? M1State.doc.id : '';
+      if (!docId) return;
       try {
-        const res = await trayApi.remove(M1State.doc.id, item.id);
+        const res = await trayApi.remove(docId, item.id);
+        if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(M1State.trayItems.filter((x) => x.id !== item.id), res.sig);
       } catch (err) {
         toast(err.message || String(err));
@@ -219,16 +223,22 @@ export async function refreshTray(docId) {
   try {
     const res = await trayApi.list(docId);
     if (M1State.doc && M1State.doc.id === docId) {
+      if (typeof res.tray_prompt === 'string' && !M1State.trayPrompt && res.tray_prompt) {
+        setTrayPrompt(res.tray_prompt);
+      }
       setTray(res.items || [], res.sig || '0:0');
     }
   } catch {}
 }
 
 export async function addToTray(payload) {
-  if (!M1State.doc) return null;
+  const docId = M1State.doc ? M1State.doc.id : '';
+  if (!docId) return null;
   try {
-    const res = await trayApi.add(M1State.doc.id, payload);
-    setTray(res.items || [], res.sig || '0:0');
+    const res = await trayApi.add(docId, payload);
+    if (M1State.doc && M1State.doc.id === docId) {
+      setTray(res.items || [], res.sig || '0:0');
+    }
     toast(tr('Added to capture tray', '已加入截图托盘'));
     return res.item || null;
   } catch (err) {
@@ -297,13 +307,17 @@ async function handleWriteAiNote() {
 }
 
 async function handleClearTray() {
-  if (busy || !M1State.doc) return;
+  const docId = M1State.doc ? M1State.doc.id : '';
+  if (busy || !docId) return;
   busy = true;
   renderTray();
   try {
-    const res = await trayApi.clear(M1State.doc.id, false);
-    setTray([], res.sig || '0:0');
-    setTrayPrompt('');
+    const res = await trayApi.clear(docId, false);
+    if (M1State.doc && M1State.doc.id === docId) {
+      setTray([], res.sig || '0:0');
+      setTrayPrompt('');
+      getBridge()?.reportState?.();
+    }
   } catch (err) {
     toast(err.message || String(err));
   } finally {
@@ -324,7 +338,10 @@ export function initTray() {
   const previewModal = document.getElementById('tray-preview-modal');
 
   if (promptInput) {
-    promptInput.addEventListener('input', () => setTrayPrompt(promptInput.value));
+    promptInput.addEventListener('input', () => {
+      setTrayPrompt(promptInput.value);
+      getBridge()?.reportState?.();
+    });
     promptInput.addEventListener('keydown', (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();

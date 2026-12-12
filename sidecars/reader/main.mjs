@@ -1134,7 +1134,14 @@ api('/api/tray/list', async (d) => {
     doc: doc.id,
     selected_only: Boolean(d.selected_only),
   });
-  return { ok: true, items: Array.isArray(res?.items) ? res.items : [], sig: String(res?.sig || '0:0') };
+  const st = readJson(STATE_FILE, {}) || {};
+  const trayPrompt = st.doc_id === doc.id ? String(st.tray_prompt || '') : '';
+  return {
+    ok: true,
+    items: Array.isArray(res?.items) ? res.items : [],
+    sig: String(res?.sig || '0:0'),
+    tray_prompt: trayPrompt,
+  };
 });
 
 api('/api/tray/add', async (d) => {
@@ -1369,10 +1376,10 @@ function runDirectAiJob(task, cfg) {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
         expected_status: 'streaming',
-        stage: 'writing',
+        stage: 'anchoring',
         lease_seconds: 90,
       });
-      currentStage = 'writing';
+      currentStage = 'anchoring';
       await worker.call('ai_task_complete', {
         id: taskId,
         comment: answer,
@@ -1435,13 +1442,49 @@ api('/api/ai/annotate', async (d) => {
   };
 });
 
+function isGatewayOwnerAlive(ownerId) {
+  const m = /^gw_(\d+)_/.exec(String(ownerId || ''));
+  if (!m) return false;
+  const pid = Number(m[1]);
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
+let orphanReconciled = false;
+async function reconcileOrphanDirectTasksOnce() {
+  if (orphanReconciled) return;
+  orphanReconciled = true;
+  try {
+    const res = await worker.call('ai_task_list', { active_only: true, target_mode: 'pdf_annotation' });
+    const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
+    for (const task of tasks) {
+      if (!task || task.execution_mode !== 'direct' || !task.owner_id) continue;
+      if (task.owner_id === GATEWAY_OWNER_ID || isGatewayOwnerAlive(task.owner_id)) continue;
+      await worker.call('ai_task_fail', {
+        id: task.id,
+        owner_id: task.owner_id,
+        error_msg: 'Gateway restarted before AI annotation completed; please retry.',
+      }).catch(() => {});
+    }
+  } catch {}
+}
+
 api('/api/ai/task-status', async (d) => {
+  await reconcileOrphanDirectTasksOnce();
+  const doc = await requireDoc(d.doc);
   if (d.id) {
     const res = await worker.call('ai_task_get', { id: String(d.id) });
-    return { ok: true, task: res?.task || null };
+    const task = res?.task && res.task.doc_id === doc.id ? res.task : null;
+    return { ok: true, task };
   }
   const res = await worker.call('ai_task_list', {
-    doc: String(d.doc || ''),
+    doc: doc.id,
     active_only: d.active_only !== false,
     target_mode: String(d.target_mode || 'pdf_annotation'),
   });
@@ -1449,8 +1492,21 @@ api('/api/ai/task-status', async (d) => {
 });
 
 api('/api/ai/task-cancel', async (d) => {
+  const doc = await requireDoc(d.doc);
   const id = String(d.id || '').trim();
   if (!id) throw new Error('Missing task id');
+  const existing = (await worker.call('ai_task_get', { id }))?.task || null;
+  if (!existing || existing.doc_id !== doc.id) {
+    throw new Error('AI task not found for this document');
+  }
+  if (
+    existing.execution_mode === 'direct'
+    && existing.owner_id
+    && existing.owner_id !== GATEWAY_OWNER_ID
+    && isGatewayOwnerAlive(existing.owner_id)
+  ) {
+    throw new Error('AI task is owned by another active gateway instance');
+  }
   const job = activeAiJobs.get(id);
   if (job) {
     clearTimeout(job.timeoutTimer);

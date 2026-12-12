@@ -423,12 +423,14 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.ok(aiAnnData.task && aiAnnData.task.id.startsWith('tk_'));
 
     const aiStatusRes = await httpRequest(port, '/api/ai/task-status', headers, {
+      doc: doc.id,
       id: aiAnnData.task.id,
     });
     assert.equal(aiStatusRes.status, 200, aiStatusRes.body);
     assert.equal(JSON.parse(aiStatusRes.body).task.status, 'queued');
 
     const aiCancelRes = await httpRequest(port, '/api/ai/task-cancel', headers, {
+      doc: doc.id,
       id: aiAnnData.task.id,
     });
     assert.equal(aiCancelRes.status, 200, aiCancelRes.body);
