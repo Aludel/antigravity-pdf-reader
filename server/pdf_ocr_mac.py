@@ -250,7 +250,8 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
             }
 
     after = os.stat(path)
-    if not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+    if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+            or before.st_size != after.st_size or pdf_store.fingerprint(path) != fp):
         raise PdfError("Document changed during OCR. Reopen the PDF.")
     cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, results)
 

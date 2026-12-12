@@ -1774,6 +1774,8 @@ body.ns-resizing .split-resizer {
 .kg-range { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr) auto; align-items: center; gap: 6px; }
 .kg-range select { grid-column: 1/-1; width: 100%; }
 .kg-dialog .kg-actions button:is(.kg-start,.kg-resume) { background: var(--ag-accent); color: var(--ag-accent-fg); }
+.kg-ocr-page { margin: 10px 0; }
+.kg-ocr-page input { width: 7em; margin-right: 6px; }
 .kg-result { padding: 10px 0; border-top: 1px solid var(--ag-border); }
 .kg-result > button + button, .kg-gaps button { margin: 2px 5px 2px 0; }
 .kg-result strong { color: var(--ag-accent); }

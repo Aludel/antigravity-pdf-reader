@@ -1019,6 +1019,27 @@ class TestMcpEndToEnd(unittest.TestCase):
                 open_in="none",
             )
 
+    def test_vision_rechecks_bytes_when_size_and_mtime_are_restored(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_path))
+        before = self.pdf_path.stat()
+
+        def change_source(*args):
+            with self.pdf_path.open("r+b") as stream:
+                stream.seek(-1, os.SEEK_END)
+                stream.write(b"!")
+            os.utime(self.pdf_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(self.pdf_path.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(self.pdf_path.stat().st_size, before.st_size)
+            return {"text": "stale", "blocks": []}
+
+        with patch.object(self.ocr_mod.sys, "platform", "darwin"), \
+                patch.object(self.ocr_mod, "ensure_vision_binary", return_value=Path("vision")), \
+                patch.object(self.ocr_mod, "_ocr_single_png", side_effect=change_source), \
+                patch.object(self.store, "save_ocr_pages") as save:
+            with self.assertRaisesRegex(self.store.PdfError, "changed during OCR"):
+                self.ocr_mod.ocr_pages(doc, [1])
+            save.assert_not_called()
+
     def test_vision_fallback_is_cached_by_language(self) -> None:
         import subprocess
 
