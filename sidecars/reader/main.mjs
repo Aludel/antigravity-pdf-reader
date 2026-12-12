@@ -1029,6 +1029,11 @@ api('/api/doc/meta', async (d) => {
   return { ok: Boolean(doc), doc: publicDoc(doc) };
 });
 
+api('/api/knowledge', async (d) => {
+  const doc = await requireDoc(d.doc);
+  return worker.call('knowledge', { ...d, doc: doc.id });
+});
+
 api('/api/doc/ocr', async (d) => {
   const doc = await requireDoc(d.doc);
   const page = parseInt(d.page, 10) || 1;

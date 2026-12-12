@@ -2276,6 +2276,66 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.srv.pdf_current(**ref)
             self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
 
+    def test_knowledge_graph_upgrade_preserves_existing_notes(self) -> None:
+        did = self.doc_a["id"]
+        self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "before upgrade"})
+        conn = self.store._open_rw()
+        try:
+            for table in ("knowledge_links", "knowledge_nodes", "knowledge_graphs"):
+                conn.execute("DROP TABLE " + table)
+            conn.execute("UPDATE schema_meta SET value='3.1' WHERE key='schema_version'")
+        finally:
+            conn.close()
+        params = {"doc": did, "fp": self.doc_a["fp"], "op": "read"}
+        self.assertEqual(self.store._dispatch_rpc("knowledge", params)["nodes"], [])
+        added = self.store._dispatch_rpc("knowledge", {**params, "op": "add", "name": "Alpha",
+                                                        "page": 1, "revision": 0})
+        self.assertEqual(added["revision"], 1)
+        self.assertEqual(self.store.load_items(did)[0]["comment"], "before upgrade")
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            self.store._dispatch_rpc("knowledge", params)
+
+    def test_knowledge_graph_isolation_transitions_and_cycles(self) -> None:
+        doc = self.doc_a
+        def change(revision, op, **data):
+            return self.store._dispatch_rpc("knowledge", {
+                "doc": doc["id"], "fp": doc["fp"], "revision": revision, "op": op, **data,
+            })
+
+        self.assertEqual(change(0, "read")["nodes"], [])
+        a = change(0, "add", name="Alpha", page=1, quote="Alpha", origin="author")
+        aid = a["nodes"][0]["id"]
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            change(0, "add", name="Stale", page=1)
+        b = change(1, "add", name="Beta", origin="supplement", summary="External idea", page=0)
+        bid = next(n["id"] for n in b["nodes"] if n["name"] == "Beta")
+        self.assertEqual(change(2, "link", source=aid, target=bid, relation="requires", weight=3)["edges"][0]["weight"], 3)
+        with self.assertRaisesRegex(self.store.PdfError, "cycle"):
+            change(3, "link", source=bid, target=aid, relation="requires", weight=2)
+        with self.assertRaises(self.store.PdfError):
+            change(3, "mention", id=aid)
+        change(3, "learn", id=aid)
+        change(4, "review", id=aid)
+        change(5, "mention", id=aid)
+        current = change(0, "read")
+        star = next(n for n in current["nodes"] if n["id"] == aid)
+        self.assertEqual((star["stage"], star["mentions"]), (2, 1))
+        self.assertEqual(change(0, "read"), current)
+        with self.assertRaises(self.store.PdfError):
+            change(5, "mention", id=aid)
+        with self.assertRaises(self.store.PdfError):
+            change(6, "add", name="Out of range", page=20)
+        with self.assertRaises(self.store.PdfError):
+            change(6, "add", name="Wrong version", page=1, fp="bad")
+        doc = self.doc_b
+        self.assertEqual(change(0, "read")["nodes"], [])
+        with self.assertRaises(self.store.PdfError):
+            change(0, "link", source=aid, target=bid, relation="related", weight=2)
+        doc = self.doc_a
+        self.assertEqual(change(6, "remove", id=bid)["edges"], [])
+        self.assertEqual(len(change(0, "read")["nodes"]), 1)
+
     def test_mixed_ocr_preserves_native_text_and_avoids_duplicate_hits(self) -> None:
         did, fp = self.doc_a["id"], self.doc_a["fp"]
         self.store.save_ocr_pages(did, fp, "en-US", {1: {"text": "Alpha\nGradient descent"}})

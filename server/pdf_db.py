@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-TARGET_SCHEMA_VERSION = "3.1"
+TARGET_SCHEMA_VERSION = "3.2"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
 TERMINAL_TASK_STATUSES = frozenset(ACTIVE_TASK_EXCLUDED_STATUSES)
@@ -222,8 +222,31 @@ def _apply_schema_3_1(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE annotations ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
 
 
+def _apply_schema_3_2(conn: sqlite3.Connection) -> None:
+    # Keep editions separate when a path is re-registered with new contents.
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_graphs (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(doc_id, fp))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_nodes (
+        doc_id TEXT NOT NULL, fp TEXT NOT NULL, id TEXT NOT NULL,
+        name TEXT NOT NULL, origin TEXT NOT NULL, summary TEXT NOT NULL,
+        aliases TEXT NOT NULL, page INTEGER NOT NULL, quote TEXT NOT NULL, bbox TEXT NOT NULL,
+        stage INTEGER NOT NULL DEFAULT 0 CHECK(stage BETWEEN 0 AND 2),
+        mentions INTEGER NOT NULL DEFAULT 0 CHECK(mentions >= 0),
+        PRIMARY KEY(doc_id, fp, id), UNIQUE(doc_id, fp, name),
+        FOREIGN KEY(doc_id, fp) REFERENCES knowledge_graphs(doc_id, fp))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_links (
+        doc_id TEXT NOT NULL, fp TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+        relation TEXT NOT NULL, weight INTEGER NOT NULL CHECK(weight BETWEEN 1 AND 3),
+        reason TEXT NOT NULL, CHECK(source <> target),
+        PRIMARY KEY(doc_id, fp, source, target, relation),
+        FOREIGN KEY(doc_id, fp, source) REFERENCES knowledge_nodes(doc_id, fp, id) ON DELETE CASCADE,
+        FOREIGN KEY(doc_id, fp, target) REFERENCES knowledge_nodes(doc_id, fp, id) ON DELETE CASCADE)""")
+
+
 SCHEMA_UPGRADES: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
     ("3.1", _apply_schema_3_1),
+    ("3.2", _apply_schema_3_2),
 ]
 
 

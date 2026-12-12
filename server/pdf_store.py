@@ -10,7 +10,8 @@ Design constraint:
 On-disk layout:
   <NOTES_ROOT>/<md_name>                      one Typora-friendly Markdown note per PDF
   <NOTES_ROOT>/Imported PDFs/<name>.pdf       drag-and-drop uploaded copies
-  <NOTES_ROOT>/.pdfnotes/library.json         registered PDFs + forgotten restoration map
+  <NOTES_ROOT>/.pdfnotes/knowledge.db         books, annotations, tasks, OCR, drafts and knowledge graphs
+  <NOTES_ROOT>/.pdfnotes/library.json         legacy library migration source
   <NOTES_ROOT>/.pdfnotes/docs/<id>.json       highlights / area captures / page notes / legacy Q&A
   <NOTES_ROOT>/.pdfnotes/captures/<id>.png    saved PNG crops for `ar_...` and legacy `qa_...`
   <NOTES_ROOT>/.pdfnotes/cache/ocr_<id>.json  macOS Vision OCR cache keyed by `fp`
@@ -2541,6 +2542,29 @@ def _require_doc(doc_id: str) -> dict:
 
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
+
+    if method == "knowledge":
+        import pdf_knowledge
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or fingerprint(doc["path"]) != doc["fp"]:
+            raise PdfError("Document changed. Reopen the PDF.")
+        if p.get("op") in ("add", "edit") and p.get("origin") != "supplement":
+            p["page"] = _validate_doc_page(doc, p.get("page"))
+        if p.get("bbox") is not None:
+            rects = clean_rects([p["bbox"]])
+            if not rects:
+                raise PdfError("Invalid source area")
+            p["bbox"] = rects[0]
+        if p.get("op") == "read":
+            with contextlib.ExitStack() as stack:
+                conn = _open_ro()
+                if conn is not None:
+                    stack.callback(conn.close)
+                if conn is None or pdf_db.check_schema_version_ro(conn) == "3.1":
+                    return {"ok": True, "nodes": [], "edges": [], "revision": 0}
+                return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
+        with contextlib.closing(_open_rw()) as conn:
+            return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
 
     if method == "list_docs":
         return {"docs": list_docs(), "notesRoot": str(NOTES_ROOT)}
