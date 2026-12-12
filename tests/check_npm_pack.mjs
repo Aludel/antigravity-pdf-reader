@@ -16,7 +16,7 @@ for (const path of [
   'sidecars/reader/vendor/pdfjs/build/pdf.worker.min.mjs',
   'sidecars/reader/vendor/katex/katex.min.js',
   'sidecars/reader/vendor/katex/katex.min.css',
-  'sidecars/reader/modules/tray.js', 'sidecars/reader/modules/ai-annot.js',
+  ...readdirSync('sidecars/reader/modules').filter(f => f.endsWith('.js')).map(f => 'sidecars/reader/modules/' + f),
   '.agents/skills/pdf-reader/SKILL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
 ]) assert.ok(files.has(path), 'Missing npm asset: ' + path);
 assert.ok([...files].some(path => path.startsWith('sidecars/reader/vendor/katex/fonts/') && path.endsWith('.woff2')));

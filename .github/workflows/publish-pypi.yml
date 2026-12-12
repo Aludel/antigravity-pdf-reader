@@ -47,10 +47,10 @@ jobs:
           python -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
           python - <<'PYTHON'
-          import mcp_server, pdf_db
+          import mcp_server, pdf_db, pdf_knowledge
           from importlib.resources import files
           reader = files("antigravity_pdf_reader_assets")
-          for asset in ["index.html", "modules/main.js", "vendor/pdfjs/build/pdf.worker.min.mjs",
+          for asset in ["index.html", "modules/main.js", "modules/knowledge.js", "vendor/pdfjs/build/pdf.worker.min.mjs",
                         "vendor/katex/katex.min.js", "vendor/katex/fonts/KaTeX_Main-Regular.woff2"]:
               if not reader.joinpath(asset).is_file():
                   raise SystemExit("Missing wheel asset " + asset)
