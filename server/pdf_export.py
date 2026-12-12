@@ -22,7 +22,7 @@ DEFAULTS = {
 }
 
 
-def _selected(items: list[dict], opts: dict):
+def _selected(items: list[dict], opts: dict, fp: str):
     for item in pdf_store.sort_items(items):
         kind = item["kind"]
         ai = kind in ("ai_note", "qa") or item.get("author") in ("agent", "ai_direct")
@@ -39,6 +39,9 @@ def _selected(items: list[dict], opts: dict):
                 if not str(item.get("comment") or "").strip():
                     continue
                 item = {**item, "kind": "comment"}
+        # Match the viewer: cached rectangles belong to the edition that anchored them.
+        if item.get("anchor_fp") and item["anchor_fp"] != fp:
+            item = {**item, "rects": []}
         yield item, ai
 
 
@@ -163,7 +166,7 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
     items, text, source, graph = pdf_store.pdf_export_snapshot(
         doc, opts["include_book_notes"], opts["include_knowledge"]
     )
-    selected = list(_selected(items, opts))
+    selected = list(_selected(items, opts, doc.get("fp", "")))
     with pdf_layout.open_fitz(str(src)) as pdf:
         if _source_version(src) != version:
             raise PdfError("Source PDF changed while preparing the export. Reopen the PDF.")

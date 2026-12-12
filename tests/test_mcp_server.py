@@ -1073,6 +1073,26 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(self.store.markdown_path(doc).read_bytes(), original)
         self.assertEqual(self.store.notes_my_read(did)["draft_text"], text)
 
+    def test_pdf_export_does_not_reuse_rectangles_from_an_older_edition(self) -> None:
+        import pymupdf
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        old = {"page": 1, "anchor_fp": doc["fp"], "rects": [[0.7, 0.7, 0.1, 0.1]]}
+        self.store.upsert_item(doc["id"], {**old, "kind": "highlight", "quote": "Scaled dot-product attention"})
+        self.store.upsert_item(doc["id"], {**old, "kind": "area", "comment": "Check the old figure"})
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf[0].insert_text((70, 220), "New edition")
+            pdf.saveIncr()
+        current = self.store.register_doc(str(self.pdf_path))
+        self.assertNotEqual(doc["fp"], current["fp"])
+        result = self.srv.pdf_export_notes(doc=current["id"], format="annotated_pdf", open_in="none")
+        with pymupdf.open(result["path"]) as pdf:
+            page = pdf[0]
+            marks = {a.type[1]: a for a in page.annots()}
+            self.assertEqual(set(marks), {"Highlight", "Text"})
+            self.assertTrue(marks["Highlight"].rect.intersects(page.search_for("Scaled dot-product attention")[0]))
+            self.assertIn("Check the old figure", marks["Text"].info["content"])
+
     def test_pdf_export_rejects_source_replaced_after_note_lookup(self) -> None:
         doc = self.store.register_doc(str(self.pdf_path))
         snapshot = self.store.pdf_export_snapshot
