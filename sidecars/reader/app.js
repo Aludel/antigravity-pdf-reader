@@ -1310,6 +1310,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     pageLabels: null,
     items: [],
     itemsReady: false,
+    markdownPending: false,
     nativeAnnots: [],
     sig: '',
     libSig: '',
@@ -1963,12 +1964,21 @@ function pushHistory(entry) {
   redoStack.length = 0;
 }
 
+function reportMirrorStatus(result) {
+  S.markdownPending = Boolean(result.markdown_pending);
+  if (S.markdownPending) {
+    toast(S.lang === 'zh' ? '批注已保存，Markdown 待同步。请检查外部修改和笔记标记。'
+      : 'Annotation saved. Markdown pending. Check external changes and note markers.');
+  }
+}
+
 async function saveItem(item, imageBase64 = '') {
   const pdf = S.pdf;
   const payload = { doc: S.doc.id, item };
   if (imageBase64) payload.image_base64 = imageBase64;
   const r = await api('/api/annot/upsert', payload);
   if (S.pdf !== pdf) return null;
+  reportMirrorStatus(r);
   upsertLocal(r.item);
   if (r.sig) S.sig = r.sig;
   return r.item;
@@ -1978,6 +1988,7 @@ async function removeItem(id) {
   const pdf = S.pdf;
   const r = await api('/api/annot/delete', { doc: S.doc.id, id });
   if (S.pdf !== pdf) return null;
+  reportMirrorStatus(r);
   removeLocal(id);
   if (r.sig) S.sig = r.sig;
   return r.item;
@@ -3317,6 +3328,8 @@ async function exportNotes(format = 'markdown', open = 'typora') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
+      S.markdownPending = false;
+      window.__pdfReaderM1?.onItemsChanged?.();
       toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
     }
   } catch (err) {
@@ -3912,6 +3925,7 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
+    get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get typora() { return S.typora; },
     toast,

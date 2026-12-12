@@ -146,7 +146,10 @@ function renderStatusBar() {
   if (badge) {
     badge.className = 'ns-status';
     let text = '';
-    if (NS.syncStatus === 'dirty') {
+    if (NS.syncStatus === 'pending') {
+      text = tr('Saved locally · Markdown pending', '已保存到本地 · Markdown 待同步');
+      badge.classList.add('is-draft');
+    } else if (NS.syncStatus === 'dirty') {
       text = tr('Unsaved', '未保存');
     } else if (NS.syncStatus === 'saving') {
       text = tr('Saving…', '保存中…');
@@ -195,12 +198,16 @@ function renderConflictBanner() {
   banner.classList.toggle('hidden', !show);
   if (!show) return;
 
+  const comparison = $('ns-conflict-comparison');
+  if (comparison) {
+    comparison.textContent = NS.externalConflict.external_my_notes ?? NS.diskText;
+  }
   const reason = NS.externalConflict.reason || 'external_modified';
   if (msg) {
     if (reason === 'missing_markers') {
       msg.textContent = tr(
-        'My Notes markers were removed externally. Reload external file or overwrite to restore.',
-        '外部编辑移除了 My Notes 标记块。请选择重载外部版本或强制覆盖恢复。',
+        'Restore the My Notes markers in the external file, then reload or retry.',
+        '请在外部文件中恢复 My Notes 起止标记，再重载或重试。',
       );
     } else {
       msg.textContent = tr(
@@ -210,7 +217,9 @@ function renderConflictBanner() {
     }
   }
   if (reloadBtn) reloadBtn.textContent = tr('Reload External', '重载外部版本');
-  if (overwriteBtn) overwriteBtn.textContent = tr('Force Overwrite', '强制覆盖');
+  if (overwriteBtn) {
+    overwriteBtn.textContent = reason === 'missing_markers' ? tr('Retry', '重试') : tr('Use editor text', '使用编辑内容');
+  }
 }
 
 function renderLivePreview() {
@@ -324,7 +333,7 @@ function loadPageNoteIntoEditor() {
   NS.pageText = String(item?.comment || '');
   const ta = $('ns-textarea');
   if (ta && ta.value !== NS.pageText) ta.value = NS.pageText;
-  NS.syncStatus = item ? 'synced' : 'idle';
+  NS.syncStatus = bridge()?.markdownPending ? 'pending' : item ? 'synced' : 'idle';
   syncTabsAndModesUi();
 }
 
@@ -391,9 +400,10 @@ async function writeBookSnapshot(force) {
   let version = NS.bookVersion;
   let draft = NS.draftVersion;
   if (force) {
-    const fresh = await notesMyApi.read(docId);
-    version = fresh.my_notes_version;
-    draft = fresh.draft_version;
+    // Bind the decision to the version shown in the banner. Another edit
+    // between preview and click must trigger a new conflict.
+    version = NS.externalConflict.my_notes_version ?? NS.diskVersion;
+    draft = NS.externalConflict.draft_version ?? NS.draftVersion;
   }
   const res = await notesMyApi.write(docId, text, version, draft);
   if (res.conflict) {

@@ -1074,13 +1074,13 @@ api('/api/annot/upsert', async (d) => {
   const params = { doc: doc.id, item };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
-  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
-  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/export', async (d) => {

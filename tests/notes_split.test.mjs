@@ -207,3 +207,22 @@ test('failed page upsert preserves the text until a retry follows the latest PDF
   assert.deepEqual(payload, { kind: 'note', page: 1, comment: 'pending' });
   assert.equal(editor.value, 'final page');
 });
+
+test('overwriting a conflict uses the displayed version even if the disk changes again', async () => {
+  notesMyApi.read = async () => ({ my_notes: 'start', my_notes_version: 'v1', draft_version: 1 });
+  setDoc({ id: 'compare' });
+  await ui['ns-tab-book'].fire();
+  const requests = [];
+  notesMyApi.write = async (...args) => {
+    requests.push(args);
+    return { conflict: true, external_my_notes: 'first edit', my_notes_version: 'v2', draft_version: 2 };
+  };
+  type('local');
+  assert.equal(await flushNotes(), false);
+  notesMyApi.read = async () => ({ my_notes_version: 'unseen', draft_version: 3 });
+  ui['ns-conflict-overwrite'].fire();
+  await tick();
+  assert.deepEqual(requests[1], ['compare', 'local', 'v2', 2]);
+  assert.equal(editor.value, 'local');
+  assert.equal(status(), 'Sync conflict');
+});

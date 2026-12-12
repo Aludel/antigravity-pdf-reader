@@ -900,10 +900,12 @@ def count_items(items: list[dict]) -> dict:
     return counts
 
 
-def after_items_changed(doc_id: str) -> None:
+def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
     try:
         write_markdown(doc_id)
     except Exception as exc:  # never fail a tool because of the Markdown mirror
+        if sync is not None:
+            sync["markdown_pending"] = True
         print(f"[pdf-reader] markdown sync failed: {exc}", file=sys.stderr)
 
 
@@ -933,7 +935,9 @@ def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
     return item
 
 
-def upsert_item(doc_id: str, patch: dict, author: str = "user", image_base64: str | None = None) -> dict:
+def upsert_item(
+    doc_id: str, patch: dict, author: str = "user", image_base64: str | None = None, *, sync: dict | None = None
+) -> dict:
     """Create or update one item (used by frontend RPC; supports undo recreation and area captures)."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
@@ -980,7 +984,7 @@ def upsert_item(doc_id: str, patch: dict, author: str = "user", image_base64: st
             item = _commit_upsert()
     else:
         item = _commit_upsert()
-    after_items_changed(doc_id)
+    after_items_changed(doc_id, sync)
     return item
 
 
@@ -1104,7 +1108,7 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
         return removed
 
 
-def delete_item(doc_id: str, item_id: str) -> dict | None:
+def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None) -> dict | None:
     """Delete an existing item and unlink the auto-generated Markdown file if completely empty."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
@@ -1116,7 +1120,7 @@ def delete_item(doc_id: str, item_id: str) -> dict | None:
             conn.close()
     if gone is None:
         return None
-    after_items_changed(doc_id)
+    after_items_changed(doc_id, sync)
     if remaining_count == 0:
         with _md_doc_lock(doc_id):
             if not load_items(doc_id):
@@ -1496,18 +1500,16 @@ def write_markdown(doc_id: str, now: dt.datetime | None = None) -> Path | None:
     with _md_doc_lock(doc_id):
         items = load_items(doc_id)
         md = markdown_path(doc)
-        existing = md.read_text("utf-8") if md.exists() else None
-        user = ""
-        if existing is not None:
-            ext = extract_user_section(existing)
-            if ext is None:
-                write_text_atomic(BACKUP_DIR / f"{md.stem}.{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.md", existing)
-            else:
-                user = ext
+        raw = md.read_bytes() if md.is_file() else None
+        existing = raw.decode("utf-8") if raw is not None else None
+        user = extract_user_section(existing) if existing is not None else ""
+        if user is None:
+            raise PdfError("Markdown markers missing. Restore the My Notes markers before syncing.")
         if not items and not user.strip():
             return None
         rendered = _render_markdown_preserving_marker(doc, items, user, existing_md=existing, now=now)
-        write_text_atomic(md, rendered)
+        if not _write_md_if_unchanged(md, rendered, raw is not None, stat_sig(md), hashlib.sha256(raw or b"").hexdigest()):
+            raise PdfError("Markdown changed during export. Review the external edits and retry.")
         return md
 
 
@@ -1618,7 +1620,7 @@ def _write_md_if_unchanged(
     expected_sig: str,
     expected_hash: str,
 ) -> bool:
-    """Atomically create a new Markdown file or replace an existing one only if unchanged on disk."""
+    """Create exclusively, or recheck the version before replace. External writers may ignore flock."""
     md.parent.mkdir(parents=True, exist_ok=True)
     tmp = md.with_name(f"{md.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
     try:
@@ -2521,18 +2523,21 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         doc = _require_doc(str(p.get("doc") or ""))
         raw_item = p.get("item") if isinstance(p.get("item"), dict) else {}
         img_b64 = p.get("image_base64")
+        sync = {}
         item = upsert_item(
             doc["id"],
             raw_item,
             author=str(raw_item.get("author") or "user"),
             image_base64=str(img_b64) if img_b64 else None,
+            sync=sync,
         )
-        return {"item": item, "sig": items_sig(doc["id"])}
+        return {**sync, "item": item, "sig": items_sig(doc["id"])}
 
     if method == "delete_item":
         doc = _require_doc(str(p.get("doc") or ""))
-        gone = delete_item(doc["id"], str(p.get("id") or ""))
-        return {"item": gone, "sig": items_sig(doc["id"])}
+        sync = {}
+        gone = delete_item(doc["id"], str(p.get("id") or ""), sync=sync)
+        return {**sync, "item": gone, "sig": items_sig(doc["id"])}
 
     if method == "save_anchor":
         ok = save_anchor(

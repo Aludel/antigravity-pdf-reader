@@ -2197,6 +2197,32 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=5)
 
+    def test_annotation_mirror_preserves_external_file_and_reports_pending(self) -> None:
+        doc_id = self.doc_a["id"]
+        md = self.store.markdown_path(self.doc_a)
+        md.write_text("Handwritten without markers", "utf-8")
+        saved = self.store._dispatch_rpc("upsert_item", {
+            "doc": doc_id, "item": {"kind": "note", "page": 1, "comment": "saved locally"},
+        })
+        self.assertTrue(saved["markdown_pending"])
+        self.assertEqual(md.read_text("utf-8"), "Handwritten without markers")
+        self.assertEqual(self.store.load_items(doc_id)[0]["comment"], "saved locally")
+
+        md.write_text(self.store.render_markdown(self.doc_a, [], "before"), "utf-8")
+        publish = self.store._write_md_if_unchanged
+
+        def concurrent_edit(*args):
+            md.write_text(self.store.render_markdown(self.doc_a, [], "external"), "utf-8")
+            return publish(*args)
+
+        with patch.object(self.store, "_write_md_if_unchanged", side_effect=concurrent_edit):
+            with self.assertRaises(self.store.PdfError):
+                self.store.write_markdown(doc_id)
+        self.assertEqual(self.store.extract_user_section(md.read_text("utf-8")), "external")
+        self.store.write_markdown(doc_id)
+        self.assertIn("saved locally", md.read_text("utf-8"))
+        self.assertIn("external", md.read_text("utf-8"))
+
     def test_notes_my_missing_markers_backup_and_draft_file_cleanup(self) -> None:
         doc_a = self.doc_a["id"]
         md_path = self.store.markdown_path(self.doc_a)

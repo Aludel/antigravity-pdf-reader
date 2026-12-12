@@ -1549,6 +1549,14 @@ body.ns-resizing .split-resizer {
   color: var(--ag-fg);
   line-height: 1.4;
 }
+#ns-conflict-comparison {
+  flex: 1 0 100%;
+  margin: 0;
+  max-height: 8em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .ns-conflict-actions {
   display: inline-flex;
   align-items: center;
