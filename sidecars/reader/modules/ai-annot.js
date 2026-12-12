@@ -50,6 +50,7 @@ function stageLabel(task) {
   if (st === 'thinking') return tr('Understanding context…', '正在理解上下文…');
   if (st === 'streaming') return tr('Reasoning & drafting note…', '正在推导与组织回答…');
   if (st === 'anchoring' || st === 'writing') return tr('Writing PDF annotation…', '正在写入 PDF 批注…');
+  if (task.error_msg === 'task_expired') return tr('Task expired. Submit a new selection.', '任务已过期，请重新选择并提交。');
   if (st === 'error') return tr(`AI note failed: ${task.error_msg || 'error'}`, `AI 批注失败：${task.error_msg || '未知错误'}`);
   if (st === 'expired') return tr('AI task timed out', 'AI 任务已超时');
   if (st === 'cancelled') return tr('Cancelled', '已取消');
@@ -135,7 +136,8 @@ export function renderAiPill() {
   if (text) text.textContent = stageLabel(task);
 
   if (btnRetry) {
-    btnRetry.classList.toggle('hidden', !isError || task.stalled || isDocumentChangedTask(task) || lastLaunchPayload?.taskId !== task.id);
+    btnRetry.classList.toggle('hidden', !isError || task.stalled || isDocumentChangedTask(task)
+      || task.error_msg === 'task_expired' || lastLaunchPayload?.taskId !== task.id);
     btnRetry.textContent = lastLaunchPayload?.recipient
       ? tr(`Retry via ${lastLaunchPayload.recipient}`, `重试直连 ${lastLaunchPayload.recipient}`)
       : tr('Retry', '重试');

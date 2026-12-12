@@ -2129,6 +2129,33 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             self.assertEqual(self.store.mirror_status(did), status)
             self.assertEqual(self.store.notes_my_read(did), before)
 
+    def test_expired_mcp_snapshot_unavailable_before_cleanup(self) -> None:
+        did = self.doc_a["id"]
+        task = self.store.ai_task_create(did, "mcp", prompt="expired question", anchor_page=1)["task"]
+        conn = self.db.connect_rw(self.store.DB_FILE)
+        try:
+            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (task["id"],))
+        finally:
+            conn.close()
+        with self.assertRaisesRegex(self.store.PdfError, "expired"):
+            self.srv.pdf_current(task_id=task["id"], include_capture=False)
+        self.assertEqual(self.store.ai_task_get(task["id"])["status"], "queued")
+        self.store.ai_task_expire_stale()
+        with self.assertRaisesRegex(self.store.PdfError, "expired"):
+            self.store.ai_task_create(did, "mcp", retry_of=task["id"])
+
+    def test_missing_frozen_image_does_not_shift_other_images(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]
+        self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)
+        task = self.store.ai_task_create(did, "mcp", prompt="compare figures")["task"]
+        handoff = self.store.tray_handoff(did)["handoff_id"]
+        (self.notes_dir / first["image_rel"]).unlink()
+        for ref in ({"task_id": task["id"]}, {"handoff_id": handoff}):
+            with self.assertRaisesRegex(self.store.PdfError, "capture"):
+                self.srv.pdf_current(**ref)
+            self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
+
     def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:
         did = self.doc_a["id"]
         original = self.store.markdown_path(self.doc_a)

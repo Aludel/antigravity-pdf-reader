@@ -2162,6 +2162,8 @@ def ai_task_create(
                         or prior["execution_mode"] != ex_mode or prior["target_mode"] != tgt_mode
                         or prior["source_fp"] != expected_fp or prior["error_msg"] == "document_changed"):
                     raise PdfError("Cannot retry this task")
+                if prior["expires_at"] is not None and prior["expires_at"] <= int(time.time()):
+                    raise PdfError("Cannot retry an expired task. Submit a new selection.")
                 snap = prior["snapshot"]
                 prompt = prior["prompt"]
                 for entry in snap["tray_items"]:
