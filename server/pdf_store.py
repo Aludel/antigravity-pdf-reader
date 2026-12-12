@@ -2560,7 +2560,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
                 conn = _open_ro()
                 if conn is not None:
                     stack.callback(conn.close)
-                if conn is None or pdf_db.check_schema_version_ro(conn) == "3.1":
+                if conn is None or not pdf_db.has_knowledge_schema_ro(conn):
                     return {"ok": True, "nodes": [], "edges": [], "revision": 0}
                 return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
         with contextlib.closing(_open_rw()) as conn:

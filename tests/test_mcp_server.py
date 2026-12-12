@@ -2283,11 +2283,15 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         try:
             for table in ("knowledge_links", "knowledge_nodes", "knowledge_graphs"):
                 conn.execute("DROP TABLE " + table)
-            conn.execute("UPDATE schema_meta SET value='3.1' WHERE key='schema_version'")
+            params = {"doc": did, "fp": self.doc_a["fp"], "op": "read"}
+            for version in ("3.1", "3.0"):
+                with self.subTest(version=version):
+                    conn.execute("UPDATE schema_meta SET value=? WHERE key='schema_version'", (version,))
+                    self.assertEqual(self.store._dispatch_rpc("knowledge", params),
+                                     {"ok": True, "nodes": [], "edges": [], "revision": 0})
+                    self.assertEqual(self.db.check_schema_version_ro(conn), version)
         finally:
             conn.close()
-        params = {"doc": did, "fp": self.doc_a["fp"], "op": "read"}
-        self.assertEqual(self.store._dispatch_rpc("knowledge", params)["nodes"], [])
         added = self.store._dispatch_rpc("knowledge", {**params, "op": "add", "name": "Alpha",
                                                         "page": 1, "revision": 0})
         self.assertEqual(added["revision"], 1)

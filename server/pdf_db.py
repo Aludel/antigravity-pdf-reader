@@ -439,6 +439,11 @@ def check_schema_version_ro(conn: sqlite3.Connection) -> str | None:
     return ver
 
 
+def has_knowledge_schema_ro(conn: sqlite3.Connection) -> bool:
+    version = check_schema_version_ro(conn)
+    return (_parse_version(version) or ()) >= (3, 2)
+
+
 def is_migrated_ro(conn: sqlite3.Connection) -> bool:
     """Return True if the DB has a valid schema version and completed v2 migration."""
     ver = check_schema_version_ro(conn)

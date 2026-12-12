@@ -330,7 +330,10 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.click('.kg-save');
   await page.locator('.kg-details h2').filter({ hasText: 'Gradient descent' }).waitFor();
   await page.click('.kg-lookup');
-  await page.click('.kg-hit');
+  await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
+  await page.evaluate(() => window.__pdfReaderBridge.goToPage(2));
+  await page.waitForFunction(() => window.__pdfReaderBridge.page === 2);
+  await page.locator('.kg-hit').filter({ hasText: 'p.1' }).click();
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 1);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
