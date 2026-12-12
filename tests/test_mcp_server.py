@@ -1016,6 +1016,19 @@ class TestMcpEndToEnd(unittest.TestCase):
                 open_in="none",
             )
 
+    def test_vision_fallback_is_cached_by_language(self) -> None:
+        import subprocess
+
+        response = subprocess.CompletedProcess([], 0, stdout='{"text":"ATTENTION","blocks":[]}')
+        timeout = subprocess.TimeoutExpired("vision", 15)
+        with patch.object(self.ocr_mod, "_preferred_fallbacks", set()), patch.object(
+            self.ocr_mod, "_run_vision_cli", side_effect=[timeout, response, response, response]
+        ) as run:
+            for lang in ("en-US", "en-US", "zh-Hans,en-US"):
+                result = self.ocr_mod._ocr_single_png(Path("vision"), b"png", lang)
+                self.assertEqual(result["text"], "ATTENTION")
+            self.assertEqual([call.args[3] for call in run.call_args_list], ["default", "fast", "fast", "default"])
+
     def test_pdf_ocr_non_macos_graceful_error_and_macos_smoke(self) -> None:
         scanned_pdf = _build_scanned_pdf(self.base / "scanned.pdf")
         doc_id = self.srv.pdf_open(path=str(scanned_pdf), page=1, launch_browser=False)["doc_id"]

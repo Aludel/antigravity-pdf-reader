@@ -63,8 +63,8 @@ guard let src = CGImageSourceCreateWithURL(imageUrl as CFURL, nil),
 }
 
 let request = VNRecognizeTextRequest()
-request.recognitionLevel = .accurate
-if mode == "compat" {
+request.recognitionLevel = mode == "fast" ? .fast : .accurate
+if mode == "compat" || mode == "fast" {
     request.revision = 2
     request.usesCPUOnly = true
     request.usesLanguageCorrection = false
@@ -160,7 +160,7 @@ def ensure_vision_binary() -> Path:
     return bin_path
 
 
-_prefer_compat_mode = False
+_preferred_fallbacks: set[str] = set()
 
 
 def _run_vision_cli(bin_path: Path, img_path: Path, lang: str, mode: str, timeout: int) -> subprocess.CompletedProcess[str]:
@@ -173,18 +173,22 @@ def _run_vision_cli(bin_path: Path, img_path: Path, lang: str, mode: str, timeou
 
 
 def _ocr_single_png(bin_path: Path, png_bytes: bytes, lang: str) -> dict[str, Any]:
-    global _prefer_compat_mode
     with tempfile.TemporaryDirectory() as td:
         img_path = Path(td) / "page.png"
         img_path.write_bytes(png_bytes)
-        if _prefer_compat_mode:
-            proc = _run_vision_cli(bin_path, img_path, lang, "compat", timeout=30)
-        else:
+        # The CPU-only accurate path can also time out on English pages.
+        # Cache successful fallbacks per language, never across languages.
+        language = lang.strip().lower()
+        fallback = "fast" if language in {"en", "en-us"} else "compat"
+        modes = [fallback] if language in _preferred_fallbacks else ["default", fallback]
+        for mode in modes:
             try:
-                proc = _run_vision_cli(bin_path, img_path, lang, "default", timeout=15)
-            except subprocess.TimeoutExpired:
-                _prefer_compat_mode = True
-                proc = _run_vision_cli(bin_path, img_path, lang, "compat", timeout=30)
+                proc = _run_vision_cli(bin_path, img_path, lang, mode, timeout=15 if mode == "default" else 30)
+                break
+            except subprocess.TimeoutExpired as exc:
+                if mode != "default":
+                    _preferred_fallbacks.discard(language)
+                    raise PdfError("macOS Vision OCR timed out. Try pdf_page_image or pdf_crop_image.") from exc
         if proc.returncode != 0:
             err_msg = (proc.stderr or proc.stdout or "Vision OCR execution failed").strip()
             raise PdfError(f"macOS Vision OCR error: {err_msg[:400]}")
@@ -194,6 +198,8 @@ def _ocr_single_png(bin_path: Path, png_bytes: bytes, lang: str) -> dict[str, An
             raise PdfError(f"Invalid JSON returned by Vision OCR helper: {exc}") from exc
         if not isinstance(payload, dict):
             raise PdfError("Unexpected OCR output structure")
+        if mode == fallback and payload.get("text"):
+            _preferred_fallbacks.add(language)
         return {
             "text": str(payload.get("text") or ""),
             "blocks": payload.get("blocks") if isinstance(payload.get("blocks"), list) else [],
