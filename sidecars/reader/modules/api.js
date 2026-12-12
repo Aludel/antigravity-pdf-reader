@@ -56,7 +56,9 @@ export const trayApi = {
   add: (doc, payload) => apiPost('/api/tray/add', { doc, ...payload }),
   update: (doc, id, patch) => apiPost('/api/tray/update', { doc, id, ...patch }),
   remove: (doc, id) => apiPost('/api/tray/remove', { doc, id }),
-  clear: (doc, onlySelected = false) => apiPost('/api/tray/clear', { doc, only_selected: onlySelected }),
+  clear: (doc, onlySelected, expectedSig) => apiPost('/api/tray/clear', {
+    doc, only_selected: onlySelected, expected_sig: expectedSig,
+  }),
   handoff: (doc, prompt = '', trayIds = undefined) => apiPost('/api/tray/handoff', {
     doc,
     prompt,
@@ -72,6 +74,7 @@ export const aiApi = {
 };
 
 export const notesMyApi = {
+  prepare: (doc) => apiPost('/api/export', { doc, format: 'markdown', open: 'none' }),
   read: (doc) => apiPost('/api/notes/my/read', { doc }),
   write: (doc, myNotes, baseVersion, expectedDraftVersion) => apiPost('/api/notes/my/write', {
     doc,

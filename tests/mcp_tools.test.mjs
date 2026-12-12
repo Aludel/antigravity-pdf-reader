@@ -413,8 +413,13 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       doc: doc.id,
       id: trayItem.id,
       selected: true,
+      expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.equal(trayUpdRes.status, 200, trayUpdRes.body);
+    const stale = await httpRequest(port, '/api/tray/update', headers, {
+      doc: doc.id, id: trayItem.id, selected: false, expected_sig: JSON.parse(trayAddRes.body).sig,
+    });
+    assert.match(stale.body, /tray changed/);
 
     const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
       doc: doc.id,
@@ -548,4 +553,39 @@ test('AI submission keeps its recipient and reuses the key on an ambiguous failu
   assert.ok(requests[0].idempotency_key);
   assert.equal(requests[1].idempotency_key, requests[0].idempotency_key);
   assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
+});
+
+test('late tray polls cannot undo a selection or resurrect removed items', async () => {
+  const { M1State, setDoc, setTray } = await import('../sidecars/reader/modules/state.js');
+  setDoc({ id: 'window-a' });
+  setTray([{ id: 'one', selected: false }], 'db:10');
+  assert.equal(setTray([{ id: 'one', selected: true }], 'db:9'), false);
+  assert.equal(M1State.trayItems[0].selected, false);
+  setTray([], 'db:11');
+  setTray([{ id: 'one' }], 'db:10');
+  assert.deepEqual(M1State.trayItems, []);
+  setDoc({ id: 'window-b' });
+  assert.equal(setTray([{ id: 'two' }], 'db:1'), true);
+});
+
+test('a completed MCP replay never copies a stale instruction or restarts polling', async (t) => {
+  const { M1State, setDoc } = await import('../sidecars/reader/modules/state.js');
+  const { aiApi } = await import('../sidecars/reader/modules/api.js');
+  const { startAiAnnotationTask } = await import('../sidecars/reader/modules/ai-annot.js');
+  const copies = [];
+  const focused = [];
+  globalThis.window = { __pdfReaderBridge: {
+    copyText: text => copies.push(text),
+    focusAnnotation: id => focused.push(id),
+  } };
+  t.after(() => { delete globalThis.window; });
+  setDoc({ id: 'replayed' });
+  t.mock.method(aiApi, 'annotate', async () => ({
+    execution_mode: 'mcp',
+    task: { id: 'tk_done', doc_id: 'replayed', execution_mode: 'mcp', status: 'done', result_note_id: 'n1' },
+  }));
+  await startAiAnnotationTask({ docId: 'replayed' });
+  assert.equal(M1State.activeTask, null);
+  assert.deepEqual(copies, []);
+  assert.deepEqual(focused, ['n1']);
 });

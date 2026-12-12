@@ -128,17 +128,45 @@ doc.save(sys.argv[1])
   await page.click('#area-tray');
   await page.waitForSelector('.tray-card img');
   await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
+  const expectedSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
+  const update = page.waitForRequest(req => req.url().endsWith('/api/tray/update'));
   await page.locator('.tray-cb').nth(1).uncheck();
+  assert.equal((await update).postDataJSON().expected_sig, expectedSig);
   await page.waitForSelector('#tray-clear-selected');
   await page.fill('#tray-prompt', 'Explain this area');
   await page.waitForSelector('#tray-direct');
+  // Simulate an embedded reader without clipboard permission.
+  let submissions = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/ai/annotate')) submissions++; });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('denied'); } } });
+    document.execCommand = () => false;
+  });
   await page.click('#tray-ai-note');
+  await page.waitForSelector('#prompt-copy:visible');
+  const manual = await page.inputValue('#prompt-copy-text');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#prompt-copy', { state: 'hidden' });
   await page.waitForSelector('.pr-task-anchor');
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
   await page.click('#tray-clear-selected');
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
   assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
+  assert.ok(manual.includes(`pdf_current(task_id="${taskId}")`));
+  assert.ok(manual.includes(`source_task_id="${taskId}"`));
+  // Reload must adopt the same queued task without creating or copying a new one.
+  await page.addInitScript(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied.push(text) } });
+  });
+  await page.reload();
+  await page.waitForSelector('#ai-status-copy:visible');
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id), taskId);
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+  await page.click('#ai-status-copy');
+  assert.deepEqual(await page.evaluate(() => window.copied), [manual]);
+  assert.equal(submissions, 1);
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -165,6 +193,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.locator('.tray-cb').check();
   await page.click('#tray-direct');
   await page.waitForSelector('#ai-preview:visible');
+  assert.equal(await page.isVisible('#ai-status-copy'), false);
   assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
   assert.equal(requests[0].stream, true);
   assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);

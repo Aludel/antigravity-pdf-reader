@@ -287,3 +287,34 @@ test('copy rechecks the original and draft, keeping temporary edits across exter
   assert.deepEqual(writes, ['my edits']);
   assert.equal(ui['ns-proposal'].readOnly, false);
 });
+
+test('review can recover a pending annotation even before its draft file was created', async () => {
+  let prepared = false;
+  const finish = deferred();
+  const events = [];
+  notesMyApi.read = async () => {
+    events.push('read');
+    return { my_notes: 'disk', markdown_pending: true,
+      ...(prepared && { draft_path: 'draft.md', draft_text: 'disk', proposed_md: 'recovered annotation' }) };
+  };
+  notesMyApi.prepare = async doc => {
+    assert.equal(doc, 'pending');
+    events.push('prepare');
+    await finish.promise;
+    prepared = true;
+  };
+  setDoc({ id: 'pending' });
+  await ui['ns-tab-book'].fire();
+  assert.equal(prepared, false);
+  assert.equal(bridge.markdownPending, true);
+  assert.match(status(), /Markdown pending/);
+  events.length = 0;
+  const review = ui['ns-confirm-btn'].fire();
+  await tick();
+  assert.deepEqual(events, ['read', 'prepare']);
+  finish.resolve();
+  await review;
+  assert.deepEqual(events, ['read', 'prepare', 'read']);
+  assert.equal(ui['ns-proposal'].value, 'recovered annotation');
+  ui['ns-merge-close'].fire();
+});

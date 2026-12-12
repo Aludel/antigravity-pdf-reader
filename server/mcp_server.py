@@ -618,8 +618,10 @@ def _read_tray_capture_png(image_rel: str) -> bytes | None:
         return None
 
 
-def _collect_tray_images(tray_items: list[dict[str, Any]]) -> list[Any]:
+def _collect_tray_images(tray_items: list[dict[str, Any]], *, frozen: bool = False) -> list[Any]:
     if not Image:
+        if frozen and any(str(it.get("image_rel") or "").strip() for it in tray_items):
+            raise PdfError("MCP capture support is unavailable. Request metadata with include_capture=False.")
         return []
     images: list[Any] = []
     for it in tray_items:
@@ -629,6 +631,9 @@ def _collect_tray_images(tray_items: list[dict[str, Any]]) -> list[Any]:
         if not rel:
             continue
         png = _read_tray_capture_png(rel)
+        if not png and frozen:
+            # Dropping one image would silently shift all following page associations.
+            raise PdfError("A submitted capture is unavailable. Re-select the material or request metadata only.")
         if png:
             images.append(Image(data=png, format="png"))
     return images
@@ -738,6 +743,8 @@ def pdf_current(
                 raise PdfError(f"AI task not found: {tid}")
             if task.get("execution_mode") != "mcp" or task.get("target_mode") != "pdf_annotation":
                 raise PdfError(f"ID '{tid}' is not an MCP pdf_annotation task")
+            if task.get("expires_at") is not None and int(time.time()) >= task["expires_at"]:
+                raise PdfError(f"AI task '{tid}' has expired")
             if task.get("status") in ("done", "error", "cancelled"):
                 raise PdfError(f"AI task '{tid}' is already in terminal state '{task.get('status')}'")
             snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
@@ -760,7 +767,7 @@ def pdf_current(
                 "created_at": task.get("created_at"),
             }
             if include_capture:
-                imgs = _collect_tray_images(snap_items)
+                imgs = _collect_tray_images(snap_items, frozen=True)
                 if imgs:
                     return [json.dumps(payload, ensure_ascii=False), *imgs]
             return payload
@@ -790,7 +797,7 @@ def pdf_current(
                 "created_at": handoff.get("created_at"),
             }
             if include_capture:
-                imgs = _collect_tray_images(snap_items)
+                imgs = _collect_tray_images(snap_items, frozen=True)
                 if imgs:
                     return [json.dumps(payload, ensure_ascii=False), *imgs]
             return payload
@@ -1511,7 +1518,7 @@ def pdf_add_note(
                 "task_status": "done",
                 "warning": None,
                 **(markdown_status(tdoc) if tdoc else {"notes_markdown": None}),
-                "markdown_pending": bool(res.get("markdown_pending")),
+                **{key: res[key] for key in ("markdown_pending", "markdown_revision") if key in res},
             }
 
         d = resolve_doc(doc)

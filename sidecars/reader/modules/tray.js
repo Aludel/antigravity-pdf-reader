@@ -11,6 +11,7 @@ const thumbCache = new Map();
 let initialized = false;
 let busy = false;
 let launching = false;
+let manualCopyCurrent = null;
 
 function getBridge() {
   return window.__pdfReaderBridge || null;
@@ -21,13 +22,29 @@ function toast(msg) {
   if (b && typeof b.toast === 'function') b.toast(msg);
 }
 
-function copyText(text) {
-  const b = getBridge();
-  if (b && typeof b.copyText === 'function') return b.copyText(text);
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    return navigator.clipboard.writeText(text).catch(() => {});
-  }
-  return Promise.resolve();
+export async function copyChatPrompt(text, current, success) {
+  if (!current()) return;
+  let copied = false;
+  try {
+    const b = getBridge();
+    if (b?.copyText) copied = await b.copyText(text, true);
+    else {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    }
+  } catch {}
+  if (!current()) return;
+  if (copied) return toast(success);
+  const dialog = document.getElementById('prompt-copy');
+  const field = document.getElementById('prompt-copy-text');
+  document.getElementById('prompt-copy-title').textContent = tr(
+    'Copy these instructions into your chat', '请手动复制以下指令到对话中',
+  );
+  document.getElementById('prompt-copy-close').textContent = tr('Close', '关闭');
+  manualCopyCurrent = current;
+  field.value = text;
+  if (!dialog.open) dialog.showModal();
+  field.select();
 }
 
 function revokeUnusedThumbs(items) {
@@ -133,12 +150,13 @@ export function renderTray() {
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.update(docId, item.id, { selected });
+        const res = await trayApi.update(docId, item.id, { selected, expected_sig: M1State.traySig });
         if (!M1State.doc || M1State.doc.id !== docId) return;
-        const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected } : x));
-        setTray(next, res.sig);
+        setTray(res.items, res.sig);
       } catch (err) {
+        if (M1State.doc?.id !== docId) return;
         toast(err.message || String(err));
+        await refreshTray(docId);
       } finally {
         busy = false;
         renderTray();
@@ -183,7 +201,7 @@ export function renderTray() {
       try {
         const res = await trayApi.remove(docId, item.id);
         if (!M1State.doc || M1State.doc.id !== docId) return;
-        setTray(M1State.trayItems.filter((x) => x.id !== item.id), res.sig);
+        setTray(res.items, res.sig);
       } catch (err) {
         toast(err.message || String(err));
       } finally {
@@ -283,7 +301,8 @@ async function handleSendToChat() {
   renderTray();
   try {
     const prompt = M1State.trayPrompt.trim();
-    const res = await trayApi.handoff(M1State.doc.id, prompt, selected.map((it) => it.id));
+    const docId = M1State.doc.id;
+    const res = await trayApi.handoff(docId, prompt, selected.map((it) => it.id));
     const handoffId = res.handoff_id;
     const hint = prompt
       ? `${prompt}\n\n[pdf_current handoff_id="${handoffId}"]`
@@ -291,8 +310,7 @@ async function handleSendToChat() {
         `Please review my ${selected.length} PDF capture(s) using pdf_current(handoff_id="${handoffId}").`,
         `请调用 pdf_current(handoff_id="${handoffId}") 查看我刚截取的 ${selected.length} 处 PDF 内容并解答。`,
       );
-    await copyText(hint);
-    toast(tr(
+    await copyChatPrompt(hint, () => M1State.doc?.id === docId, tr(
       `Ready for chat (${selected.length} items) — handoff prompt copied`,
       `已生成对话快照（${selected.length} 项），提示词已复制，直接粘贴到对话即可`,
     ));
@@ -335,15 +353,16 @@ async function handleClearTray(onlySelected) {
   busy = true;
   renderTray();
   try {
-    const res = await trayApi.clear(docId, onlySelected);
+    const res = await trayApi.clear(docId, onlySelected, M1State.traySig);
     if (M1State.doc && M1State.doc.id === docId) {
-      const remaining = onlySelected ? M1State.trayItems.filter(it => it.selected === false) : [];
-      if (!remaining.length) setTrayPrompt('');
-      setTray(remaining, res.sig || '0:0');
+      if (!setTray(res.items, res.sig)) return;
+      if (!res.items.length) setTrayPrompt('');
       getBridge()?.reportState?.();
     }
   } catch (err) {
+    if (M1State.doc?.id !== docId) return;
     toast(err.message || String(err));
+    await refreshTray(docId);
   } finally {
     busy = false;
     renderTray();
@@ -387,12 +406,22 @@ export function initTray() {
     });
   }
 
+  const promptDialog = document.getElementById('prompt-copy');
+  promptDialog?.addEventListener('close', () => {
+    if (promptDialog.open) return;
+    manualCopyCurrent = null;
+    document.getElementById('prompt-copy-text').value = '';
+  });
+  on('state:active-task', () => {
+    if (manualCopyCurrent && !manualCopyCurrent()) promptDialog?.close();
+  });
   on('ai:launching', (value) => { launching = value; renderTray(); });
   on('state:tray', renderTray);
   on('state:lang', renderTray);
   on('state:ai-config', renderTray);
   on('state:doc', ({ doc, changed }) => {
     renderTray();
+    if (changed) promptDialog?.close();
     if (changed && doc && doc.id) refreshTray(doc.id);
   });
   on('tray:add-request', (payload) => addToTray(payload));

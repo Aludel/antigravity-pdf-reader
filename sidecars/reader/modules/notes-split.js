@@ -133,6 +133,11 @@ function renderPagePicker() {
   picker.value = NS.pageNoteId || '';
 }
 
+function bookSaveStatus() {
+  if (NS.hasDraft) return 'draft';
+  return bridge()?.markdownPending ? 'pending' : 'synced';
+}
+
 function setSyncStatus(status) {
   NS.syncStatus = status;
   renderStatusBar();
@@ -355,7 +360,7 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
     NS.diskVersion = NS.bookVersion;
     NS.diskText = String(res.my_notes || '');
     NS.hasDraft = Boolean(res.draft_path && typeof res.draft_text === 'string');
-    if (bridge()) bridge().markdownPending = NS.hasDraft;
+    if (bridge()) bridge().markdownPending = NS.hasDraft || Boolean(res.markdown_pending);
     const recoverDraft = NS.hasDraft && (!discard || NS.externalConflict?.reason === 'stale_draft_version');
     NS.bookText = recoverDraft ? res.draft_text : NS.diskText;
     // A recovered draft must still compare against its original disk version.
@@ -369,7 +374,7 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
     if (NS.tab === 'book') {
       const ta = $('ns-textarea');
       if (ta && ta.value !== NS.bookText) ta.value = NS.bookText;
-      NS.syncStatus = external && changed ? 'external' : NS.hasDraft ? 'draft' : 'synced';
+      NS.syncStatus = external && changed ? 'external' : bookSaveStatus();
     }
     syncTabsAndModesUi();
     return true;
@@ -422,7 +427,7 @@ async function writeBookSnapshot(force) {
   NS.bookVersion = res.markdown_pending ? version : res.my_notes_version;
   NS.draftVersion = res.draft_version;
   NS.hasDraft = Boolean(res.draft_path);
-  if (bridge()) bridge().markdownPending = NS.hasDraft;
+  if (bridge()) bridge().markdownPending = NS.hasDraft || Boolean(res.markdown_pending);
   NS.diskText = NS.hasDraft ? res.external_my_notes : text;
   NS.diskVersion = res.my_notes_version;
   if (res.md_sig) M1State.mdSig = res.md_sig;
@@ -463,7 +468,7 @@ function saveNotes(options = {}) {
     if (ok && NS.tab === 'page' && !NS.pageDirty) {
       loadPageNoteIntoEditor();
     } else {
-      NS.syncStatus = NS.externalConflict ? 'conflict' : !ok ? 'error' : NS.hasDraft ? 'draft' : 'synced';
+      NS.syncStatus = NS.externalConflict ? 'conflict' : !ok ? 'error' : bookSaveStatus();
       syncTabsAndModesUi();
     }
     return ok;
@@ -554,7 +559,7 @@ async function switchTab(target, noteId = null) {
   } else {
     if (ta) ta.value = NS.bookText;
     if (!NS.bookDirty && !NS.externalConflict && !NS.saving) {
-      NS.syncStatus = !NS.bookLoaded ? 'idle' : NS.hasDraft ? 'draft' : 'synced';
+      NS.syncStatus = !NS.bookLoaded ? 'idle' : bookSaveStatus();
     }
     syncTabsAndModesUi();
     if (!NS.bookLoaded) await loadBookNotes(NS.docId);
@@ -737,8 +742,16 @@ function bindMergeDialog() {
     const docId = NS.docId;
     if (dialog.open || !await flushNotes() || docId !== NS.docId) return;
     try {
-      const res = await notesMyApi.read(docId);
-      if (docId !== NS.docId || !NS.open || NS.pageDirty || NS.bookDirty || dialog.open) return;
+      const current = () => docId === NS.docId && NS.open && !NS.pageDirty && !NS.bookDirty && !dialog.open;
+      let res = await notesMyApi.read(docId);
+      if (!current()) return;
+      if (res.markdown_unpublished || (!res.draft_path && res.markdown_pending)) {
+        // Retry a failed publication only when the user requests review.
+        await notesMyApi.prepare(docId);
+        if (!current()) return;
+        res = await notesMyApi.read(docId);
+        if (!current()) return;
+      }
       if (!res.draft_path || !res.proposed_md) {
         await loadBookNotes(docId);
         toast(tr('No working draft to merge.', '当前没有待合并的草稿。'));

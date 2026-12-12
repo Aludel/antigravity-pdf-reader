@@ -116,6 +116,7 @@
             <div id="ai-preview" class="ai-preview hidden" aria-live="off" dir="auto"></div>
             <span id="ai-status-dot" class="ai-status-dot" aria-hidden="true"></span>
             <span id="ai-status-text" class="ai-status-text"></span>
+            <button id="ai-status-copy" type="button" class="pill-act hidden">Copy instructions</button>
             <button id="ai-status-retry" type="button" class="pill-act hidden">Retry</button>
             <button id="ai-status-cancel" type="button" class="pill-x" title="Cancel AI task" aria-label="Cancel AI task">×</button>
           </div>
@@ -335,6 +336,12 @@
 
         <div id="toast" class="toast hidden"></div>
       </div>
+
+      <dialog id="prompt-copy" aria-labelledby="prompt-copy-title">
+        <h2 id="prompt-copy-title"></h2>
+        <textarea id="prompt-copy-text" aria-labelledby="prompt-copy-title" readonly spellcheck="false" dir="auto"></textarea>
+        <form method="dialog"><button id="prompt-copy-close" class="primary-btn small">Close</button></form>
+      </dialog>
 
       <!-- ===== draggable split resizer & half-screen Typora-like notes panel ===== -->
       <dialog id="ns-merge" aria-labelledby="ns-merge-title">

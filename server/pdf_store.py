@@ -899,7 +899,7 @@ def count_items(items: list[dict]) -> dict:
     return counts
 
 
-def mirror_status(doc_id: str) -> dict:
+def _mirror_file_status(doc_id: str) -> dict:
     if not DOC_ID_RE.fullmatch(doc_id):
         return {}
     status = read_json(DATA_DIR / "mirror" / f"{doc_id}.json", {})
@@ -907,6 +907,19 @@ def mirror_status(doc_id: str) -> dict:
         return {}
     return {"markdown_revision": status["markdown_revision"],
             "markdown_pending": bool(status.get("markdown_pending"))}
+
+
+def mirror_status(doc_id: str) -> dict:
+    status = _mirror_file_status(doc_id)
+    if DOC_ID_RE.fullmatch(doc_id) and not status.get("markdown_pending"):
+        conn = _open_ro()
+        if conn is not None:
+            try:
+                if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
+                    status["markdown_pending"] = True
+            finally:
+                conn.close()
+    return status
 
 
 def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
@@ -1165,7 +1178,7 @@ def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
                     "UPDATE annotations SET rects_json = ?, anchor_fp = ?, updated_at = ? WHERE doc_id = ? AND id = ?",
                     (json.dumps(geometry, ensure_ascii=False), fp, local_iso(), doc_id, item_id),
                 )
-                pdf_db._bump_items_version_tx(conn, doc_id)
+                pdf_db._bump_items_version_tx(conn, doc_id, markdown_changed=False)
                 conn.execute("COMMIT")
                 return True
             except BaseException:
@@ -1520,7 +1533,7 @@ def _save_merge_draft(conn, doc: dict, version: int, text: str, base: str, rende
 
 def _record_mirror_status(doc_id: str, pending: bool) -> dict:
     """Called under the same per-book lock as Markdown publication."""
-    status = {"markdown_revision": mirror_status(doc_id).get("markdown_revision", 0) + 1,
+    status = {"markdown_revision": _mirror_file_status(doc_id).get("markdown_revision", 0) + 1,
               "markdown_pending": pending}
     write_json_atomic(DATA_DIR / "mirror" / f"{doc_id}.json", status)
     return status
@@ -1534,16 +1547,18 @@ def write_markdown(
     doc = get_doc(doc_id)
     if not doc:
         return None
-    with _md_doc_lock(doc_id):
+    with _md_doc_lock(doc_id), contextlib.closing(_open_rw()) as conn:
+        version = pdf_db.pending_markdown_ro(conn, doc_id)
         pending = True
         try:
-            result = _publish_markdown(doc, now, rebuild)
+            result = _publish_markdown(conn, doc, now, rebuild or version is not None)
             pending = bool(result and result.parent == DRAFTS_DIR)
-            return result
         finally:
             status = _record_mirror_status(doc_id, pending)
             if sync is not None:
                 sync.update(status)
+        pdf_db.acknowledge_markdown_rw(conn, doc_id, version)
+        return result
 
 
 def create_markdown(md: Path, rendered: str) -> bool:
@@ -1587,47 +1602,43 @@ def _recover_staged_draft(row: dict, existing: str | None) -> dict:
     return {**row, "draft_path": str(DRAFTS_DIR / f"{row['doc_id']}.md")}
 
 
-def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool) -> Path | None:
+def _publish_markdown(conn: sqlite3.Connection, doc: dict, now: dt.datetime | None, rebuild: bool) -> Path | None:
     doc_id = doc["id"]
-    items = load_items(doc_id)
+    items = pdf_db.load_items_ro(conn, doc_id)
     md = markdown_path(doc)
     draft = DRAFTS_DIR / f"{doc_id}.md"
-    conn = _open_rw()
-    try:
+    existing, _ = _read_original(md)
+    row = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, doc_id), existing)
+    if existing is None and not row["draft_path"]:
+        if not items:
+            return None
+        if create_markdown(md, render_markdown(doc, items, "", now)):
+            return md
+        # Another writer may have created the file after our read.
         existing, _ = _read_original(md)
-        row = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, doc_id), existing)
-        if existing is None and not row["draft_path"]:
-            if not items:
-                return None
-            if create_markdown(md, render_markdown(doc, items, "", now)):
-                return md
-            # Another writer may have created the file after our read.
-            existing, _ = _read_original(md)
-        elif not rebuild:
-            if not row["draft_path"]:
-                return md
-            proposal = _draft_proposal(doc, items, row, existing)
-            if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
-                _write_working_draft_file(doc_id, proposal)
-            return draft
-
-        user = extract_user_section(existing or "") or ""
-        text = row["draft_text"] if row["draft_text"] is not None else user
-        base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user)
-        rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
-        _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+    elif not rebuild and row["draft_path"]:
+        proposal = _draft_proposal(doc, items, row, existing)
+        if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
+            _write_working_draft_file(doc_id, proposal)
         return draft
-    finally:
-        conn.close()
+    elif not rebuild and not _mirror_file_status(doc_id).get("markdown_pending"):
+        return md
+
+    # A previous publication can fail after the annotation commit but
+    # before a draft row exists. Rebuild from SQLite on the next export.
+    user = extract_user_section(existing or "") or ""
+    text = row["draft_text"] if row["draft_text"] is not None else user
+    base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user)
+    rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
+    _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+    return draft
 
 
 def notes_my_read(doc_id: str) -> dict:
     """Pure read-only lookup of `My Notes`, full Markdown preview, and any pending working draft."""
     doc = _require_doc(doc_id)
     md = markdown_path(doc)
-    items = load_items(doc["id"])
     existing, md_sig = _read_original(md)
-    full_md = existing if existing is not None else render_markdown(doc, items, "")
     ext = extract_user_section(existing) if existing is not None else ""
     markers_missing = ext is None
     my_notes = ext or ""
@@ -1640,12 +1651,21 @@ def notes_my_read(doc_id: str) -> dict:
         "draft_path": "",
         "updated_at": "",
     }
+    unpublished = False
     conn = _open_ro()
     if conn is not None:
         try:
+            # The displayed annotations and the version used to clear the
+            # proposal must come from the same SQLite read snapshot.
+            conn.execute("BEGIN")
+            items = pdf_db.load_items_ro(conn, doc["id"])
             draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
+            unpublished = pdf_db.pending_markdown_ro(conn, doc["id"]) is not None
         finally:
             conn.close()
+    else:
+        items = load_items(doc["id"])
+    full_md = existing if existing is not None else render_markdown(doc, items, "")
     draft = _recover_staged_draft(draft, existing)
     draft_text = draft["draft_text"]
     draft_path = str(draft["draft_path"] or "")
@@ -1653,6 +1673,8 @@ def notes_my_read(doc_id: str) -> dict:
     if draft_path and draft_text is not None:
         proposed = _draft_proposal(doc, items, draft, full_md)
     return {
+        **_mirror_file_status(doc["id"]),
+        **({"markdown_pending": True, "markdown_unpublished": True} if unpublished else {}),
         "original_exists": existing is not None,
         "proposed_md": proposed,
         "proposed_hash": md_content_hash(proposed) if proposed else "",
@@ -1742,6 +1764,7 @@ def notes_my_write(
 
             if cur["draft_version"] != exp_draft:
                 return stale(cur)
+            version = pdf_db.pending_markdown_ro(conn, did)
             items = pdf_db.load_items_ro(conn, did)
             if existing is None and not cur["draft_path"] and base_ver == my_notes_version(""):
                 rendered = render_markdown(doc, items, new_notes)
@@ -1754,6 +1777,7 @@ def notes_my_write(
                     if not ok:
                         return stale(cleared)
                     status = _record_mirror_status(did, False)
+                    pdf_db.acknowledge_markdown_rw(conn, did, version)
                     sig = stat_sig(md)
                     return {
                         "ok": True, "conflict": False, **status,
@@ -1769,6 +1793,7 @@ def notes_my_write(
             proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
             row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
             status = _record_mirror_status(did, True)
+            pdf_db.acknowledge_markdown_rw(conn, did, version)
             changed = base_ver != current_ver or extracted is None
             return {
                 "ok": not changed, "conflict": changed, **status,
@@ -1808,8 +1833,10 @@ def notes_my_confirm(
             if exp_draft != int(cur_draft["draft_version"]):
                 return {"ok": False, "conflict": True, "reason": "stale_draft_version",
                         "draft_version": int(cur_draft["draft_version"])}
-            if cur_draft["draft_path"] and merged_text is None:
+            version = pdf_db.pending_markdown_ro(conn, did)
+            if cur_draft["draft_path"] and (merged_text is None or version is not None):
                 # Hash-only clients cannot confirm the original disk hash in place of the draft.
+                # An interrupted publication can also leave new items at the old draft version.
                 if exp_hash != notes_my_read(did)["proposed_hash"]:
                     return {"ok": False, "conflict": True, "reason": "md_hash_mismatch",
                             "draft_version": exp_draft}
@@ -1841,6 +1868,8 @@ def notes_my_confirm(
                         "draft_version": updated["draft_version"], "markdown_pending": True}
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             _record_mirror_status(did, False)
+            if cur_draft["draft_path"]:
+                pdf_db.acknowledge_markdown_rw(conn, did, version)
             return {
                 "ok": True,
                 "conflict": False,
@@ -1873,6 +1902,7 @@ def tray_list(doc_id: str, selected_only: bool = False) -> dict:
     conn = _open_ro()
     if conn is not None:
         try:
+            conn.execute("BEGIN")
             items = pdf_db.list_tray_ro(conn, doc_id, selected_only=selected_only)
             sig = pdf_db.tray_sig_ro(conn, doc_id)
             return {"items": items, "sig": sig}
@@ -1976,12 +2006,15 @@ def tray_add(
             raise
 
 
-def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_order: int | None = None) -> dict:
+def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_order: int | None = None,
+                expected_sig: str | None = None) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        item, sig = pdf_db.tray_update_rw(conn, doc["id"], str(item_id or ""), selected=selected, sort_order=sort_order)
-        return {"item": item, "sig": sig}
+        item, items, sig = pdf_db.tray_update_rw(
+            conn, doc["id"], str(item_id or ""), selected=selected, sort_order=sort_order, expected_sig=expected_sig,
+        )
+        return {"item": item, "items": items, "sig": sig}
     finally:
         conn.close()
 
@@ -1990,18 +2023,20 @@ def tray_remove(doc_id: str, item_id: str) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        ok, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""))
-        return {"ok": ok, "sig": sig}
+        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""))
+        return {"ok": ok, "items": items, "sig": sig}
     finally:
         conn.close()
 
 
-def tray_clear(doc_id: str, only_selected: bool = False) -> dict:
+def tray_clear(doc_id: str, only_selected: bool = False, expected_sig: str | None = None) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        removed, sig = pdf_db.tray_clear_rw(conn, doc["id"], only_selected=bool(only_selected))
-        return {"removed": removed, "sig": sig}
+        removed, items, sig = pdf_db.tray_clear_rw(
+            conn, doc["id"], only_selected=bool(only_selected), expected_sig=expected_sig,
+        )
+        return {"removed": removed, "items": items, "sig": sig}
     finally:
         conn.close()
 
@@ -2147,6 +2182,11 @@ def ai_task_create(
             if idempotency_key:
                 existing = pdf_db.get_ai_task_ro(conn, task_id)
                 if existing:
+                    if (existing["status"] not in pdf_db.TERMINAL_TASK_STATUSES
+                            and existing["expires_at"] is not None and existing["expires_at"] <= int(time.time())):
+                        # Return the terminal state so the reader retires the old key
+                        # without copying instructions or starting another task.
+                        existing, _ = pdf_db.ai_task_fail_rw(conn, task_id, "task_expired")
                     return {"task": existing, "replayed": True}
             if retry_of:
                 prior = pdf_db.get_ai_task_ro(conn, str(retry_of))
@@ -2154,6 +2194,8 @@ def ai_task_create(
                         or prior["execution_mode"] != ex_mode or prior["target_mode"] != tgt_mode
                         or prior["source_fp"] != expected_fp or prior["error_msg"] == "document_changed"):
                     raise PdfError("Cannot retry this task")
+                if prior["expires_at"] is not None and prior["expires_at"] <= int(time.time()):
+                    raise PdfError("Cannot retry an expired task. Submit a new selection.")
                 snap = prior["snapshot"]
                 prompt = prior["prompt"]
                 for entry in snap["tray_items"]:
@@ -2374,7 +2416,12 @@ def ai_task_complete(
     if result.get("ok"):
         task_doc_id = str((result.get("task") or {}).get("doc_id") or "")
         if task_doc_id:
-            after_items_changed(task_doc_id, result)
+            if result.get("already_done"):
+                # A lost response can be retried after the user has merged.
+                # Returning the previous note must not create another proposal.
+                result.update(mirror_status(task_doc_id))
+            else:
+                after_items_changed(task_doc_id, result)
     return result
 
 
@@ -2613,6 +2660,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             str(p.get("doc") or ""),
             str(p.get("id") or ""),
             selected=p["selected"] if "selected" in p else None,
+            expected_sig=p.get("expected_sig"),
             sort_order=int(p["sort_order"]) if "sort_order" in p and p["sort_order"] is not None else None,
         )
 
@@ -2620,7 +2668,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         return tray_remove(str(p.get("doc") or ""), str(p.get("id") or ""))
 
     if method == "tray_clear":
-        return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)))
+        return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)),
+                          expected_sig=p.get("expected_sig"))
 
     if method == "tray_handoff":
         return tray_handoff(
