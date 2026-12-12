@@ -160,6 +160,19 @@ doc.save(sys.argv[1])
   assert.equal(readdirSync(notes).some(n => n.endsWith('.pdf')), false);
   await page.click('#btn-more');
   await page.click('#mi-export-pdf');
+  // A poll can update the registered edition while the old PDF is still visible.
+  const savedFp = await page.evaluate(() => {
+    const doc = window.__pdfReaderBridge.doc;
+    const fp = doc.fp;
+    doc.fp = 'changed-during-confirmation';
+    return fp;
+  });
+  await page.click('#pdf-export-confirm');
+  await page.locator('#toast').filter({ hasText: /PDF changed|PDF 已换版/ }).waitFor();
+  assert.equal(readdirSync(notes).some(n => n.endsWith('.pdf')), false);
+  await page.evaluate(fp => { window.__pdfReaderBridge.doc.fp = fp; }, savedFp);
+  await page.click('#btn-more');
+  await page.click('#mi-export-pdf');
   await page.uncheck('#pdf-export [name=include_page_notes]');
   await page.route('**/api/export', async route => {
     const body = route.request().postDataJSON();

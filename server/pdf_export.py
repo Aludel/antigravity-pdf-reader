@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 from pathlib import Path
 
 import pdf_appendix
@@ -49,8 +50,6 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
     offsets = {}
     for item, ai in selected:
         pno = int(item.get("page") or 1)
-        if not 1 <= pno <= pdf.page_count:
-            raise PdfError(f"Cannot export annotation on missing page {pno}. Reopen the PDF.")
         page = pdf[pno - 1]
         w, h = page.rect.width, page.rect.height
         # Reader rectangles use the displayed page. PyMuPDF writes in unrotated coordinates.
@@ -102,19 +101,38 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
             annot.update()
 
 
-def _save_copy(pdf, dest: Path, custom: bool) -> Path:
+def _destination_version(path: Path):
+    try:
+        return _source_version(path)
+    except FileNotFoundError:
+        return None
+
+
+def _check_deadline(deadline_ms):
+    if deadline_ms is not None and time.time_ns() // 1_000_000 >= deadline_ms:
+        raise PdfError("PDF export timed out. No copy was published.")
+
+
+def _save_copy(pdf, dest: Path, custom: bool, expected, check_publish) -> Path:
+    check_publish()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".pdf", delete=False) as handle:
         tmp = Path(handle.name)
     try:
         pdf.save(str(tmp), garbage=3, deflate=True)
         if custom:
-            os.replace(tmp, dest)
+            # Serialize the compare-and-replace across reader and MCP processes.
+            with pdf_store.FileLock(dest.with_name("." + dest.name)):
+                if _destination_version(dest) != expected:
+                    raise PdfError("PDF destination changed during export. Choose another output_path.")
+                check_publish()
+                os.replace(tmp, dest)
             return dest
         # Keep earlier exports (including exports of other books with the same name).
         candidate = dest
         n = 1
         while True:
+            check_publish()
             try:
                 os.link(tmp, candidate)
                 return candidate
@@ -127,8 +145,9 @@ def _save_copy(pdf, dest: Path, custom: bool) -> Path:
                                                  suffix=".pdf", delete=False) as reserved:
                     candidate = Path(reserved.name)
                 try:
+                    check_publish()
                     os.replace(tmp, candidate)
-                except OSError:
+                except (OSError, PdfError):
                     candidate.unlink(missing_ok=True)
                     raise
                 return candidate
@@ -138,10 +157,12 @@ def _save_copy(pdf, dest: Path, custom: bool) -> Path:
 
 def _source_version(src: Path) -> tuple:
     stat = src.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None = None) -> dict:
+def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None = None,
+                         *, deadline_ms: int | None = None) -> dict:
+    _check_deadline(deadline_ms)
     if options is None:
         options = {}
     if not isinstance(options, dict) or any(k not in DEFAULTS or type(v) is not bool for k, v in options.items()):
@@ -151,8 +172,6 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
     if not src.is_file():
         raise PdfError("Source PDF missing. Reopen it before exporting.")
     version = _source_version(src)
-    if doc.get("fp") and pdf_store.fingerprint(str(src)) != doc["fp"]:
-        raise PdfError("Source PDF missing or changed. Reopen it before exporting.")
     custom = bool(output_path.strip())
     if custom:
         dest = Path(pdf_store.normalize_input_path(output_path))
@@ -163,17 +182,32 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
         raise PdfError("Refusing to overwrite the source PDF. Provide a different output_path.")
     if dest.suffix.lower() != ".pdf":
         raise PdfError("PDF output_path must end in .pdf")
+    expected = _destination_version(dest) if custom else None
+    if doc.get("fp") and pdf_store.fingerprint(str(src)) != doc["fp"]:
+        raise PdfError("Source PDF missing or changed. Reopen it before exporting.")
+
+    def check_publish():
+        _check_deadline(deadline_ms)
+        if _source_version(src) != version:
+            raise PdfError("Source PDF changed while preparing the export. Reopen the PDF.")
+
     items, text, source, graph = pdf_store.pdf_export_snapshot(
         doc, opts["include_book_notes"], opts["include_knowledge"]
     )
-    selected = list(_selected(items, opts, doc.get("fp", "")))
+    selected, skipped = [], []
     with pdf_layout.open_fitz(str(src)) as pdf:
-        if _source_version(src) != version:
-            raise PdfError("Source PDF changed while preparing the export. Reopen the PDF.")
+        check_publish()
+        for item, ai in _selected(items, opts, doc.get("fp", "")):
+            page = int(item.get("page") or 1)
+            if 1 <= page <= pdf.page_count:
+                selected.append((item, ai))
+            else:
+                skipped.append(page)
         fz = pdf_layout.get_pymupdf()
         _add_annotations(pdf, fz, selected)
         appendix = pdf_appendix.append_sections(
             pdf, fz, doc, text, selected if opts["include_summary"] else [], graph
         )
-        path = _save_copy(pdf, dest, custom)
-    return {"path": str(path), "exported_items": len(selected), "book_notes_source": source, **appendix}
+        path = _save_copy(pdf, dest, custom, expected, check_publish)
+    return {"path": str(path), "exported_items": len(selected), "book_notes_source": source,
+            "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

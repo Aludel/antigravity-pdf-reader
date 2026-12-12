@@ -1073,6 +1073,61 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(self.store.markdown_path(doc).read_bytes(), original)
         self.assertEqual(self.store.notes_my_read(did)["draft_text"], text)
 
+    def test_pdf_export_skips_missing_pages_in_marks_and_summary(self) -> None:
+        import pymupdf
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        for page in (1, 2):
+            self.store.upsert_item(doc["id"], {"kind": "note", "page": page, "comment": f"Remark {page}"})
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf.delete_page(1)
+            pdf.save(str(self.base / "short.pdf"))
+        (self.base / "short.pdf").replace(self.pdf_path)
+        self.store.register_doc(str(self.pdf_path))
+        result = self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf", open_in="none", include_summary=True)
+        self.assertEqual((result["exported_items"], result["skipped_items"], result["skipped_pages"]), (1, 1, [2]))
+        with pymupdf.open(result["path"]) as pdf:
+            self.assertEqual([a.info["content"] for a in pdf[0].annots()], ["Remark 1"])
+            self.assertIn("Remark 1", pdf[-1].get_text())
+            self.assertNotIn("Remark 2", pdf[-1].get_text())
+
+    def test_pdf_export_destination_conflict_and_timeout_before_publication(self) -> None:
+        import pymupdf
+        import pdf_export
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        dest = self.base / "shared.pdf"
+        params = {"doc": doc["id"], "fp": doc["fp"], "output_path": str(dest)}
+        snapshot = self.store.pdf_export_snapshot
+
+        def concurrent_save(*args):
+            data = snapshot(*args)
+            dest.write_bytes(b"other export")
+            return data
+
+        with patch.object(self.store, "pdf_export_snapshot", side_effect=concurrent_save):
+            with self.assertRaisesRegex(self.store.PdfError, "destination changed"):
+                self.store._dispatch_rpc("export_annotated_pdf", params)
+        self.assertEqual(dest.read_bytes(), b"other export")
+        save = pymupdf.Document.save
+        now = [1]
+
+        def slow_save(*args, **kwargs):
+            save(*args, **kwargs)
+            now[0] = 5000000
+
+        with patch.object(pymupdf.Document, "save", slow_save), patch.object(pdf_export.time, "time_ns", lambda: now[0]):
+            for target in (str(dest), ""):
+                now[0] = 1
+                with self.assertRaisesRegex(self.store.PdfError, "timed out"):
+                    self.store._dispatch_rpc("export_annotated_pdf", {
+                        **params, "output_path": target, "deadline_ms": 4})
+                self.assertEqual(now[0], 5000000)
+        self.assertEqual(dest.read_bytes(), b"other export")
+        self.assertFalse(list(self.store.NOTES_ROOT.glob("*.pdf")))
+        self.store._dispatch_rpc("export_annotated_pdf", params)
+        self.assertTrue(dest.read_bytes().startswith(b"%PDF"))
+
     def test_pdf_export_does_not_reuse_rectangles_from_an_older_edition(self) -> None:
         import pymupdf
 

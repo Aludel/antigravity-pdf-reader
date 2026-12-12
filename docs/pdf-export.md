@@ -55,7 +55,9 @@ pdf_export_notes(
 )
 ```
 
-省略 `output_path` 会创建新副本。显式指定绝对路径时需使用 `.pdf` 后缀，已有目标会被替换，禁止指定源文件。返回值中的 `path` 是实际路径，`exported_items` 是新增条目数，`appendix_pages` 是附录总页数，`book_pages`、`summary_pages` 和 `knowledge_pages` 分别是三部分的页数，`knowledge_cards` 是导出的卡片数，`attachment` 是新增附件名，`book_notes_source` 表示笔记来源或关闭状态。
+省略 `output_path` 会创建新副本。显式指定绝对路径时需使用 `.pdf` 后缀，已有目标会被替换，禁止指定源文件。自定义目标使用同目录隐藏锁文件，若导出期间目标已变化则停止。阅读器为生成副本设置 90 秒期限，若写完临时文件时已超时，会清理临时文件并返回失败。
+
+换版后若部分批注页码超出 PDF 范围，原页标记和汇总会同时跳过这些批注，并在阅读器提示。返回值中的 `path` 是实际路径，`exported_items` 是新增条目数，`skipped_items` 和 `skipped_pages` 是跳过的条目数与页码，`appendix_pages` 是附录总页数，`book_pages`、`summary_pages` 和 `knowledge_pages` 分别是三部分的页数，`knowledge_cards` 是导出的卡片数，`attachment` 是新增附件名，`book_notes_source` 表示笔记来源或关闭状态。
 
 ## 模块和验证
 

@@ -2698,7 +2698,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         if p.get("fp") is not None and p["fp"] != doc.get("fp"):
             raise PdfError("Document changed. Reopen the PDF before exporting.")
         return pdf_export.export_annotated_pdf(
-            doc, output_path=str(p.get("output_path") or ""), options=p.get("options")
+            doc, output_path=str(p.get("output_path") or ""), options=p.get("options"),
+            deadline_ms=p.get("deadline_ms")
         )
 
     if method == "read_ocr_cache":
