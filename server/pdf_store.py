@@ -1464,7 +1464,8 @@ def my_notes_version(text: str) -> str:
 
 
 def md_content_hash(text: str) -> str:
-    return hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()
+    canonical = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def _extract_user_start_line(text: str) -> str:
@@ -1576,6 +1577,16 @@ def _read_original(md: Path) -> tuple[str | None, str]:
         return None, "0:0"
 
 
+def _recover_staged_draft(row: dict, existing: str | None) -> dict:
+    """A first save may stop after SQLite staging, before publication or cleanup."""
+    if row["draft_path"] or row["draft_text"] is None:
+        return row
+    user = extract_user_section(existing) if existing is not None else None
+    if user is not None and my_notes_version(user) == my_notes_version(row["draft_text"]):
+        return {**row, "draft_text": None}
+    return {**row, "draft_path": str(DRAFTS_DIR / f"{row['doc_id']}.md")}
+
+
 def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool) -> Path | None:
     doc_id = doc["id"]
     items = load_items(doc_id)
@@ -1583,8 +1594,8 @@ def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool) -> Path
     draft = DRAFTS_DIR / f"{doc_id}.md"
     conn = _open_rw()
     try:
-        row = pdf_db.get_notes_draft_ro(conn, doc_id)
         existing, _ = _read_original(md)
+        row = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, doc_id), existing)
         if existing is None and not row["draft_path"]:
             if not items:
                 return None
@@ -1635,17 +1646,9 @@ def notes_my_read(doc_id: str) -> dict:
             draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
         finally:
             conn.close()
+    draft = _recover_staged_draft(draft, existing)
     draft_text = draft["draft_text"]
     draft_path = str(draft["draft_path"] or "")
-    # If a prior process crashed after disk write before clearing DB draft, treat identical draft as converged.
-    if (
-        not draft_path
-        and not markers_missing
-        and draft_text is not None
-        and _normalize_my_notes(draft_text) == _normalize_my_notes(my_notes)
-    ):
-        draft_text = None
-        draft_path = ""
     proposed = ""
     if draft_path and draft_text is not None:
         proposed = _draft_proposal(doc, items, draft, full_md)
@@ -1726,7 +1729,7 @@ def notes_my_write(
         existing, sig = _read_original(md)
         conn = _open_rw()
         try:
-            cur = pdf_db.get_notes_draft_ro(conn, did)
+            cur = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, did), existing)
 
             def stale(row: dict) -> dict:
                 external = extract_user_section(existing or "") or ""
@@ -1788,13 +1791,13 @@ def notes_my_confirm(
     exp_draft = int(expected_draft_version or 0)
     exp_hash = str(expected_merged_md_hash or "").strip()
     if merged_text is not None:
-        exp_hash = md_content_hash(merged_text.replace("\r\n", "\n"))
+        exp_hash = md_content_hash(merged_text)
     with _md_doc_lock(did):
         md = markdown_path(doc)
         conn = _open_rw()
         try:
-            cur_draft = pdf_db.get_notes_draft_ro(conn, did)
             disk_text, _ = _read_original(md)
+            cur_draft = _recover_staged_draft(pdf_db.get_notes_draft_ro(conn, did), disk_text)
             if disk_text is None or md_content_hash(disk_text) != exp_hash or extract_user_section(disk_text) is None:
                 return {
                     "ok": False,
@@ -1819,6 +1822,23 @@ def notes_my_confirm(
                     "reason": "stale_draft_version",
                     "draft_version": int(updated["draft_version"]),
                 }
+            # An external writer need not honor our lock. Verify *after* the SQLite
+            # commit, while we still have the proposal and the per-book lock.
+            try:
+                latest, _ = _read_original(md)
+            except (OSError, UnicodeError, PdfError):
+                latest = None
+            if latest is None or md_content_hash(latest) != exp_hash:
+                if cur_draft["draft_path"]:
+                    restored, updated = pdf_db.notes_draft_save_rw(
+                        conn, did, updated["draft_version"], cur_draft["draft_text"],
+                        cur_draft["base_my_notes_version"], cur_draft["draft_path"],
+                    )
+                    if not restored:
+                        raise PdfError("Draft changed during confirmation. Reload before retrying.")
+                _record_mirror_status(did, True)
+                return {"ok": False, "conflict": True, "reason": "md_hash_mismatch",
+                        "draft_version": updated["draft_version"], "markdown_pending": True}
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
             _record_mirror_status(did, False)
             return {

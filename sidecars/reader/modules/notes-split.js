@@ -733,7 +733,7 @@ function bindMergeDialog() {
     copy.disabled = confirm.disabled = proposal.readOnly = value;
   }
 
-  $('ns-confirm-btn').addEventListener('click', async () => {
+  async function openReview() {
     const docId = NS.docId;
     if (dialog.open || !await flushNotes() || docId !== NS.docId) return;
     try {
@@ -758,7 +758,9 @@ function bindMergeDialog() {
       status.textContent = '';
       dialog.showModal();
     } catch (err) { toast(err.message); }
-  });
+  }
+  $('ns-confirm-btn').addEventListener('click', openReview);
+  on('notes:review', openReview);
   $('ns-merge-close').addEventListener('click', () => dialog.close());
   $('ns-merge-open').addEventListener('click', () => bridge()?.exportNotes?.());
   copy.addEventListener('click', async () => {

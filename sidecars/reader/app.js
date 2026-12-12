@@ -3333,6 +3333,13 @@ async function exportNotes(format = 'markdown', open = 'typora') {
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
       if (S.pdf !== pdf) return;
+      if (r.review_required) {
+        S.markdownPending = true;
+        if (window.__pdfReaderM1?.reviewNotes) window.__pdfReaderM1.reviewNotes();
+        else toast(S.lang === 'zh' ? '原文件不存在，请在笔记面板中查看合并稿。'
+          : 'Original missing. Review the merge in Notes.');
+        return;
+      }
       window.__pdfReaderM1?.onItemsChanged?.();
       toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
     }

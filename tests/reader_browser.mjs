@@ -2,7 +2,7 @@
 // PyMuPDF installed: node tests/reader_browser.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -84,6 +84,15 @@ doc.save(sys.argv[1])
   await page.keyboard.press('Control+s');
   await page.waitForSelector('#ns-status-badge.is-draft');
   assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
+  // No original to open (e.g. the filesystem could not publish a hard link).
+  renameSync(md, md + '.away');
+  await page.click('#ns-typora');
+  await page.waitForSelector('#ns-merge:visible');
+  assert.equal(await page.locator('#ns-merge-open').isDisabled(), true);
+  assert.equal(await page.innerText('#ns-merge-path'), md);
+  assert.match(await page.inputValue('#ns-proposal'), /Book summary/);
+  await page.click('#ns-merge-close');
+  renameSync(md + '.away', md);
   await page.click('#ns-confirm-btn');
   await page.waitForSelector('#ns-merge:visible');
   const proposal = await page.inputValue('#ns-proposal');

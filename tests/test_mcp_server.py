@@ -2380,15 +2380,15 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
             with patch.object(os, "link", side_effect=editor_save):
                 if doc == self.doc_a:
-                    result = self.srv.pdf_add_note(doc=did, page=1, comment="reader")
+                    result = self.srv.pdf_add_note(doc=did, page=1, comment="new annotation")
                 else:
-                    result = self.store.notes_my_write(did, "reader", self.store.my_notes_version(""), 0)
+                    result = self.store.notes_my_write(did, "new annotation", self.store.my_notes_version(""), 0)
                     self.assertEqual(result["reason"], "external_modified")
                     self.assertEqual(result["external_my_notes"], "external")
             self.assertTrue(result["markdown_pending"])
             self.assertEqual(md.read_text("utf-8"), external)
             preview = self.store.notes_my_read(did)
-            self.assertIn("reader", preview["proposed_md"])
+            self.assertIn("new annotation", preview["proposed_md"])
             self.assertEqual(preview["my_notes"], "external")
 
     def test_annotation_mirror_preserves_external_file_and_reports_pending(self) -> None:
@@ -2581,6 +2581,50 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertTrue(res["document_changed"])
         self.assertEqual(res["result_text"], "Preserved answer on shrunk PDF")
         self.assertEqual(self.store.ai_task_get(mtask["id"])["result_text"], "Preserved answer on shrunk PDF")
+
+    def test_crash_before_first_creation_recovers_staged_book_notes(self) -> None:
+        did = self.doc_a["id"]
+        with patch.object(self.store, "create_markdown", side_effect=RuntimeError("interrupted")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                self.store.notes_my_write(did, "staged summary", self.store.my_notes_version(""), 0)
+        state = self.store.notes_my_read(did)
+        self.assertFalse(state["original_exists"])
+        self.assertEqual(state["draft_text"], "staged summary")
+        self.assertIn("staged summary", state["proposed_md"])
+        self.assertEqual(self.store.write_markdown(did), Path(state["draft_path"]))
+        self.srv.pdf_add_note(doc=did, page=1, comment="new annotation")
+        draft = Path(state["draft_path"]).read_text("utf-8")
+        self.assertIn("staged summary", draft)
+        self.assertIn("new annotation", draft)
+        self.assertFalse(Path(state["path"]).exists())
+
+    def test_confirmation_rechecks_committed_version_and_retains_draft(self) -> None:
+        did = self.doc_a["id"]
+        md = self.store.markdown_path(self.doc_a)
+        md.write_text(self.store.render_markdown(self.doc_a, [], "base"), "utf-8")
+        self.store.notes_my_write(did, "keep this proposal", self.store.my_notes_version("base"), 0)
+        state = self.store.notes_my_read(did)
+        md.write_text(state["proposed_md"], "utf-8")
+        clear = self.db.notes_draft_clear_rw
+
+        def competing_save(*args):
+            md.write_text(self.store.render_markdown(self.doc_a, [], "changed in editor"), "utf-8")
+            return clear(*args)
+
+        with patch.object(self.db, "notes_draft_clear_rw", side_effect=competing_save):
+            result = self.store.notes_my_confirm(did, state["draft_version"], state["proposed_hash"])
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["markdown_pending"])
+        after = self.store.notes_my_read(did)
+        self.assertEqual(after["my_notes"], "changed in editor")
+        self.assertIn("keep this proposal", after["proposed_md"])
+        self.assertTrue(Path(after["draft_path"]).is_file())
+        self.assertTrue(self.store.mirror_status(did)["markdown_pending"])
+        md.write_bytes(after["proposed_md"].replace("\n", "\r\n").encode("utf-8"))
+        self.assertEqual(self.store.md_content_hash(md.read_bytes().decode()), after["proposed_hash"])
+        result = self.store.notes_my_confirm(did, after["draft_version"], "", merged_text=after["proposed_md"])
+        self.assertTrue(result["ok"])
+        self.assertFalse(Path(after["draft_path"]).exists())
 
     def test_crash_after_first_creation_does_not_resurface_staged_text(self) -> None:
         did = self.doc_a["id"]

@@ -16,7 +16,7 @@
 
 ## 复验
 
-- 在仓库根目录运行 `npm test`。本机通过 20 组测试，其中 Python 子套件包含 60 项。覆盖 SQLite 迁移、任务与快照、外部修改、版本冲突、MCP 静态限制、HTTP 和 Vision OCR。
+- 在仓库根目录运行 `npm test`。本机通过 20 组测试，其中 Python 子套件包含 62 项。覆盖 SQLite 迁移、任务与快照、外部修改、版本冲突、MCP 静态限制、HTTP 和 Vision OCR。
 - 安装 Playwright 的 Chromium，在含 PyMuPDF 和 MCP 的 Python 环境中运行 `node tests/reader_browser.mjs`。可用 `PDF_READER_PYTHON` 指定解释器。该测试使用临时文档与独立笔记目录，以本地回环服务模拟直连，覆盖流式预览与取消、分屏、重载、公式、截图勾选、提交后清理、宿主工具回写与页内批注编辑。测试还会修改临时原文件，核对错误合并被拒绝、复制前重新核对外部修改、手动合并成功，以及后续 AI 批注仅更新草稿的流程。
 - 本地构建 wheel 并核对 Python 模块、前端模块、PDF.js、KaTeX 脚本、样式和字体。未在三个宿主中分别安装验收。
 

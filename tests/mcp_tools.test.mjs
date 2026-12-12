@@ -317,7 +317,7 @@ doc.close()`,
 
     // 6. Add highlight + area note via /api/annot/upsert
     const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
-    assert.ok(mode.status >= 400, 'Retired auto-sync endpoint must reject stale clients');
+    assert.equal(mode.status, 404, 'Retired auto-sync endpoint must reject stale clients');
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
       doc: doc.id,
       item: {
