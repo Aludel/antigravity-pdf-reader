@@ -167,6 +167,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
     'sidecars/reader/modules/tray.js',
     'sidecars/reader/modules/ai-annot.js',
     'sidecars/reader/modules/notes-split.js',
+    'sidecars/reader/modules/knowledge.js',
     'sidecars/reader/modules/main.js',
   ];
   for (const rel of jsFiles) {

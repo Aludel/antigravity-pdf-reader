@@ -570,6 +570,7 @@ function applyI18n() {
   $('find-input').placeholder = t.findPlaceholder;
   $('crop-hint').textContent = t.cropHint;
   $('link-peek-cta').textContent = t.linkPeekCta;
+  $('mi-knowledge').textContent = S.lang === 'zh' ? '知识导图与星图' : 'Knowledge map';
   $('mi-night').textContent = t.darkPages;
   $('mi-autohide').textContent = t.autoHideBar;
   $('mi-native').textContent = t.showNativeAnnots;
@@ -2783,6 +2784,7 @@ $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   closeFloating();
+  if (act === 'knowledge') return window.__pdfReaderM1.openKnowledge();
   if (act === 'night') {
     S.night = !S.night;
     document.body.classList.toggle('night-pages', S.night);
@@ -3649,6 +3651,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ($('knowledge-map')?.open) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
@@ -3862,12 +3865,14 @@ async function handleNavRequest(req) {
     }
   }
   if (!S.pdf) return;
+  const requestingPdf = S.pdf;
   const targetPage = clamp(req.page || S.page || 1, 1, S.pages);
   pushNavHistory();
   pdfViewer.currentPageNumber = targetPage;
 
   // Wait briefly for page & textLayer to render, then scroll & show 3.5s spotlight
   const locateAndFlash = (attempt = 0) => {
+    if (S.pdf !== requestingPdf) return;
     const div = pageView(targetPage)?.div;
     if (!div && attempt < 15) {
       setTimeout(() => locateAndFlash(attempt + 1), 80);
@@ -3969,6 +3974,8 @@ async function boot() {
     set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
+    get pageCount() { return S.pages; },
+    locateEvidence({ page, quote, bbox }) { return handleNavRequest({ page, quote, bbox }); },
     get typora() { return S.typora; },
     toast,
     copyText,

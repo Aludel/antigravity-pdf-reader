@@ -283,8 +283,46 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
     await route.fulfill({ response });
   }, { times: 1 });
   await page.click('#tray-send-chat');
-  await page.locator('#toast:visible').filter({ hasText: /Chat changed|对话已切换/ }).waitFor();
+  await page.waitForFunction(() => window.sidecar.conversationId === 'another-chat'
+    && !document.getElementById('tray-send-chat').disabled);
   assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+  const openMap = async () => {
+    await page.click('#btn-more');
+    await page.click('#mi-knowledge');
+    await page.waitForSelector('#knowledge-map[open]');
+  };
+  await openMap();
+  await page.click('.kg-add');
+  await page.fill('.kg-form [name=name]', 'Alpha');
+  await page.fill('.kg-form [name=summary]', 'Energy $E=mc^2$');
+  await page.click('.kg-save');
+  await page.waitForSelector('.kg-summary .katex');
+  await page.click('.kg-progress');
+  await page.waitForSelector('.kg-node[data-stage="1"]');
+  await page.click('.kg-progress');
+  await page.waitForSelector('.kg-node[data-stage="2"]');
+  await page.click('.kg-progress');
+  await page.locator('.kg-details p').filter({ hasText: /Mentions 1|再次提及 1/ }).waitFor();
+  await page.click('.kg-add');
+  await page.fill('.kg-form [name=name]', 'Prerequisite');
+  await page.selectOption('.kg-form [name=origin]', 'supplement');
+  await page.fill('.kg-form [name=summary]', 'Background from another book');
+  await page.click('.kg-save');
+  await page.click('.kg-link');
+  await page.waitForSelector('.kg-connection');
+  if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
+  await page.click('.kg-mode');
+  assert.ok(await page.locator('.kg-node').count() === 2);
+  await page.click('.kg-isolated');
+  assert.equal(await page.locator('.kg-node').count(), 0);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+  await openMap();
+  await page.waitForSelector('.kg-node[data-stage="2"]');
+  assert.equal(await page.locator('.kg-connection').count(), 1);
+  await page.click('.kg-jump');
+  assert.equal(await page.isVisible('#knowledge-map'), false);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {
