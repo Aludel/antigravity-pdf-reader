@@ -14,12 +14,14 @@ export const M1State = {
   aiConfig: {
     directAvailable: false,
     provider: null,
+    recipient: null,
     model: null,
     maxImages: 8,
   },
   activeTask: null,
   activeTasks: [],
   mdSig: '0:0',
+  draftSig: '0:0',
 };
 
 export function setDoc(doc) {
@@ -28,6 +30,7 @@ export function setDoc(doc) {
   M1State.doc = doc || null;
   if (prevId !== nextId) {
     M1State.mdSig = '0:0';
+    M1State.draftSig = '0:0';
     M1State.trayItems = [];
     M1State.traySig = '0:0';
     M1State.trayPrompt = '';
@@ -61,7 +64,8 @@ export function setTrayPrompt(prompt) {
 export function setAiConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
   M1State.aiConfig = {
-    directAvailable: Boolean(cfg.directAvailable),
+    directAvailable: Boolean(cfg.directAvailable && cfg.recipient),
+    recipient: cfg.recipient || null,
     provider: cfg.provider || null,
     model: cfg.model || null,
     maxImages: Number(cfg.maxImages) || 8,

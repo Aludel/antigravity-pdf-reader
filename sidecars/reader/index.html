@@ -83,6 +83,8 @@
             <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected captures…" autocomplete="off">
             <button id="tray-send-chat" type="button" class="tbtn">Send to Chat</button>
             <button id="tray-ai-note" type="button" class="primary-btn small">Write AI Note</button>
+            <button id="tray-direct" type="button" class="tbtn hidden"></button>
+            <button id="tray-clear-selected" type="button" class="tbtn hidden">Clear selected</button>
             <button id="tray-clear" type="button" class="pill-x" title="Clear tray" aria-label="Clear tray">×</button>
           </div>
         </section>
@@ -111,6 +113,7 @@
 
           <!-- AI annotation breathing status pill -->
           <div id="ai-status-pill" class="top-pill ai-pill hidden" role="status" aria-live="polite">
+            <div id="ai-preview" class="ai-preview hidden" aria-live="off" dir="auto"></div>
             <span id="ai-status-dot" class="ai-status-dot" aria-hidden="true"></span>
             <span id="ai-status-text" class="ai-status-text"></span>
             <button id="ai-status-retry" type="button" class="pill-act hidden">Retry</button>
@@ -158,7 +161,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
             </div>
             <h2 id="empty-title">Read PDFs with Live Context</h2>
-            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — highlights and notes sync live to Markdown.</p>
+            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.</p>
             <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
             <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.</p>
             <div id="empty-recent" class="empty-recent"></div>
@@ -221,7 +224,7 @@
             </button>
           </div>
           <img id="pop-img" class="pop-img hidden" alt="Area capture">
-          <textarea id="pop-comment" class="pop-comment" rows="2" placeholder="Add a comment… (⌘Enter to save, Esc to close)"></textarea>
+          <div id="pop-comment"></div>
         </div>
 
         <!-- ===== page note editor (positioned near top-center, away from bottom Ask pill) ===== -->
@@ -334,6 +337,21 @@
       </div>
 
       <!-- ===== draggable split resizer & half-screen Typora-like notes panel ===== -->
+      <dialog id="ns-merge" aria-labelledby="ns-merge-title">
+        <h2 id="ns-merge-title"></h2>
+        <p id="ns-merge-help"></p>
+        <div class="ns-merge-columns">
+          <label><span id="ns-original-label"></span><textarea id="ns-original" readonly spellcheck="false"></textarea></label>
+          <label><span id="ns-proposal-label"></span><textarea id="ns-proposal" spellcheck="false"></textarea></label>
+        </div>
+        <p id="ns-merge-status" role="status"></p>
+        <div class="ns-merge-actions">
+          <button id="ns-merge-close" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-open" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-copy" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-confirm" class="primary-btn small" type="button"></button>
+        </div>
+      </dialog>
       <div id="split-resizer" class="split-resizer hidden" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <section id="notes-split" class="notes-split hidden" aria-label="Notes split panel">
         <div class="ns-head">
@@ -354,11 +372,13 @@
         <div class="ns-subbar">
           <select id="ns-page-note" class="ns-tab hidden" aria-label="Page note"></select>
           <span id="ns-status-badge" class="ns-status">Ready</span>
-          <button id="ns-confirm-btn" type="button" class="pill-act hidden">Keep file &amp; discard draft</button>
+          <button id="ns-confirm-btn" type="button" class="pill-act hidden">Review merge</button>
+          <label id="ns-sync-mode" class="hidden"><input type="checkbox" id="ns-automatic"><span id="ns-sync-label"></span></label>
           <span id="ns-shortcut-hint" class="ns-shortcut-hint">⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save</span>
         </div>
         <div id="ns-conflict-banner" class="ns-conflict hidden" role="alert">
           <div id="ns-conflict-msg" class="ns-conflict-msg"></div>
+          <pre id="ns-conflict-comparison" dir="auto"></pre>
           <div class="ns-conflict-actions">
             <button id="ns-conflict-reload" type="button" class="ghost-btn small">Reload External</button>
             <button id="ns-conflict-overwrite" type="button" class="primary-btn small">Force Overwrite</button>

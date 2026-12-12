@@ -56,7 +56,7 @@ const I18N = {
     openNotesFolder: '打开笔记目录',
     noRecent: '暂无最近打开的 PDF',
     emptyTitle: '边读 PDF，边无感同步上下文',
-    emptyDesc: '选词高亮、按住 Option 框选公式或图表，直接在主对话框自然提问；笔记实时同步为 Markdown。',
+    emptyDesc: '选词高亮，按住 Option 框选公式或图表，在主对话框提问。笔记保存在本地，已有 Markdown 文件默认等待合并。',
     emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
     dropLabel: '松开鼠标打开 PDF',
     opening: (n) => `正在打开 ${n}…`,
@@ -122,7 +122,7 @@ const I18N = {
     cropHint: '拖拽框选公式、图表或任意区域（Esc 取消）',
     pageNoteTitle: (p) => `📝 第 ${p} 页笔记`,
     pageNotePlaceholder: '记录本页要点、推导或待查问题…（⌘Enter 保存）',
-    commentPlaceholder: '添加批注…（⌘Enter 保存，Esc 关闭）',
+    commentPlaceholder: '添加批注…（⌘Enter 保存，Esc 取消）',
     cancel: '取消',
     save: '保存',
     apply: '应用',
@@ -191,7 +191,7 @@ const I18N = {
     openNotesFolder: 'Open Notes Folder',
     noRecent: 'No recent PDFs yet',
     emptyTitle: 'Read PDFs with Live Context',
-    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — notes sync live to Markdown.',
+    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.',
     emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
     dropLabel: 'Drop PDF to Open',
     opening: (n) => `Opening ${n}…`,
@@ -257,7 +257,7 @@ const I18N = {
     cropHint: 'Drag to select an equation, figure, or region (Esc to cancel)',
     pageNoteTitle: (p) => `📝 Page ${p} Note`,
     pageNotePlaceholder: 'Write takeaways, summary, or open questions for this page… (⌘Enter to save)',
-    commentPlaceholder: 'Add a comment… (⌘Enter to save, Esc to close)',
+    commentPlaceholder: 'Add a comment… (⌘Enter to save, Esc to cancel)',
     cancel: 'Cancel',
     save: 'Save',
     apply: 'Apply',
@@ -547,7 +547,6 @@ function applyI18n() {
   $('area-copy').textContent = t.copyImgBtn;
   $('pop-pin').textContent = t.pinCtx;
   $('pop-copy').textContent = t.copyBtn;
-  $('pop-comment').placeholder = t.commentPlaceholder;
   $('pn-text').placeholder = t.pageNotePlaceholder;
   $('pn-cancel').textContent = t.cancel;
   $('pn-save').textContent = t.save;
@@ -1310,6 +1309,8 @@ async function openDoc(doc, { page = 0 } = {}) {
     pageLabels: null,
     items: [],
     itemsReady: false,
+    markdownPending: false,
+    markdownRevision: 0,
     nativeAnnots: [],
     sig: '',
     libSig: '',
@@ -1641,6 +1642,18 @@ function updateCounts() {
 // highlight, area, native & spotlight layer
 // ---------------------------------------------------------------------------
 
+let taskAnchor = null;
+
+function showTaskAnchor(task, label) {
+  if (taskAnchor && taskAnchor.id === task?.id && taskAnchor.label === label) return;
+  const previous = taskAnchor?.page;
+  taskAnchor = task?.doc_id === S.doc?.id && task?.anchor_page
+    ? { id: task.id, page: task.anchor_page, bbox: task.anchor_bbox, label, stalled: task.stalled }
+    : null;
+  if (previous && previous !== taskAnchor?.page) renderPageHighlights(previous);
+  if (taskAnchor) renderPageHighlights(taskAnchor.page);
+}
+
 function renderPageHighlights(n) {
   const div = pageView(n)?.div;
   if (!div) return;
@@ -1649,7 +1662,8 @@ function renderPageHighlights(n) {
   const natives = S.showNativeAnnots
     ? S.nativeAnnots.filter((it) => it.page === n && Array.isArray(it.rects) && it.rects.length)
     : [];
-  if (!items.length && !natives.length) {
+  const anchor = taskAnchor?.page === n ? taskAnchor : null;
+  if (!items.length && !natives.length && !anchor) {
     layer?.remove();
     return;
   }
@@ -1660,6 +1674,14 @@ function renderPageHighlights(n) {
     else div.prepend(layer);
   }
   const frag = document.createDocumentFragment();
+  if (anchor) {
+    const [x, y, , height] = anchor.bbox || [0.04, 0.05, 0, 0];
+    const chip = el('div', 'pr-task-anchor');
+    chip.style.left = `clamp(4px, ${x * 100}%, max(4px, 100% - 228px))`;
+    chip.style.top = `min(${(y + height) * 100}%, 100% - 32px)`;
+    chip.append(el('span', anchor.stalled ? 'ai-status-dot' : 'ai-status-dot breathing'), el('span', '', anchor.label));
+    frag.append(chip);
+  }
   for (const it of natives) {
     for (const r of it.rects) {
       const box = el('div', 'pr-native');
@@ -1673,7 +1695,7 @@ function renderPageHighlights(n) {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
     const cls = it.kind === 'qa'
       ? `pr-qa${active}`
-      : it.kind === 'area'
+      : isAreaAnchor(it)
         ? `pr-area c-${color}${active}`
         : `pr-hl c-${color}${active}`;
     for (const r of it.rects) {
@@ -1682,7 +1704,7 @@ function renderPageHighlights(n) {
       box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
       frag.append(box);
     }
-    if ((it.kind === 'highlight' || it.kind === 'area') && String(it.comment || '').trim()) {
+    if (isEditableAnchor(it) && String(it.comment || '').trim()) {
       const last = it.rects[it.rects.length - 1];
       const badge = el('div', `pr-badge c-${color}`);
       badge.dataset.id = it.id;
@@ -1915,7 +1937,7 @@ function anchorPageItems(n) {
   const div = pageView(n)?.div;
   const tl = div?.querySelector(':scope > .textLayer');
   if (!tl || !tl.textContent) return;
-  const todo = S.items.filter((it) => it.page === n && (it.kind === 'highlight' || it.kind === 'qa')
+  const todo = S.items.filter((it) => it.page === n && (it.kind === 'highlight' || it.kind === 'qa' || it.kind === 'ai_note')
     && !(it.rects && it.rects.length) && String(it.quote || '').trim()
     && !anchoring.has(it.id) && !S.unanchorable.has(it.id));
   if (!todo.length) return;
@@ -1963,12 +1985,27 @@ function pushHistory(entry) {
   redoStack.length = 0;
 }
 
+function reportMirrorStatus(result) {
+  if (!result.markdown_revision) {
+    if (result.markdown_pending) S.markdownPending = true;
+    return;
+  }
+  if (result.markdown_revision <= S.markdownRevision) return;
+  S.markdownRevision = result.markdown_revision;
+  S.markdownPending = Boolean(result.markdown_pending);
+  if (S.markdownPending) {
+    toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
+      : 'Annotation saved. Review the Markdown merge in Notes.');
+  }
+}
+
 async function saveItem(item, imageBase64 = '') {
   const pdf = S.pdf;
   const payload = { doc: S.doc.id, item };
   if (imageBase64) payload.image_base64 = imageBase64;
   const r = await api('/api/annot/upsert', payload);
   if (S.pdf !== pdf) return null;
+  reportMirrorStatus(r);
   upsertLocal(r.item);
   if (r.sig) S.sig = r.sig;
   return r.item;
@@ -1978,6 +2015,7 @@ async function removeItem(id) {
   const pdf = S.pdf;
   const r = await api('/api/annot/delete', { doc: S.doc.id, id });
   if (S.pdf !== pdf) return null;
+  reportMirrorStatus(r);
   removeLocal(id);
   if (r.sig) S.sig = r.sig;
   return r.item;
@@ -2430,6 +2468,14 @@ function hideSelToolbar() {
   $('sel-followup-row').classList.add('hidden');
 }
 
+function isAreaAnchor(it) {
+  return it.kind === 'area' || (it.kind === 'ai_note' && !it.quote);
+}
+
+function isEditableAnchor(it) {
+  return it.kind === 'highlight' || it.kind === 'area' || it.kind === 'ai_note';
+}
+
 function itemAnchor(it) {
   const div = pageView(it.page)?.div;
   if (!div || !it.rects?.length) return null;
@@ -2446,47 +2492,29 @@ function openPopover(it, { focus = false, anchor = null } = {}) {
   const pop = $('hl-popover');
   for (const b of pop.querySelectorAll('.swatch')) b.classList.toggle('active', b.dataset.color === it.color);
   const img = $('pop-img');
-  if (it.kind === 'area' && it.image) {
+  if (isAreaAnchor(it) && it.image) {
     img.classList.remove('hidden');
     loadCaptureThumb(img, it.image);
   } else {
     img.classList.add('hidden');
     img.removeAttribute('src');
   }
-  const ta = $('pop-comment');
-  ta.value = it.comment || '';
-  ta.dataset.original = ta.value;
   const a = anchor || itemAnchor(it);
-  if (!a) return;
+  if (!a) return closePopover(false);
   placeFloating(pop, a);
-  if (focus) setTimeout(() => ta.focus(), 0);
-}
-
-async function commitPopoverComment() {
-  const id = S.popId;
-  if (!id) return;
-  const ta = $('pop-comment');
-  const value = ta.value.trim();
-  if (value !== (ta.dataset.original || '').trim()) {
-    ta.dataset.original = value;
-    await updateItem(id, { comment: value });
-  }
+  mountComment($('pop-comment'), it, focus);
+  placeFloating(pop, a);
 }
 
 function closePopover(commit = true) {
-  const pop = $('hl-popover');
-  if (pop.classList.contains('hidden') && !S.popId) return;
   const id = S.popId;
-  const p = commit ? commitPopoverComment() : Promise.resolve();
-  pop.classList.add('hidden');
+  if (!id) return;
+  const it = itemById(id);
+  if (commit && it) saveCommentDraft(it);
+  $('hl-popover').classList.add('hidden');
   S.popId = null;
-  if (S.activeId === id) {
-    S.activeId = null;
-    const it = itemById(id);
-    p.finally(() => {
-      if (it) renderPageHighlights(it.page);
-    });
-  }
+  if (S.activeId === id) S.activeId = null;
+  if (it) renderPageHighlights(it.page);
 }
 
 for (const b of $('hl-popover').querySelectorAll('.swatch')) {
@@ -2498,16 +2526,6 @@ for (const b of $('hl-popover').querySelectorAll('.swatch')) {
     for (const x of $('hl-popover').querySelectorAll('.swatch')) x.classList.toggle('active', x.dataset.color === b.dataset.color);
   });
 }
-$('pop-comment').addEventListener('keydown', (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-    e.preventDefault();
-    closePopover(true);
-  } else if (e.key === 'Escape') {
-    e.preventDefault();
-    closePopover(true);
-  }
-});
 $('pop-pin').addEventListener('click', async () => {
   const it = itemById(S.popId);
   closePopover(true);
@@ -2517,7 +2535,7 @@ $('pop-pin').addEventListener('click', async () => {
 $('pop-copy').addEventListener('click', async () => {
   const it = itemById(S.popId);
   if (!it) return;
-  if (it.kind === 'area' && it.image) {
+  if (isAreaAnchor(it) && it.image) {
     try {
       const bytes = await apiBytes('/api/capture', { image: it.image });
       const blob = new Blob([bytes], { type: 'image/png' });
@@ -2538,7 +2556,7 @@ $('pop-delete').addEventListener('click', () => {
 
 async function pinItemAsContext(it) {
   if (!it) return;
-  if (it.kind === 'area' && it.image) {
+  if (isAreaAnchor(it) && it.image) {
     await setActiveContext({
       kind: 'area',
       page: it.page,
@@ -2828,7 +2846,7 @@ container.addEventListener('click', (e) => {
     if (S.popId) closePopover(true);
     return;
   }
-  const editable = hits.filter((it) => it.kind === 'highlight' || it.kind === 'area');
+  const editable = hits.filter(isEditableAnchor);
   if (editable.length) {
     openPopover(editable[editable.length - 1], { anchor: { x: e.clientX, top: e.clientY - 6, bottom: e.clientY + 6 } });
   } else {
@@ -2901,36 +2919,53 @@ function goToItem(it) {
   });
 }
 
-function inlineEditor(card, it, field, placeholder) {
-  const ta = el('textarea', 'pop-comment');
-  ta.rows = 3;
-  ta.value = it[field] || '';
-  ta.placeholder = placeholder;
-  let done = false;
-  const finish = async (save) => {
-    if (done) return;
-    done = true;
-    const v = ta.value.trim();
-    ta.blur();
-    if (save && v !== String(it[field] || '').trim()) {
-      if (field === 'comment' && (it.kind === 'note' || it.kind === 'ai_note') && !v) await deleteItems([it.id]);
-      else await updateItem(it.id, { [field]: v });
-    }
-    renderDrawer();
-  };
-  ta.addEventListener('keydown', (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      finish(true);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      finish(false);
-    }
+// Keep edits through poll-driven drawer rebuilds and failed writes. Legacy
+// annotation ids can repeat across books, so never index drafts by id alone.
+const commentDrafts = new Map();
+const commentWrites = new Map();
+
+function commentKey(it) {
+  return [S.doc.id, S.doc.fp, it.id].join('/');
+}
+
+function saveCommentDraft(it) {
+  const key = commentKey(it);
+  if (commentWrites.has(key)) return commentWrites.get(key);
+  const text = commentDrafts.get(key);
+  if (text === undefined) return true;
+  const current = itemById(it.id);
+  if (!current || current.comment !== it.comment) {
+    toast(S.lang === 'zh' ? '批注已变更，请核对后再保存' : 'Annotation changed. Review before saving.');
+    return false;
+  }
+  if (!text.trim() && (it.kind === 'note' || it.kind === 'ai_note')) {
+    toast(S.lang === 'zh' ? '笔记不能为空，请使用删除按钮' : 'Empty note. Use Delete to remove it.');
+    return false;
+  }
+  const write = updateItem(it.id, { comment: text }).then(saved => {
+    if (!saved || commentDrafts.get(key) !== text) return false;
+    commentDrafts.delete(key);
+    return true;
+  }).finally(() => {
+    commentWrites.delete(key);
+    if (S.doc && key === commentKey(it) && drawerOpen()) renderDrawer();
   });
-  ta.addEventListener('blur', () => finish(true));
-  return ta;
+  commentWrites.set(key, write);
+  return write;
+}
+
+function mountComment(node, it, autoEdit = false) {
+  const key = commentKey(it);
+  window.__pdfReaderM1.mountDualModeEditor(node, {
+    value: it.comment || '',
+    placeholder: T().commentPlaceholder,
+    zh: S.lang === 'zh',
+    autoEdit,
+    draft: commentDrafts.get(key),
+    onInput: text => commentDrafts.set(key, text),
+    onCancel: () => commentDrafts.delete(key),
+    onSave: () => S.doc && key === commentKey(it) ? saveCommentDraft(it) : false,
+  });
 }
 
 function actionBtn(label, fn, title = '') {
@@ -3152,7 +3187,7 @@ function noteCard(it) {
     }
     if (it.answer) {
       const ans = el('div', 'qa-answer md');
-      ans.innerHTML = renderMd(it.answer);
+      renderCommentInto(ans, it.answer);
       card.append(ans);
       if (it.answer.length > 600) {
         ans.classList.add('collapsed');
@@ -3171,18 +3206,6 @@ function noteCard(it) {
       loadCaptureThumb(shot, it.image);
       card.append(shot);
     }
-    const commentText = it.comment || '';
-    const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
-    if (commentText) renderCommentInto(cm, commentText);
-    else cm.textContent = isNative ? '' : T().addCommentHint;
-    if (!isNative) {
-      cm.addEventListener('click', () => {
-        const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
-        cm.replaceWith(ta);
-        ta.focus();
-      });
-    }
-    if (commentText || !isNative) card.append(cm);
   } else {
     if (it.kind === 'ai_note' && it.image) {
       const shot = el('img', 'qa-shot');
@@ -3197,20 +3220,12 @@ function noteCard(it) {
       card.append(q);
       if (it.kind === 'highlight' && !isNative && !it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', T().unanchorable));
     }
-    const commentText = it.comment || '';
-    if (commentText || !isNative) {
-      const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
-      if (commentText) renderCommentInto(cm, commentText);
-      else cm.textContent = (it.kind === 'note' || it.kind === 'ai_note') ? '' : T().addCommentHint;
-      if (!isNative) {
-        cm.addEventListener('click', () => {
-          const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
-          cm.replaceWith(ta);
-          ta.focus();
-        });
-      }
-      card.append(cm);
-    }
+  }
+  if (it.kind !== 'qa' && (!isNative || it.comment)) {
+    const cm = el('div', 'card-comment');
+    if (isNative) renderCommentInto(cm, it.comment);
+    else mountComment(cm, it);
+    card.append(cm);
   }
 
   const actions = el('div', 'card-actions');
@@ -3317,6 +3332,8 @@ async function exportNotes(format = 'markdown', open = 'typora') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
+      if (S.pdf !== pdf) return;
+      window.__pdfReaderM1?.onItemsChanged?.();
       toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
     }
   } catch (err) {
@@ -3661,6 +3678,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
+    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge')) return;
     if (closeTopmost()) stop();
     return;
   }
@@ -3877,6 +3895,11 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    if ((r.markdown_revision || 0) >= S.markdownRevision && r.draftSig !== undefined
+        && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
+      S.markdownPending = r.draftSig !== '0:0';
+    }
+    reportMirrorStatus(r);
     window.__pdfReaderM1?.onPollUpdate?.(r);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
@@ -3912,6 +3935,8 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
+    set markdownPending(value) { S.markdownPending = value; },
+    get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get typora() { return S.typora; },
     toast,
@@ -3925,6 +3950,7 @@ async function boot() {
     exportNotes,
     bookPageFor,
     afterItemsChanged,
+    showTaskAnchor,
     focusAnnotation(id, page) {
       const it = itemById(id);
       if (it) {

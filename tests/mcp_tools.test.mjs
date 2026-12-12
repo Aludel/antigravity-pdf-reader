@@ -255,6 +255,9 @@ doc.close()`,
         PDF_READER_NOTES_DIR: notesDir,
         PDF_READER_RUN_DIR: runDir,
         PDF_READER_PYTHON: py,
+        PDF_READER_AI_PROVIDER: 'deepseek',
+        OPENAI_API_KEY: 'test-only-openai',
+        DEEPSEEK_API_KEY: 'test-only-deepseek',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -282,6 +285,13 @@ doc.close()`,
 
     const port = Number(new URL(url).port);
 
+    const page = await httpRequest(port, '/', {});
+    assert.match(page.body, /href="\/vendor\/katex\/katex\.min\.css/);
+    const css = await httpRequest(port, '/vendor/katex/katex.min.css', {});
+    assert.equal(css.status, 200);
+    assert.match(css.body, /fonts\/KaTeX_Main-Regular\.woff2/);
+    assert.equal((await httpRequest(port, '/vendor/katex/fonts/KaTeX_Main-Regular.woff2', {})).status, 200);
+
     // 3. Fetch auth token from /preload.js
     const preloadRes = await httpRequest(port, '/preload.js', {});
     assert.equal(preloadRes.status, 200);
@@ -306,6 +316,8 @@ doc.close()`,
     assert.equal(JSON.parse(metaRes.body).ok, true);
 
     // 6. Add highlight + area note via /api/annot/upsert
+    const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
+    assert.equal(JSON.parse(mode.body).automatic, true);
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
       doc: doc.id,
       item: {
@@ -412,12 +424,23 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
 
     const aiCfgRes = await httpRequest(port, '/api/ai/config', headers, {});
     assert.equal(aiCfgRes.status, 200, aiCfgRes.body);
-    assert.equal(JSON.parse(aiCfgRes.body).ok, true);
+    const cfg = JSON.parse(aiCfgRes.body);
+    assert.equal(cfg.directAvailable, true);
+    assert.equal(cfg.recipient, 'api.deepseek.com');
+    assert.equal(cfg.provider, 'deepseek');
+    assert.ok(!aiCfgRes.body.includes('test-only'));
 
+    // Even a configured gateway must never infer consent from an API key.
+
+    for (const recipient of [undefined, '', 'other.example']) {
+      const rejected = await httpRequest(port, '/api/ai/annotate', headers, {
+        doc: doc.id, execution_mode: 'direct', recipient,
+      });
+      assert.match(rejected.body, /recipient unavailable or changed/);
+    }
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
       doc: doc.id,
       prompt: 'Summarize this quote',
-      execution_mode: 'mcp',
     });
     assert.equal(aiAnnRes.status, 200, aiAnnRes.body);
     const aiAnnData = JSON.parse(aiAnnRes.body);
@@ -486,4 +509,32 @@ test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) =>
     timeout: 60000,
   });
   assert.equal(run.status, 0, `Python unittest failed:\n${run.stdout}\n${run.stderr}`);
+});
+
+test('AI submission keeps its recipient and reuses the key on an ambiguous failure', async (t) => {
+  const { M1State, setAiConfig, setDoc } = await import('../sidecars/reader/modules/state.js');
+  const { aiApi } = await import('../sidecars/reader/modules/api.js');
+  const { startAiAnnotationTask } = await import('../sidecars/reader/modules/ai-annot.js');
+  const { on } = await import('../sidecars/reader/modules/bus.js');
+  globalThis.window = {};
+  t.after(() => { delete globalThis.window; });
+  setDoc({ id: 'book' });
+  setAiConfig({ directAvailable: true, recipient: 'api.example.org' });
+  assert.equal(M1State.aiConfig.recipient, 'api.example.org');
+  const requests = [];
+  const busy = [];
+  t.after(on('ai:launching', (value) => busy.push(value)));
+  t.mock.method(aiApi, 'annotate', async (_, body) => {
+    requests.push(body);
+    throw new Error('response lost');
+  });
+  const payload = { docId: 'book', recipient: M1State.aiConfig.recipient, executionMode: 'direct' };
+  await startAiAnnotationTask(payload);
+  await startAiAnnotationTask(payload);
+  await startAiAnnotationTask({ ...payload, prompt: 'changed' });
+  assert.deepEqual(busy, [true, false, true, false, true, false]);
+  assert.equal(requests[0].recipient, 'api.example.org');
+  assert.ok(requests[0].idempotency_key);
+  assert.equal(requests[1].idempotency_key, requests[0].idempotency_key);
+  assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
 });

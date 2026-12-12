@@ -1,0 +1,176 @@
+// Optional standalone browser acceptance test. Run with Playwright and
+// PyMuPDF installed: node tests/reader_browser.mjs
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const root = mkdtempSync(join(tmpdir(), 'reader-browser-'));
+const pdf = join(root, 'sample.pdf');
+const notes = join(root, 'notes');
+const python = process.env.PDF_READER_PYTHON || 'python3';
+let browser, server, pending;
+const requests = [];
+const provider = createServer(async (req, res) => {
+  let source = '';
+  for await (const chunk of req) source += chunk;
+  requests.push(JSON.parse(source));
+  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
+  pending = res;
+});
+try {
+  execFileSync(python, ['-c', `
+import pymupdf, sys
+doc = pymupdf.open()
+doc.new_page().insert_text((72, 72), "Reader test")
+doc.new_page()
+doc.save(sys.argv[1])
+`, pdf]);
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run'),
+      PDF_READER_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'local-test',
+      OPENAI_BASE_URL: 'http://127.0.0.1:' + provider.address().port, PDF_READER_PYTHON: python },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const [output] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+  const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({ viewport: { width: 1180, height: 800 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on('pageerror', err => { errors.push(err.message); console.error(err.message); });
+  page.on('response', res => {
+    if (res.status() >= 400 && !res.url().endsWith('/favicon.ico')) errors.push(res.url());
+  });
+  await page.goto(url + '/?file=' + encodeURIComponent(pdf));
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+  assert.ok(await page.evaluate(() => window.__pdfReaderM1.state.doc?.id));
+  await page.click('#btn-page-note');
+  await page.fill('#ns-textarea', 'Energy $E=mc^2$');
+  await page.waitForSelector('#ns-preview .katex');
+  await page.keyboard.press('Control+s');
+  await page.waitForSelector('#ns-status-badge.is-synced');
+  await page.click('#ns-close');
+  await page.click('#btn-drawer');
+  await page.click('[data-tab=notes]');
+  const card = page.locator('.card-comment');
+  await card.locator('.m1-edit').click();
+  await card.locator('textarea').fill('discard');
+  await page.keyboard.press('Escape');
+  await card.locator('.m1-md-preview .katex').waitFor();
+  await card.locator('.m1-md-preview').dblclick();
+  await card.locator('textarea').fill('Saved $$x^2$$');
+  await card.locator('.m1-dual-live .katex-display').waitFor();
+  await page.keyboard.press('Control+Enter');
+  await card.locator('.m1-md-preview .katex-display').waitFor();
+  const md = join(notes, readdirSync(notes).find(name => name.endsWith('.md')));
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /Saved \$\$x\^2\$\$/);
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.items[0]?.comment === 'Saved $$x^2$$');
+  await page.setViewportSize({ width: 630, height: 780 });
+  await page.click('#btn-page-note');
+  await page.waitForSelector('#stage.split-vertical.notes-split-open');
+  await page.click('#ns-tab-book');
+  await page.fill('#ns-textarea', 'Book summary');
+  writeFileSync(md, readFileSync(md, 'utf8').replace(/<!-- My Notes:start[^\n]*\n/, '$&External edit\n'));
+  await page.keyboard.press('Control+s');
+  await page.waitForSelector('#ns-status-badge.is-draft');
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
+  await page.click('#ns-confirm-btn');
+  await page.waitForSelector('#ns-merge:visible');
+  const proposal = await page.inputValue('#ns-proposal');
+  assert.match(proposal, /Saved \$\$x\^2\$\$/);
+  assert.match(proposal, /Book summary/);
+  await page.click('#ns-merge-confirm');
+  await page.waitForFunction(() => /retained|保留/.test(document.querySelector('#ns-merge-status').textContent));
+  assert.match(await page.inputValue('#ns-original'), /External edit/);
+  const merged = proposal.replace('Book summary', 'External edit\nBook summary');
+  await page.fill('#ns-proposal', merged);
+  writeFileSync(md, merged);
+  await page.click('#ns-merge-confirm');
+  await page.waitForSelector('#ns-merge', { state: 'hidden' });
+  await page.waitForSelector('#ns-status-badge.is-synced');
+  const modeChanged = page.waitForResponse(r => r.url().endsWith('/api/notes/my/sync-mode'));
+  await page.check('#ns-automatic');
+  assert.equal((await (await modeChanged).json()).automatic, true);
+  assert.match(readFileSync(md, 'utf8'), /Book summary/);
+  await page.click('#ns-close');
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.click('#btn-area');
+  await page.mouse.move(250, 215);
+  await page.mouse.down();
+  await page.mouse.move(450, 300, { steps: 5 });
+  await page.mouse.up();
+  await page.click('#area-tray');
+  await page.waitForSelector('.tray-card img');
+  await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
+  await page.locator('.tray-cb').nth(1).uncheck();
+  await page.waitForSelector('#tray-clear-selected');
+  await page.fill('#tray-prompt', 'Explain this area');
+  await page.waitForSelector('#tray-direct');
+  await page.click('#tray-ai-note');
+  await page.waitForSelector('.pr-task-anchor');
+  const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
+  await page.click('#tray-clear-selected');
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
+  assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import mcp_server
+mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
+`, taskId], {
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') },
+  });
+  await page.waitForSelector('.pr-task-anchor', { state: 'detached' });
+  await page.waitForSelector('.pr-area');
+  await page.waitForSelector('.card .qa-shot');
+  await page.click('#drawer-close');
+  if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
+  const box = await page.locator('.pr-area').first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForSelector('#pop-comment .katex');
+  await page.click('#pop-comment .m1-edit');
+  await page.fill('#pop-comment textarea', 'Edited $z=3$');
+  await page.keyboard.press('Control+Enter');
+  await page.waitForSelector('#pop-comment .m1-md-preview .katex');
+  assert.match(readFileSync(md, 'utf8'), /Edited \$z=3\$/);
+  assert.equal(requests.length, 0);
+  await page.click('#pop-comment .m1-md-preview');
+  await page.locator('.tray-cb').check();
+  await page.click('#tray-direct');
+  await page.waitForSelector('#ai-preview:visible');
+  assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
+  assert.equal(requests[0].stream, true);
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-preview', { state: 'hidden' });
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /partial answer/);
+  await page.click('#tray-direct');
+  await page.waitForSelector('#ai-preview:visible');
+  assert.equal(requests.length, 2);
+  pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
+  await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
+  assert.equal(readFileSync(md, 'utf8').match(/partial answer completed/g)?.length, 1);
+  assert.deepEqual(errors, []);
+  console.log('Standalone browser acceptance passed');
+} finally {
+  provider.close();
+  provider.closeAllConnections();
+  await browser?.close();
+  if (server && server.exitCode === null) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
+  rmSync(root, { recursive: true, force: true });
+}

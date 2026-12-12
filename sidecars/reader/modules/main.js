@@ -22,9 +22,11 @@ import {
 function handlePollUpdate(payload) {
   if (!payload || typeof payload !== 'object') return;
   const prevMdSig = M1State.mdSig;
+  const prevDraftSig = M1State.draftSig;
+  if (payload.draftSig !== undefined) M1State.draftSig = payload.draftSig;
   if (payload.mdSig !== undefined) {
     M1State.mdSig = String(payload.mdSig || '0:0');
-    if (M1State.doc && prevMdSig !== M1State.mdSig) {
+    if (M1State.doc && (prevMdSig !== M1State.mdSig || prevDraftSig !== M1State.draftSig)) {
       onMdSigChanged(M1State.mdSig);
     }
   }
@@ -65,7 +67,7 @@ export function initM1() {
     onItemsChanged,
     onDocOpened(doc) {
       setDoc(doc);
-      setPage(bridge.page);
+      setPage(window.__pdfReaderBridge?.page || 1);
     },
     onPageChanged(page) {
       setPage(page);

@@ -15,6 +15,7 @@
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
 
+import { readAnswer } from './direct-stream.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -92,7 +93,7 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'main.js'];
-const SERVER_FILES = ['main.mjs'];
+const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -811,6 +812,8 @@ api('/api/poll', async (d) => {
 
   if (hasDoc) {
     const sig = String(sigs?.sig || '0:0');
+    out.markdown_revision = sigs.markdown_revision;
+    out.markdown_pending = sigs.markdown_pending;
     out.sig = sig;
     if (sig === '0:0') {
       if (d.sig && d.sig !== '0:0') out.items = [];
@@ -821,6 +824,7 @@ api('/api/poll', async (d) => {
     const traySig = String(sigs?.traySig || '0:0');
     out.traySig = traySig;
     out.mdSig = String(sigs?.mdSig || '0:0');
+    out.draftSig = String(sigs?.draftSig || '0:0');
     out.activeTasks = Array.isArray(sigs?.activeTasks) ? sigs.activeTasks : [];
     if (d.traySig !== undefined && d.traySig !== traySig) {
       const tr = await worker.call('tray_list', { doc: docId });
@@ -1074,13 +1078,13 @@ api('/api/annot/upsert', async (d) => {
   const params = { doc: doc.id, item };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
-  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
-  return { ok: true, item: res?.item, sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/export', async (d) => {
@@ -1101,7 +1105,7 @@ api('/api/export', async (d) => {
   }
 
   const res = await worker.call('write_markdown', { doc: doc.id });
-  const md = String(res?.path || '');
+  const md = String(res?.original && res.markdown_pending ? res.original : res?.path || '');
   if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or crop an area first' };
   if (openMode === 'typora') {
     const openRes = await openPathDefault(md, { app: TYPORA_APP });
@@ -1109,7 +1113,8 @@ api('/api/export', async (d) => {
   } else if (openMode === 'finder') {
     await openPathDefault(md, { reveal: true });
   }
-  return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown' };
+  return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown',
+    markdown_pending: Boolean(res?.markdown_pending) };
 });
 
 api('/api/reveal', async (d) => {
@@ -1228,17 +1233,31 @@ function detectDirectAiProvider() {
       apiKey: anthropicKey,
       model: modelOverride || 'claude-sonnet-4-20250514',
     } : null,
-    openai: (openaiKey || deepseekKey) ? {
-      provider: openaiKey ? 'openai' : 'deepseek',
-      apiKey: openaiKey || deepseekKey,
-      baseUrl: String(process.env.OPENAI_BASE_URL || (openaiKey ? 'https://api.openai.com/v1' : 'https://api.deepseek.com/v1')).replace(/\/+$/, ''),
-      model: modelOverride || (openaiKey ? 'gpt-4o-mini' : 'deepseek-chat'),
+    openai: openaiKey ? {
+      provider: 'openai', apiKey: openaiKey,
+      baseUrl: String(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+      model: modelOverride || 'gpt-4o-mini',
+    } : null,
+    deepseek: deepseekKey ? {
+      provider: 'deepseek', apiKey: deepseekKey,
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: modelOverride || 'deepseek-chat',
     } : null,
   };
 
-  if (preferred && providers[preferred]) return providers[preferred];
-  if (preferred === 'deepseek' && providers.openai) return providers.openai;
-  return providers.gemini || providers.anthropic || providers.openai || null;
+  const configured = Object.values(providers).filter(Boolean);
+  const cfg = preferred ? (Object.hasOwn(providers, preferred) && providers[preferred])
+    : configured.length === 1 ? configured[0] : null;
+  if (!cfg) return null;
+  if (cfg.baseUrl) {
+    try {
+      cfg.recipient = new URL(cfg.baseUrl).host;
+    } catch { return null; }
+    if (!cfg.recipient) return null;
+  } else {
+    cfg.recipient = cfg.provider;
+  }
+  return cfg;
 }
 
 function loadTaskImagesBase64(task) {
@@ -1250,10 +1269,8 @@ function loadTaskImagesBase64(task) {
     const rel = String(it?.image_rel || '').trim();
     if (!rel) continue;
     const abs = resolveCapturePath(rel);
-    if (!abs || !existsSync(abs)) continue;
-    try {
-      images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
-    } catch {}
+    if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
+    images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
   }
   return images;
 }
@@ -1281,24 +1298,20 @@ function buildDirectAiPrompt(task) {
   return parts.join('\n\n');
 }
 
-async function callDirectAiProvider(cfg, promptText, images, signal) {
+async function callDirectAiProvider(cfg, promptText, images, signal, onProgress) {
   if (cfg.provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
     for (const img of images) {
       parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
     }
     const res = await fetch(url, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
       body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
     });
-    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
-    const data = await res.json();
-    const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('').trim();
-    if (!text) throw new Error('Gemini returned empty response');
-    return text;
+    return readAnswer(res, cfg.provider, onProgress);
   }
   if (cfg.provider === 'anthropic') {
     const content = [{ type: 'text', text: promptText }];
@@ -1306,39 +1319,31 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
       content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
     }
     const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       signal,
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': cfg.apiKey,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({ model: cfg.model, max_tokens: 2048, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: 2048, messages: [{ role: 'user', content }] }),
     });
-    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
-    const data = await res.json();
-    const text = (data?.content || []).filter((b) => b?.type === 'text').map((b) => b.text).join('').trim();
-    if (!text) throw new Error('Anthropic returned empty response');
-    return text;
+    return readAnswer(res, cfg.provider, onProgress);
   }
   const content = [{ type: 'text', text: promptText }];
   for (const img of images) {
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
   }
   const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     signal,
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${cfg.apiKey}`,
     },
-    body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content }] }),
+    body: JSON.stringify({ model: cfg.model, stream: true, messages: [{ role: 'user', content }] }),
   });
-  if (!res.ok) throw new Error(`${cfg.provider} API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
-  const data = await res.json();
-  const text = String(data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new Error(`${cfg.provider} returned empty response`);
-  return text;
+  return readAnswer(res, cfg.provider, onProgress);
 }
 
 function runDirectAiJob(task, cfg) {
@@ -1353,10 +1358,15 @@ function runDirectAiJob(task, cfg) {
       expected_status: currentStage,
       stage: currentStage,
       lease_seconds: 90,
-    }).catch(() => {});
+    }).catch(() => {
+      if (currentStage === 'streaming' && !controller.signal.aborted) {
+        controller.abort(new Error('AI task lease renewal failed'));
+      }
+    });
   }, 30000);
   renewTimer.unref?.();
-  activeAiJobs.set(taskId, { controller, renewTimer, timeoutTimer });
+  const job = { controller, renewTimer, timeoutTimer, preview: '' };
+  activeAiJobs.set(taskId, job);
 
   (async () => {
     try {
@@ -1370,8 +1380,12 @@ function runDirectAiJob(task, cfg) {
       currentStage = 'streaming';
       const promptText = buildDirectAiPrompt(task);
       const images = loadTaskImagesBase64(task);
-      const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal);
-      if (controller.signal.aborted) return;
+      const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
+        job.preview = partial;
+        timeoutTimer.refresh();
+      });
+      controller.signal.throwIfAborted();
+      clearTimeout(timeoutTimer);
       await worker.call('ai_task_update', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1388,7 +1402,7 @@ function runDirectAiJob(task, cfg) {
       });
     } catch (err) {
       if (controller.signal.aborted && String(controller.signal.reason || '') === 'user_cancelled') return;
-      const msg = err?.message || String(err || 'AI annotation failed');
+      const msg = controller.signal.reason?.message || err?.message || 'AI annotation failed';
       await worker.call('ai_task_fail', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1408,6 +1422,7 @@ api('/api/ai/config', () => {
     ok: true,
     directAvailable: Boolean(cfg),
     provider: cfg ? cfg.provider : null,
+    recipient: cfg?.recipient || null,
     model: cfg ? cfg.model : null,
     maxImages: 8,
   };
@@ -1416,11 +1431,16 @@ api('/api/ai/config', () => {
 api('/api/ai/annotate', async (d) => {
   const doc = await requireDoc(d.doc);
   const cfg = detectDirectAiProvider();
-  const requestedMode = String(d.execution_mode || '').trim().toLowerCase();
-  const executionMode = (requestedMode === 'mcp' || !cfg) ? 'mcp' : 'direct';
+  const executionMode = d.execution_mode ?? d.mode ?? 'mcp';
+  if (!['mcp', 'direct'].includes(executionMode)) throw new Error('Invalid AI execution mode');
+  if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient)) {
+    throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
+  }
   const res = await worker.call('ai_task_create', {
     doc: doc.id,
     execution_mode: executionMode,
+    idempotency_key: d.idempotency_key,
+    retry_of: d.retry_of,
     target_mode: 'pdf_annotation',
     prompt: String(d.prompt || ''),
     ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
@@ -1430,13 +1450,16 @@ api('/api/ai/annotate', async (d) => {
     ...(executionMode === 'direct' ? { owner_id: GATEWAY_OWNER_ID, lease_seconds: 90 } : {}),
   });
   const task = res?.task || null;
-  if (executionMode === 'direct' && task && cfg) {
+  if (executionMode === 'direct' && task && cfg && !res.replayed) {
     runDirectAiJob(task, cfg);
   }
   return {
     ok: true,
     task,
     execution_mode: executionMode,
+    mode: executionMode === 'direct' ? 'direct' : 'mcp_queued',
+    task_id: task?.id,
+    status: task?.status,
     provider: executionMode === 'direct' && cfg ? cfg.provider : null,
     model: executionMode === 'direct' && cfg ? cfg.model : null,
   };
@@ -1456,32 +1479,25 @@ function isGatewayOwnerAlive(ownerId) {
   }
 }
 
-let orphanReconciled = false;
-async function reconcileOrphanDirectTasksOnce() {
-  if (orphanReconciled) return;
-  orphanReconciled = true;
-  try {
-    const res = await worker.call('ai_task_list', { active_only: true, target_mode: 'pdf_annotation' });
-    const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
-    for (const task of tasks) {
-      if (!task || task.execution_mode !== 'direct' || !task.owner_id) continue;
-      if (task.owner_id === GATEWAY_OWNER_ID || isGatewayOwnerAlive(task.owner_id)) continue;
-      await worker.call('ai_task_fail', {
-        id: task.id,
-        owner_id: task.owner_id,
-        error_msg: 'Gateway restarted before AI annotation completed; please retry.',
-      }).catch(() => {});
-    }
-  } catch {}
-}
-
+let nextLeaseCheck = 0;
 api('/api/ai/task-status', async (d) => {
-  await reconcileOrphanDirectTasksOnce();
+  // Only SQLite can decide expiry. A gateway PID may be absent or reused.
+  if (Date.now() >= nextLeaseCheck) {
+    nextLeaseCheck = Date.now() + 5000;
+    await worker.call('ai_task_expire_stale', {});
+  }
   const doc = await requireDoc(d.doc);
-  if (d.id) {
-    const res = await worker.call('ai_task_get', { id: String(d.id) });
+  const id = d.id || d.task_id;
+  if (id) {
+    const res = await worker.call('ai_task_get', { id: String(id) });
     const task = res?.task && res.task.doc_id === doc.id ? res.task : null;
-    return { ok: true, task };
+    if (!task) return { ok: true, task: null };
+    const job = task.owner_id === GATEWAY_OWNER_ID && ['streaming', 'anchoring'].includes(task.status)
+      ? activeAiJobs.get(task.id) : null;
+    return {
+      ok: true, task, task_id: task.id, status: task.status, partial_text: job?.preview || '',
+      note_id: task.result_note_id, error: task.error_msg,
+    };
   }
   const res = await worker.call('ai_task_list', {
     doc: doc.id,
@@ -1506,22 +1522,28 @@ api('/api/ai/task-cancel', async (d) => {
     }
     cancelOwnerId = existing.owner_id;
   }
-  const job = activeAiJobs.get(id);
-  if (job) {
-    clearTimeout(job.timeoutTimer);
-    clearInterval(job.renewTimer);
-    job.controller.abort('user_cancelled');
-    activeAiJobs.delete(id);
-  }
   const res = await worker.call('ai_task_cancel', {
     id,
     doc: doc.id,
     ...(existing.execution_mode === 'direct' ? { owner_id: cancelOwnerId } : {}),
   });
+  const job = activeAiJobs.get(id);
+  if (job && res?.task?.status === 'cancelled') {
+    clearTimeout(job.timeoutTimer);
+    clearInterval(job.renewTimer);
+    job.controller.abort('user_cancelled');
+    activeAiJobs.delete(id);
+  }
   return { ok: true, task: res?.task || null, already_terminal: Boolean(res?.already_terminal) };
 });
 
 // --- M1 Markdown My Notes Sync APIs ---
+
+api('/api/notes/my/sync-mode', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('notes_sync_mode', { doc: doc.id, automatic: d.automatic });
+  return { ok: true, ...res };
+});
 
 api('/api/notes/my/read', async (d) => {
   const doc = await requireDoc(d.doc);
@@ -1546,6 +1568,7 @@ api('/api/notes/my/confirm', async (d) => {
     doc: doc.id,
     expected_draft_version: parseInt(d.expected_draft_version, 10) || 0,
     expected_merged_md_hash: String(d.expected_merged_md_hash || ''),
+    merged_text: d.merged_text,
   });
   return res || { ok: false, error: 'Empty notes_my_confirm response' };
 });

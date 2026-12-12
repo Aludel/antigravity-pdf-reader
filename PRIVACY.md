@@ -7,14 +7,16 @@
 ## 1. Data Collection & External Transmission
 
 - **Zero Telemetry or Analytics:** The plugin and MCP server do **not** collect, log, or transmit any usage telemetry, crash reports, analytics, or personal identifiers.
-- **Zero Automatic External Network Requests:** By default, the plugin and `pdf_reader_mcp` are **100% offline** with no background or automatic outbound internet requests. In standalone mode (Claude Desktop / DeepSeek Harness), the embedded `pdf.js` reader binds exclusively to loopback (`127.0.0.1`) on your own machine. Only when you explicitly click **Check for Updates** at the bottom of the `More` menu does the reader make a single read-only request to the GitHub Releases API (`https://api.github.com/repos/Aludel/antigravity-pdf-reader/releases/latest`) to compare version numbers — no telemetry, personal data, or document information is sent.
+- **Zero Automatic External Network Requests:** By default, the plugin and `pdf_reader_mcp` are **100% offline** with no background or automatic outbound internet requests. In standalone mode (Claude Desktop / DeepSeek Harness), the embedded `pdf.js` reader binds exclusively to loopback (`127.0.0.1`) on your own machine. When you explicitly click **Check for Updates** at the bottom of the `More` menu does the reader make a single read-only request to the GitHub Releases API (`https://api.github.com/repos/Aludel/antigravity-pdf-reader/releases/latest`) to compare version numbers — no telemetry, personal data, or document information is sent.
+
+- **Optional direct AI annotations.** Configuring an API key enables a separate direct-send button. The MCP button and keyboard shortcut still queue work for your host. Clicking direct send or retrying a direct task sends the document name or identifier, request, selected excerpts, page numbers and up to eight selected PNG crops to the displayed recipient. This can be Google Gemini, Anthropic, OpenAI, DeepSeek or the OpenAI-compatible server configured with `OPENAI_BASE_URL`. The gateway reads credentials locally and authenticates to that service. Its data handling policy applies.
 
 ## 2. How Your Files & Notes Are Stored
 
 All files read or created by the plugin remain strictly on your local filesystem under your user account:
 
 - **Source PDFs:** Opened in-place from the local file paths you specify; original PDF files are never modified.
-- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside `.pdfnotes/` JSON metadata.
+- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside the SQLite database `.pdfnotes/knowledge.db`, captures and working drafts. The database also stores tray selections, task snapshots and results.
 - **Runtime State:** Ephemeral viewer state (`state.json`, `open_request.json`, `standalone.json`) is stored locally under the plugin's `run/` directory (or `PDF_READER_RUN_DIR`).
 
 ## 3. Interaction with Your AI Host

@@ -48,7 +48,7 @@ const NS = {
   bookLoaded: false,
   bookVersion: '',
   draftVersion: 0,
-  mergedMdHash: '',
+  automatic: false,
   hasDraft: false,
   externalConflict: null,
 
@@ -146,7 +146,10 @@ function renderStatusBar() {
   if (badge) {
     badge.className = 'ns-status';
     let text = '';
-    if (NS.syncStatus === 'dirty') {
+    if (NS.syncStatus === 'pending') {
+      text = tr('Saved locally · Markdown pending', '已保存到本地 · Markdown 待同步');
+      badge.classList.add('is-draft');
+    } else if (NS.syncStatus === 'dirty') {
       text = tr('Unsaved', '未保存');
     } else if (NS.syncStatus === 'saving') {
       text = tr('Saving…', '保存中…');
@@ -173,10 +176,18 @@ function renderStatusBar() {
   }
 
   if (confirmBtn) {
-    const showConfirm = NS.tab === 'book' && NS.hasDraft && !NS.externalConflict && NS.mode !== 'overview';
+    const showConfirm = NS.hasDraft || bridge()?.markdownPending;
     confirmBtn.classList.toggle('hidden', !showConfirm);
-    confirmBtn.disabled = NS.syncStatus === 'saving' || NS.bookDirty;
-    confirmBtn.textContent = tr('Keep file & discard draft', '保留文件版本并丢弃草稿');
+    confirmBtn.disabled = NS.syncStatus === 'saving' || Boolean(NS.externalConflict);
+    confirmBtn.textContent = tr('Review merge', '查看合并稿');
+  }
+  const automatic = $('ns-automatic');
+  if (automatic) {
+    $('ns-sync-mode').classList.toggle('hidden', NS.tab !== 'book' || !NS.bookLoaded);
+    automatic.checked = NS.automatic;
+    automatic.disabled = NS.syncStatus === 'saving' || NS.bookDirty || NS.hasDraft || Boolean(NS.externalConflict);
+    $('ns-sync-label').textContent = tr('Auto-sync this book', '本书自动同步');
+    automatic.title = tr('When enabled, future saves update the original Markdown.', '开启后，后续保存会直接更新 Markdown 原文件。');
   }
 
   if (hint) {
@@ -195,12 +206,22 @@ function renderConflictBanner() {
   banner.classList.toggle('hidden', !show);
   if (!show) return;
 
+  const comparison = $('ns-conflict-comparison');
   const reason = NS.externalConflict.reason || 'external_modified';
+  const newerDraft = reason === 'stale_draft_version' && NS.externalConflict.draft_text != null;
+  if (comparison) {
+    comparison.textContent = newerDraft ? NS.externalConflict.draft_text : NS.externalConflict.external_my_notes ?? NS.diskText;
+  }
   if (msg) {
-    if (reason === 'missing_markers') {
+    if (newerDraft) {
       msg.textContent = tr(
-        'My Notes markers were removed externally. Reload external file or overwrite to restore.',
-        '外部编辑移除了 My Notes 标记块。请选择重载外部版本或强制覆盖恢复。',
+        'Another window updated the draft. Load that draft or replace it with your editor text.',
+        '另一窗口更新了草稿。可载入下方草稿，或用当前编辑内容替换它。',
+      );
+    } else if (reason === 'missing_markers') {
+      msg.textContent = tr(
+        'Restore the My Notes markers in the external file, then reload or retry.',
+        '请在外部文件中恢复 My Notes 起止标记，再重载或重试。',
       );
     } else {
       msg.textContent = tr(
@@ -209,8 +230,10 @@ function renderConflictBanner() {
       );
     }
   }
-  if (reloadBtn) reloadBtn.textContent = tr('Reload External', '重载外部版本');
-  if (overwriteBtn) overwriteBtn.textContent = tr('Force Overwrite', '强制覆盖');
+  if (reloadBtn) reloadBtn.textContent = newerDraft ? tr('Load latest draft', '载入最新草稿') : tr('Reload External', '重载外部版本');
+  if (overwriteBtn) {
+    overwriteBtn.textContent = reason === 'missing_markers' ? tr('Retry', '重试') : tr('Use editor text', '使用编辑内容');
+  }
 }
 
 function renderLivePreview() {
@@ -324,7 +347,7 @@ function loadPageNoteIntoEditor() {
   NS.pageText = String(item?.comment || '');
   const ta = $('ns-textarea');
   if (ta && ta.value !== NS.pageText) ta.value = NS.pageText;
-  NS.syncStatus = item ? 'synced' : 'idle';
+  NS.syncStatus = bridge()?.markdownPending ? 'pending' : item ? 'synced' : 'idle';
   syncTabsAndModesUi();
 }
 
@@ -336,16 +359,18 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
     const res = await notesMyApi.read(docId);
     if (!current()) return false;
     const changed = NS.bookLoaded && NS.diskVersion !== res.my_notes_version;
-    NS.bookFullMd = String(res.full_md || '');
+    NS.bookFullMd = String(res.proposed_md || res.full_md || '');
     NS.bookVersion = String(res.my_notes_version || '');
     NS.draftVersion = Number(res.draft_version || 0);
-    NS.mergedMdHash = String(res.merged_md_hash || '');
+    NS.automatic = Boolean(res.automatic);
     NS.diskVersion = NS.bookVersion;
     NS.diskText = String(res.my_notes || '');
     NS.hasDraft = Boolean(res.draft_path && typeof res.draft_text === 'string');
-    NS.bookText = NS.hasDraft && !discard ? res.draft_text : NS.diskText;
+    if (bridge()) bridge().markdownPending = NS.hasDraft;
+    const recoverDraft = NS.hasDraft && (!discard || NS.externalConflict?.reason === 'stale_draft_version');
+    NS.bookText = recoverDraft ? res.draft_text : NS.diskText;
     // A recovered draft must still compare against its original disk version.
-    if (NS.hasDraft && !discard && res.base_my_notes_version) {
+    if (recoverDraft && res.base_my_notes_version) {
       NS.bookVersion = res.base_my_notes_version;
     }
     NS.bookDirty = false;
@@ -382,6 +407,7 @@ async function writePageSnapshot() {
     if (!await b.deleteItems([id])) return false;
     NS.pageNoteId = null;
   }
+  NS.bookLoaded = false;
   NS.pageDirty = NS.pageText !== text;
   return true;
 }
@@ -391,22 +417,26 @@ async function writeBookSnapshot(force) {
   let version = NS.bookVersion;
   let draft = NS.draftVersion;
   if (force) {
-    const fresh = await notesMyApi.read(docId);
-    version = fresh.my_notes_version;
-    draft = fresh.draft_version;
+    // Bind the decision to the version shown in the banner. Another edit
+    // between preview and click must trigger a new conflict.
+    version = NS.externalConflict.my_notes_version ?? NS.diskVersion;
+    draft = NS.externalConflict.draft_version ?? NS.draftVersion;
   }
   const res = await notesMyApi.write(docId, text, version, draft);
-  if (res.conflict) {
+  if (res.conflict && !res.markdown_pending) {
     NS.externalConflict = res;
     return false;
   }
-  NS.bookVersion = res.my_notes_version;
+  if (res.conflict && NS.diskVersion !== res.my_notes_version) {
+    toast(tr('External changes detected. Draft saved for review.', '外部文件已修改，草稿已保存，请查看合并稿。'));
+  }
+  NS.bookVersion = res.markdown_pending ? version : res.my_notes_version;
   NS.draftVersion = res.draft_version;
-  NS.mergedMdHash = res.merged_md_hash;
-  NS.diskText = text;
+  NS.hasDraft = Boolean(res.draft_path);
+  if (bridge()) bridge().markdownPending = NS.hasDraft;
+  NS.diskText = NS.hasDraft ? res.external_my_notes : text;
   NS.diskVersion = res.my_notes_version;
   if (res.md_sig) M1State.mdSig = res.md_sig;
-  NS.hasDraft = false;
   NS.bookDirty = NS.bookText !== text;
   NS.externalConflict = null;
   return true;
@@ -414,23 +444,9 @@ async function writeBookSnapshot(force) {
 
 // All navigation and export paths join the same write. Keep the old page
 // bound until its last edit succeeds, including edits made during the POST.
-async function drainNotes({ force = false, confirm = false } = {}) {
+async function drainNotes({ force = false } = {}) {
   setSyncStatus('saving');
   try {
-    if (confirm && NS.hasDraft && !NS.bookDirty) {
-      const res = await notesMyApi.confirm(NS.docId, NS.draftVersion, NS.mergedMdHash);
-      if (res.conflict) {
-        NS.externalConflict = res;
-        return false;
-      }
-      NS.hasDraft = false;
-      NS.bookVersion = NS.diskVersion;
-      NS.draftVersion = res.draft_version;
-      if (!NS.bookDirty) {
-        NS.bookText = NS.diskText;
-        $('ns-textarea').value = NS.bookText;
-      }
-    }
     while (NS.pageDirty || NS.bookDirty || force) {
       if (NS.pageDirty) {
         if (!await writePageSnapshot()) return false;
@@ -450,7 +466,7 @@ function saveNotes(options = {}) {
   clearSaveTimer();
   if (NS.saving) return NS.saving;
   if (NS.externalConflict && !options.force) return Promise.resolve(false);
-  if (!NS.pageDirty && !NS.bookDirty && !options.force && !options.confirm) return Promise.resolve(true);
+  if (!NS.pageDirty && !NS.bookDirty && !options.force) return Promise.resolve(true);
   ++NS.loadSeq;
   NS.saving = drainNotes(options).then(ok => {
     clearSaveTimer();
@@ -659,6 +675,7 @@ export function closeNotesSplit() {
 export function onItemsChanged() {
   if (!NS.open) return;
   if (NS.tab === 'page' && !NS.saving) loadPageNoteIntoEditor();
+  if (NS.tab === 'page') NS.bookLoaded = false;
   if (NS.mode === 'overview') loadBookNotes(NS.docId);
 }
 
@@ -671,9 +688,94 @@ export async function onMdSigChanged(sig) {
   if (NS.bookDirty || NS.externalConflict || NS.saving) return;
   if (!NS.open || (NS.tab !== 'book' && NS.mode !== 'overview')) {
     NS.bookLoaded = false;
+    if (NS.open && !NS.pageDirty) loadPageNoteIntoEditor();
     return;
   }
   await loadBookNotes(docId, { external: true });
+}
+
+function bindMergeDialog() {
+  const dialog = $('ns-merge');
+  if (!dialog) return;
+  const status = $('ns-merge-status');
+  const confirm = $('ns-merge-confirm');
+  const proposal = $('ns-proposal');
+  let review = null;
+  const isCurrent = snapshot => snapshot === review && snapshot.docId === NS.docId && dialog.open;
+  $('ns-confirm-btn').addEventListener('click', async () => {
+    const docId = NS.docId;
+    if (dialog.open || !await flushNotes() || docId !== NS.docId) return;
+    try {
+      const res = await notesMyApi.read(docId);
+      if (docId !== NS.docId || !NS.open || NS.pageDirty || NS.bookDirty || dialog.open) return;
+      if (!res.draft_path || !res.proposed_md) {
+        await loadBookNotes(docId);
+        toast(tr('No working draft to merge.', '当前没有待合并的草稿。'));
+        return;
+      }
+      review = { docId, version: res.draft_version };
+      $('ns-merge-title').textContent = tr('Review Markdown merge', '核对 Markdown 合并稿');
+      $('ns-merge-help').textContent = tr(
+        'Compare both versions. Edit the proposal here, then copy it into the original file and save externally. Confirm checks the saved file before clearing the draft.',
+        '对照原文件修改合并稿，复制到外部编辑器并保存到原文件。确认时会重新读取原文件，内容一致才清除草稿。',
+      );
+      $('ns-original-label').textContent = tr('Original file · read only', '原文件 · 只读');
+      $('ns-proposal-label').textContent = tr('Merge proposal · temporary edits', '合并稿 · 此处修改为临时内容');
+      $('ns-original').value = res.full_md;
+      proposal.value = res.proposed_md;
+      $('ns-merge-close').textContent = tr('Close', '关闭');
+      $('ns-merge-open').textContent = tr('Open original', '打开原文件');
+      $('ns-merge-copy').textContent = tr('Copy proposal', '复制合并稿');
+      confirm.textContent = tr('Verify saved file', '核对并确认');
+      status.textContent = res.path;
+      dialog.showModal();
+    } catch (err) { toast(err.message); }
+  });
+  $('ns-merge-close').addEventListener('click', () => dialog.close());
+  $('ns-merge-open').addEventListener('click', () => bridge()?.exportNotes?.());
+  $('ns-merge-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(proposal.value);
+      status.textContent = tr('Proposal copied', '合并稿已复制');
+    } catch {
+      proposal.select();
+      status.textContent = tr('Use Ctrl/Cmd+C to copy the selected text.', '请按 Ctrl/Cmd+C 复制选中内容。');
+    }
+  });
+  confirm.addEventListener('click', async () => {
+    const snapshot = review;
+    if (!snapshot || !isCurrent(snapshot) || confirm.disabled) return;
+    confirm.disabled = proposal.readOnly = true;
+    try {
+      const res = await notesMyApi.confirm(snapshot.docId, snapshot.version, proposal.value);
+      if (!isCurrent(snapshot)) return;
+      if (res.conflict) {
+        status.textContent = res.reason === 'stale_draft_version'
+          ? tr('Draft changed. Reopen to compare the latest versions.', '草稿已变化，请重新打开核对最新版本。')
+          : tr('File differs from proposal. Draft retained.', '原文件与合并稿不一致，草稿已保留。');
+        return;
+      }
+      dialog.close();
+      NS.bookLoaded = false;
+      await loadBookNotes(snapshot.docId);
+      if (snapshot.docId === NS.docId && NS.tab === 'page') loadPageNoteIntoEditor();
+    } catch (err) {
+      if (isCurrent(snapshot)) status.textContent = err.message;
+    } finally {
+      confirm.disabled = proposal.readOnly = false;
+    }
+  });
+  const automatic = $('ns-automatic');
+  automatic.addEventListener('change', async () => {
+    const docId = NS.docId;
+    const enabled = automatic.checked;
+    automatic.disabled = true;
+    try {
+      const res = await notesMyApi.mode(docId, enabled);
+      if (docId === NS.docId) NS.automatic = res.automatic;
+    } catch (err) { toast(err.message); }
+    finally { renderStatusBar(); }
+  });
 }
 
 export function initNotesSplit() {
@@ -695,9 +797,7 @@ export function initNotesSplit() {
     const docId = NS.docId;
     if (await flushNotes() && docId === NS.docId) bridge()?.exportNotes?.();
   });
-  $('ns-confirm-btn')?.addEventListener('click', () => {
-    if (NS.hasDraft && !NS.saving && !NS.bookDirty) saveNotes({ confirm: true });
-  });
+  bindMergeDialog();
   $('ns-conflict-reload')?.addEventListener('click', () => {
     if (!NS.saving) loadBookNotes(NS.docId, { discard: true });
   });
@@ -729,7 +829,8 @@ export function initNotesSplit() {
     NS.bookLoaded = false;
     NS.bookVersion = '';
     NS.draftVersion = 0;
-    NS.mergedMdHash = '';
+    NS.automatic = false;
+    if ($('ns-merge')?.open) $('ns-merge').close();
     NS.hasDraft = false;
     NS.externalConflict = null;
     if (!doc) {

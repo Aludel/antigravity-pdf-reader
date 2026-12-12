@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — 跨平台智能体 PDF 阅读与上下文画布插件</h1>
 
 <p align="center">
-  <strong>同时原生支持 <em>Google Antigravity</em>、<em>Claude Desktop</em> 与 <em>DeepSeek Harness (`dsh`)</em> —— 纯上下文供给无冲突提问、一步框选公式图表、书页页码映射、双栏重排、BM25 跨文档检索、PDF 原生批注互通、macOS Vision 本地 OCR 与 Typora 实时同步。</strong>
+  <strong>同时原生支持 <em>Google Antigravity</em>、<em>Claude Desktop</em> 与 <em>DeepSeek Harness (`dsh`)</em> —— 纯上下文供给无冲突提问、一步框选公式图表、书页页码映射、双栏重排、BM25 跨文档检索、PDF 原生批注互通、macOS Vision 本地 OCR 与 Typora 笔记合并。</strong>
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="PDF Reader 演示动画：四色高亮、夜间模式、框选公式与 Typora 实时同步">
+  <img src="assets/demo.svg" width="100%" alt="PDF Reader 演示动画：四色高亮、夜间模式、框选公式与 Typora 笔记合并">
 </p>
 
 ---
@@ -51,9 +51,11 @@
 - **双栏论文重排、BM25 跨文档检索与 macOS 本地 OCR**：
   - `pdf_read` 自动重排双栏学术论文阅读顺序并过滤跨页重复页眉页脚；`pdf_search` 采用纯 Python BM25 + 精确短语加分并附带目录章节路径，支持 `scope="all"` 跨已注册文档联合检索。
   - `pdf_crop_image` 可在内存中对局部公式/子图做 280+ DPI 无损高清重采样；`pdf_ocr` 在 macOS 上调用原生 Apple Vision 框架对扫描页按需本地 OCR 并缓存结果（后续 `pdf_read` / `pdf_search` 自动只读复用）。
-- **PDF 原生批注互通 + Typora 精选笔记实时同步**：
+- **PDF 原生批注互通 + Markdown 草稿合并**：
   - `pdf_notes` 可同时读取插件笔记与 PDF 自带的标准 `/Annot` 原生高亮和批注（如在 macOS 预览、iPad 或 Zotero 中画的批注）。
-  - 聊天过程不再把零碎对话自动倾倒成笔记流水账；所有手动标注与按需让智能体调用 `pdf_add_note` 保存的精华要点实时同步至 `~/Documents/PDF Notes/<文件名>.md`（保留 `My Notes` 手写总结区并向下兼容历史 `qa` 数据），支持一键在 **Typora** 中打开或通过 `pdf_export_notes(format="annotated_pdf")` **安全另存带标准批注的 PDF 副本**（绝不覆盖原文件）。
+  - 手动标注或按需调用 `pdf_add_note` 保存笔记。首次保存时，若文件不存在，会创建 `~/Documents/PDF Notes/<文件名>.md`。已有文件默认保留原文，每本书共用一份工作草稿。合并稿包含 `My Notes` 手写区和历史 `qa` 笔记。
+  - 在分屏笔记中点击**查看合并稿**，对照原文件保留所需的外部修改。弹窗内的编辑只临时保留。将合并稿复制到 Typora，在原文件保存后点击**核对并确认**。文件内容、标记和草稿版本均符合要求时才会清除草稿。
+  - 确认后可在全书笔记中开启**本书自动同步**，允许后续保存直接更新这本书的 Markdown。开启时请避免同时在外部编辑。使用 `pdf_export_notes(format="annotated_pdf")` 可另存带标准批注的 PDF 副本，保留源 PDF。
 - **14 个配套 MCP 工具（`pdf_reader_mcp`）与 Python 单一存储内核**：
   - 由纯标准库 `server/pdf_store.py` 统一驱动 MCP 与轻量 Node 网关，严格满足只读与非破坏性安全注解约束。
 
@@ -74,9 +76,9 @@
 | `pdf_crop_image` | 只读 | 按归一化 `[x, y, w, h]` 在内存中高清重采样局部公式、表格或子图（最高 2400px） |
 | `pdf_ocr` | 写入（非破坏性） | macOS 原生 Vision 本地 OCR（单次最多 20 页），缓存文本与词框至 `.pdfnotes/cache/` |
 | `pdf_notes` | 只读 | 列出插件高亮、区域截图笔记、页笔记、历史问答及 PDF 文件自带的原生 `/Annot` 批注 |
-| `pdf_add_note` | 写入（追加） | 按需新增文字高亮（`quote`）、区域截图批注（`bbox`）或页面总结笔记并同步 Markdown |
+| `pdf_add_note` | 写入（追加） | 按需新增文字高亮（`quote`）、区域截图批注（`bbox`）或页面总结笔记并返回 Markdown 待合并状态 |
 | `pdf_edit_note` | 破坏性 | 修改或删除插件笔记（PDF 原生 `pdf_*` 批注为只读，拒绝误删） |
-| `pdf_export_notes` | 破坏性（覆盖） | 同步 Markdown 并在 Typora/Finder 打开，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
+| `pdf_export_notes` | 破坏性（覆盖） | 有待合并内容时导出工作草稿（`markdown_pending` 为真，`original_path` 指向原文件），可在 Typora/Finder 打开，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
 
 ---
 
@@ -136,5 +138,5 @@ agy plugin install https://github.com/Aludel/antigravity-pdf-reader
 
 ## 🔒 隐私与开源许可
 
-- **纯本地零外传隐私承诺**：所有 PDF 解析、页面渲染、本地 OCR、高亮区域批注与笔记同步均 100% 在本机完成，零遥测、零外部网络请求，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
+- **本地阅读与可选 AI 服务**。解析、OCR 与离线公式渲染均在本地完成。宿主批注通过 MCP 入队。配置密钥后，独立的直连按钮会显示接收方和截图数，点击后将文档名、问题和勾选内容发送给该服务。手动检查更新会访问 GitHub。详见[隐私说明](PRIVACY.md)和[安全说明](SECURITY.md)。
 - **开源许可**：插件自身代码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）保持其原有的 Apache-2.0 许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
