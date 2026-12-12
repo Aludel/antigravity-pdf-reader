@@ -1641,6 +1641,17 @@ function updateCounts() {
 // highlight, area, native & spotlight layer
 // ---------------------------------------------------------------------------
 
+let taskAnchor = null;
+
+function showTaskAnchor(task, label) {
+  const previous = taskAnchor?.page;
+  taskAnchor = task?.doc_id === S.doc?.id && task?.anchor_page
+    ? { page: task.anchor_page, bbox: task.anchor_bbox, label, stalled: task.stalled }
+    : null;
+  if (previous && previous !== taskAnchor?.page) renderPageHighlights(previous);
+  if (taskAnchor) renderPageHighlights(taskAnchor.page);
+}
+
 function renderPageHighlights(n) {
   const div = pageView(n)?.div;
   if (!div) return;
@@ -1649,7 +1660,8 @@ function renderPageHighlights(n) {
   const natives = S.showNativeAnnots
     ? S.nativeAnnots.filter((it) => it.page === n && Array.isArray(it.rects) && it.rects.length)
     : [];
-  if (!items.length && !natives.length) {
+  const anchor = taskAnchor?.page === n ? taskAnchor : null;
+  if (!items.length && !natives.length && !anchor) {
     layer?.remove();
     return;
   }
@@ -1660,6 +1672,14 @@ function renderPageHighlights(n) {
     else div.prepend(layer);
   }
   const frag = document.createDocumentFragment();
+  if (anchor) {
+    const [x, y, , height] = anchor.bbox || [0.04, 0.05, 0, 0];
+    const chip = el('div', 'pr-task-anchor');
+    chip.style.left = `clamp(4px, ${x * 100}%, max(4px, 100% - 228px))`;
+    chip.style.top = `min(${(y + height) * 100}%, 100% - 32px)`;
+    chip.append(el('span', anchor.stalled ? 'ai-status-dot' : 'ai-status-dot breathing'), el('span', '', anchor.label));
+    frag.append(chip);
+  }
   for (const it of natives) {
     for (const r of it.rects) {
       const box = el('div', 'pr-native');
@@ -3916,6 +3936,7 @@ async function boot() {
     exportNotes,
     bookPageFor,
     afterItemsChanged,
+    showTaskAnchor,
     focusAnnotation(id, page) {
       const it = itemById(id);
       if (it) {

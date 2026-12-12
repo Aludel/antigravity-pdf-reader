@@ -1471,27 +1471,13 @@ function isGatewayOwnerAlive(ownerId) {
   }
 }
 
-let orphanReconciled = false;
-async function reconcileOrphanDirectTasksOnce() {
-  if (orphanReconciled) return;
-  orphanReconciled = true;
-  try {
-    const res = await worker.call('ai_task_list', { active_only: true, target_mode: 'pdf_annotation' });
-    const tasks = Array.isArray(res?.tasks) ? res.tasks : [];
-    for (const task of tasks) {
-      if (!task || task.execution_mode !== 'direct' || !task.owner_id) continue;
-      if (task.owner_id === GATEWAY_OWNER_ID || isGatewayOwnerAlive(task.owner_id)) continue;
-      await worker.call('ai_task_fail', {
-        id: task.id,
-        owner_id: task.owner_id,
-        error_msg: 'Gateway restarted before AI annotation completed; please retry.',
-      }).catch(() => {});
-    }
-  } catch {}
-}
-
+let nextLeaseCheck = 0;
 api('/api/ai/task-status', async (d) => {
-  await reconcileOrphanDirectTasksOnce();
+  // Only SQLite can decide expiry. A gateway PID may be absent or reused.
+  if (Date.now() >= nextLeaseCheck) {
+    nextLeaseCheck = Date.now() + 5000;
+    await worker.call('ai_task_expire_stale', {});
+  }
   const doc = await requireDoc(d.doc);
   if (d.id) {
     const res = await worker.call('ai_task_get', { id: String(d.id) });
@@ -1521,18 +1507,18 @@ api('/api/ai/task-cancel', async (d) => {
     }
     cancelOwnerId = existing.owner_id;
   }
-  const job = activeAiJobs.get(id);
-  if (job) {
-    clearTimeout(job.timeoutTimer);
-    clearInterval(job.renewTimer);
-    job.controller.abort('user_cancelled');
-    activeAiJobs.delete(id);
-  }
   const res = await worker.call('ai_task_cancel', {
     id,
     doc: doc.id,
     ...(existing.execution_mode === 'direct' ? { owner_id: cancelOwnerId } : {}),
   });
+  const job = activeAiJobs.get(id);
+  if (job && res?.task?.status === 'cancelled') {
+    clearTimeout(job.timeoutTimer);
+    clearInterval(job.renewTimer);
+    job.controller.abort('user_cancelled');
+    activeAiJobs.delete(id);
+  }
   return { ok: true, task: res?.task || null, already_terminal: Boolean(res?.already_terminal) };
 });
 

@@ -70,6 +70,41 @@ doc.save(sys.argv[1])
   await page.keyboard.press('Control+s');
   await page.waitForSelector('#ns-status-badge.is-synced');
   assert.match(readFileSync(md, 'utf8'), /Book summary/);
+  await page.click('#ns-close');
+  await page.setViewportSize({ width: 1180, height: 800 });
+  await page.click('#btn-area');
+  await page.mouse.move(250, 215);
+  await page.mouse.down();
+  await page.mouse.move(450, 300, { steps: 5 });
+  await page.mouse.up();
+  await page.click('#area-tray');
+  await page.waitForSelector('.tray-card img');
+  await page.fill('#tray-prompt', 'Explain this area');
+  assert.equal(await page.isVisible('#tray-direct'), false);
+  await page.click('#tray-ai-note');
+  await page.waitForSelector('.pr-task-anchor');
+  const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import mcp_server
+mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
+`, taskId], {
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') },
+  });
+  await page.waitForSelector('.pr-task-anchor', { state: 'detached' });
+  await page.waitForSelector('.pr-area');
+  await page.waitForSelector('.card .qa-shot');
+  await page.click('#drawer-close');
+  if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
+  const box = await page.locator('.pr-area').first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.waitForSelector('#pop-comment .katex');
+  await page.click('#pop-comment .m1-edit');
+  await page.fill('#pop-comment textarea', 'Edited $z=3$');
+  await page.keyboard.press('Control+Enter');
+  await page.waitForSelector('#pop-comment .m1-md-preview .katex');
+  assert.match(readFileSync(md, 'utf8'), /Edited \$z=3\$/);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

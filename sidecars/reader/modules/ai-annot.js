@@ -12,6 +12,10 @@ import { renderMdMathInto } from './md-math.js';
 
 let initialized = false;
 let pollTimer = null;
+let generation = 0;
+let launching = false;
+let lastProgress = 0;
+const POLL_MS = 300;
 let lastLaunchPayload = null;
 
 const TERMINAL_STATUSES = new Set(['done', 'error', 'cancelled', 'expired', 'document_changed']);
@@ -34,6 +38,7 @@ function isDocumentChangedTask(task) {
 
 function stageLabel(task) {
   if (!task) return '';
+  if (task.stalled) return tr('No progress. Cancel to retry.', '暂无进展，可取消后重试');
   if (isDocumentChangedTask(task)) return tr('Source PDF changed — answer preserved', '源 PDF 已变更，回答已保留');
   const st = task.status;
   if (st === 'queued') {
@@ -52,6 +57,7 @@ function stageLabel(task) {
 }
 
 function stopPolling() {
+  ++generation;
   if (pollTimer) {
     clearTimeout(pollTimer);
     pollTimer = null;
@@ -105,23 +111,26 @@ export function renderAiPill() {
   if (!pill) return;
 
   const task = M1State.activeTask;
+  getBridge()?.showTaskAnchor?.(task && !TERMINAL_STATUSES.has(task.status) ? task : null, stageLabel(task));
   if (!task || task.status === 'done' || task.status === 'cancelled') {
     pill.classList.add('hidden');
     return;
   }
 
   pill.classList.remove('hidden');
-  const isError = task.status === 'error' || task.status === 'expired' || isDocumentChangedTask(task);
+  const isError = task.stalled || task.status === 'error' || task.status === 'expired' || isDocumentChangedTask(task);
   pill.classList.toggle('is-error', isError);
   if (dot) dot.classList.toggle('breathing', !isError);
   if (text) text.textContent = stageLabel(task);
 
   if (btnRetry) {
-    btnRetry.classList.toggle('hidden', !isError || !lastLaunchPayload);
-    btnRetry.textContent = tr('Retry', '重试');
+    btnRetry.classList.toggle('hidden', !isError || task.stalled || isDocumentChangedTask(task) || lastLaunchPayload?.taskId !== task.id);
+    btnRetry.textContent = lastLaunchPayload?.recipient
+      ? tr(`Retry via ${lastLaunchPayload.recipient}`, `重试直连 ${lastLaunchPayload.recipient}`)
+      : tr('Retry', '重试');
   }
   if (btnCancel) {
-    btnCancel.title = isError ? tr('Dismiss', '关闭') : tr('Cancel AI task', '取消 AI 任务');
+    btnCancel.title = TERMINAL_STATUSES.has(task.status) ? tr('Dismiss', '关闭') : tr('Cancel AI task', '取消 AI 任务');
   }
 }
 
@@ -134,6 +143,7 @@ async function handleTaskTerminal(task) {
     if (b && typeof b.refreshItems === 'function') {
       await b.refreshItems().catch(() => {});
     }
+    if (M1State.doc?.id !== task.doc_id || M1State.activeTask) return;
     const noteId = task.result_note_id || task.result_annotation_id;
     if (noteId && b && typeof b.focusAnnotation === 'function') {
       b.focusAnnotation(noteId, task.anchor_page);
@@ -155,40 +165,29 @@ async function handleTaskTerminal(task) {
   setActiveTask(task);
 }
 
-function nextPollDelay(task) {
-  if (!task) return 3000;
-  if (task.status === 'queued') return 3000;
-  return 1200;
-}
-
-function schedulePoll(docId, taskId, delayMs = 1200, errCount = 0) {
+function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
   stopPolling();
-  if (!docId || !taskId || !M1State.doc || M1State.doc.id !== docId) return;
+  const ticket = generation;
+  const current = () => generation === ticket && M1State.doc?.id === docId && M1State.activeTask?.id === taskId;
+  if (!current()) return;
   pollTimer = setTimeout(async () => {
-    if (!M1State.doc || M1State.doc.id !== docId) return;
+    if (!current()) return;
     try {
-      const res = await aiApi.taskStatus(docId, { id: taskId });
-      if (!M1State.doc || M1State.doc.id !== docId) return;
-      const task = res.task;
-      if (!task) {
-        setActiveTask(null);
-        return;
+      const { task } = await aiApi.taskStatus(docId, { id: taskId });
+      if (!current()) return;
+      if (!task) return setActiveTask(null);
+      if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
+      const previous = M1State.activeTask;
+      if (previous.status !== task.status) lastProgress = Date.now();
+      const stalled = Date.now() - lastProgress >= 90000;
+      if (previous.status !== task.status || Boolean(previous.stalled) !== stalled) {
+        setActiveTask({ ...task, stalled });
       }
-      if (TERMINAL_STATUSES.has(task.status)) {
-        await handleTaskTerminal(task);
-        return;
-      }
-      setActiveTask(task);
-      schedulePoll(docId, taskId, nextPollDelay(task), 0);
+      schedulePoll(docId, taskId, stalled ? 3000 : POLL_MS);
     } catch {
-      if (!M1State.doc || M1State.doc.id !== docId) return;
-      const nextErr = errCount + 1;
-      if (nextErr >= 5) {
-        stopPolling();
-        return;
-      }
-      const backoff = Math.min(10000, 1500 * (2 ** errCount));
-      schedulePoll(docId, taskId, backoff, nextErr);
+      if (!current()) return;
+      if (errCount === 4) setActiveTask({ ...M1State.activeTask, stalled: true });
+      schedulePoll(docId, taskId, Math.min(10000, 1500 * (2 ** errCount)), errCount + 1);
     }
   }, delayMs);
 }
@@ -196,7 +195,11 @@ function schedulePoll(docId, taskId, delayMs = 1200, errCount = 0) {
 export async function startAiAnnotationTask(payload) {
   if (!payload?.docId || payload.docId !== M1State.doc?.id) return;
   const docId = payload.docId;
-  lastLaunchPayload = payload;
+  if (launching || (M1State.activeTask && !TERMINAL_STATUSES.has(M1State.activeTask.status))) {
+    toast(tr('An annotation is already in progress', '已有批注任务正在处理'));
+    return;
+  }
+  launching = true;
   try {
     const res = await aiApi.annotate(docId, {
       execution_mode: payload.executionMode || 'mcp',
@@ -210,6 +213,8 @@ export async function startAiAnnotationTask(payload) {
     if (!M1State.doc || M1State.doc.id !== docId) return;
     const task = res.task;
     if (!task) throw new Error('Failed to create AI task');
+    lastLaunchPayload = { ...payload, taskId: task.id };
+    lastProgress = Date.now();
     setActiveTask(task);
     if (res.execution_mode === 'mcp') {
       const b = getBridge();
@@ -223,9 +228,11 @@ export async function startAiAnnotationTask(payload) {
         'AI 批注任务已入队（MCP 模式），指令已复制，粘贴到对话即可触发写回',
       ));
     }
-    schedulePoll(docId, task.id, nextPollDelay(task), 0);
+    schedulePoll(docId, task.id);
   } catch (err) {
     toast(err.message || String(err));
+  } finally {
+    launching = false;
   }
 }
 
@@ -238,11 +245,17 @@ async function handleCancelOrDismiss() {
     return;
   }
   stopPolling();
+  const current = () => M1State.doc?.id === docId && M1State.activeTask?.id === task.id;
   try {
-    if (docId) await aiApi.taskCancel(docId, task.id);
-  } catch {}
-  setActiveTask(null);
-  toast(tr('AI task cancelled', '已取消 AI 任务'));
+    const result = await aiApi.taskCancel(docId, task.id);
+    if (!current()) return;
+    if (!TERMINAL_STATUSES.has(result.task?.status)) throw new Error(tr('Cancellation not confirmed', '未能确认取消'));
+    await handleTaskTerminal(result.task);
+  } catch (err) {
+    if (!current()) return;
+    toast(err.message || String(err));
+    schedulePoll(docId, task.id);
+  }
 }
 
 export async function loadAiConfig() {
@@ -256,11 +269,12 @@ export function syncActiveTasksFromPoll(tasks) {
   if (!Array.isArray(tasks) || !tasks.length || !M1State.doc) return;
   const docId = M1State.doc.id;
   const current = M1State.activeTask;
-  if (!current || TERMINAL_STATUSES.has(current.status)) {
+  if (!launching && !current) {
     const first = tasks.find((t) => t && t.id && t.doc_id === docId && !TERMINAL_STATUSES.has(t.status));
     if (first) {
       setActiveTask(first);
-      schedulePoll(docId, first.id, nextPollDelay(first), 0);
+      lastProgress = Date.now();
+      schedulePoll(docId, first.id);
     }
   }
 }
