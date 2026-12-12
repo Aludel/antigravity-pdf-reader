@@ -1426,7 +1426,7 @@ def tray_update_rw(
     item_id: str,
     selected: bool | None = None,
     sort_order: int | None = None,
-) -> tuple[dict[str, Any], str]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         row = conn.execute(
@@ -1442,19 +1442,17 @@ def tray_update_rw(
             (new_selected, new_order, doc_id, item_id),
         )
         ver = _bump_tray_version_tx(conn, doc_id)
-        updated_row = conn.execute(
-            "SELECT * FROM capture_tray WHERE doc_id = ? AND id = ?",
-            (doc_id, item_id),
-        ).fetchone()
+        items = list_tray_ro(conn, doc_id)
+        updated = next(it for it in items if it["id"] == item_id)
         conn.execute("COMMIT")
-        return _row_to_tray_item(updated_row), f"db:{ver}"
+        return updated, items, f"db:{ver}"
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
 
 
-def tray_remove_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple[bool, str]:
+def tray_remove_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple[bool, list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         cur = conn.execute(
@@ -1467,17 +1465,22 @@ def tray_remove_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple
             sig = f"db:{ver}"
         else:
             sig = tray_sig_ro(conn, doc_id)
+        items = list_tray_ro(conn, doc_id)
         conn.execute("COMMIT")
-        return removed, sig
+        return removed, items, sig
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
 
 
-def tray_clear_rw(conn: sqlite3.Connection, doc_id: str, only_selected: bool = False) -> tuple[int, str]:
+def tray_clear_rw(
+    conn: sqlite3.Connection, doc_id: str, only_selected: bool = False, expected_sig: str | None = None,
+) -> tuple[int, list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
+            raise PdfError("The tray changed. Review the current selection before clearing.")
         if only_selected:
             cur = conn.execute(
                 "DELETE FROM capture_tray WHERE doc_id = ? AND selected = 1",
@@ -1494,8 +1497,9 @@ def tray_clear_rw(conn: sqlite3.Connection, doc_id: str, only_selected: bool = F
             sig = f"db:{ver}"
         else:
             sig = tray_sig_ro(conn, doc_id)
+        items = list_tray_ro(conn, doc_id)
         conn.execute("COMMIT")
-        return removed, sig
+        return removed, items, sig
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

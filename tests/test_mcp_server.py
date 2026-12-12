@@ -2156,6 +2156,44 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.srv.pdf_current(**ref)
             self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
 
+    def test_tray_snapshot_consistency_during_selection_change(self) -> None:
+        did = self.doc_a["id"]
+        item = self.store.tray_add(did, page=1, kind="selection", quote="first")["item"]
+        before = self.store.tray_list(did)
+        load = self.db.list_tray_ro
+        changed = False
+
+        def change_after_read(conn, doc_id, selected_only=False):
+            nonlocal changed
+            rows = load(conn, doc_id, selected_only=selected_only)
+            if not changed:
+                changed = True
+                self.store.tray_update(did, item["id"], selected=False)
+            return rows
+
+        with patch.object(self.db, "list_tray_ro", side_effect=change_after_read):
+            self.assertEqual(self.store.tray_list(did), before)
+        latest = self.store.tray_list(did)
+        self.assertNotEqual(latest["sig"], before["sig"])
+        self.assertFalse(latest["items"][0]["selected"])
+
+    def test_stale_clear_protects_other_window_selection(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="selection", quote="one")
+        second = self.store.tray_add(did, page=1, kind="selection", quote="two")
+        for selected_only in (True, False):
+            with self.assertRaisesRegex(self.store.PdfError, "tray changed"):
+                self.store._dispatch_rpc("tray_clear", {
+                    "doc": did, "only_selected": selected_only, "expected_sig": first["sig"],
+                })
+        self.assertEqual(self.store.tray_list(did)["items"], second["items"])
+        checked = self.store.tray_update(did, first["item"]["id"], selected=False)
+        self.assertEqual(checked["items"], self.store.tray_list(did)["items"])
+        cleared = self.store.tray_clear(did, True, expected_sig=checked["sig"])
+        self.assertEqual(cleared["items"], [checked["item"]])
+        removed = self.store.tray_remove(did, first["item"]["id"])
+        self.assertEqual(removed["items"], [])
+
     def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:
         did = self.doc_a["id"]
         original = self.store.markdown_path(self.doc_a)

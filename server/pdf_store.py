@@ -1881,6 +1881,7 @@ def tray_list(doc_id: str, selected_only: bool = False) -> dict:
     conn = _open_ro()
     if conn is not None:
         try:
+            conn.execute("BEGIN")
             items = pdf_db.list_tray_ro(conn, doc_id, selected_only=selected_only)
             sig = pdf_db.tray_sig_ro(conn, doc_id)
             return {"items": items, "sig": sig}
@@ -1988,8 +1989,8 @@ def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_or
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        item, sig = pdf_db.tray_update_rw(conn, doc["id"], str(item_id or ""), selected=selected, sort_order=sort_order)
-        return {"item": item, "sig": sig}
+        item, items, sig = pdf_db.tray_update_rw(conn, doc["id"], str(item_id or ""), selected=selected, sort_order=sort_order)
+        return {"item": item, "items": items, "sig": sig}
     finally:
         conn.close()
 
@@ -1998,18 +1999,20 @@ def tray_remove(doc_id: str, item_id: str) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        ok, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""))
-        return {"ok": ok, "sig": sig}
+        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""))
+        return {"ok": ok, "items": items, "sig": sig}
     finally:
         conn.close()
 
 
-def tray_clear(doc_id: str, only_selected: bool = False) -> dict:
+def tray_clear(doc_id: str, only_selected: bool = False, expected_sig: str | None = None) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        removed, sig = pdf_db.tray_clear_rw(conn, doc["id"], only_selected=bool(only_selected))
-        return {"removed": removed, "sig": sig}
+        removed, items, sig = pdf_db.tray_clear_rw(
+            conn, doc["id"], only_selected=bool(only_selected), expected_sig=expected_sig,
+        )
+        return {"removed": removed, "items": items, "sig": sig}
     finally:
         conn.close()
 
@@ -2635,7 +2638,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         return tray_remove(str(p.get("doc") or ""), str(p.get("id") or ""))
 
     if method == "tray_clear":
-        return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)))
+        return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)),
+                          expected_sig=p.get("expected_sig"))
 
     if method == "tray_handoff":
         return tray_handoff(

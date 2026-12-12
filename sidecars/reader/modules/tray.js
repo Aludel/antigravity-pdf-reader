@@ -135,8 +135,7 @@ export function renderTray() {
       try {
         const res = await trayApi.update(docId, item.id, { selected });
         if (!M1State.doc || M1State.doc.id !== docId) return;
-        const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected } : x));
-        setTray(next, res.sig);
+        setTray(res.items, res.sig);
       } catch (err) {
         toast(err.message || String(err));
       } finally {
@@ -183,7 +182,7 @@ export function renderTray() {
       try {
         const res = await trayApi.remove(docId, item.id);
         if (!M1State.doc || M1State.doc.id !== docId) return;
-        setTray(M1State.trayItems.filter((x) => x.id !== item.id), res.sig);
+        setTray(res.items, res.sig);
       } catch (err) {
         toast(err.message || String(err));
       } finally {
@@ -335,15 +334,16 @@ async function handleClearTray(onlySelected) {
   busy = true;
   renderTray();
   try {
-    const res = await trayApi.clear(docId, onlySelected);
+    const res = await trayApi.clear(docId, onlySelected, M1State.traySig);
     if (M1State.doc && M1State.doc.id === docId) {
-      const remaining = onlySelected ? M1State.trayItems.filter(it => it.selected === false) : [];
-      if (!remaining.length) setTrayPrompt('');
-      setTray(remaining, res.sig || '0:0');
+      if (!setTray(res.items, res.sig)) return;
+      if (!res.items.length) setTrayPrompt('');
       getBridge()?.reportState?.();
     }
   } catch (err) {
+    if (M1State.doc?.id !== docId) return;
     toast(err.message || String(err));
+    await refreshTray(docId);
   } finally {
     busy = false;
     renderTray();

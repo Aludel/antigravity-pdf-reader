@@ -549,3 +549,16 @@ test('AI submission keeps its recipient and reuses the key on an ambiguous failu
   assert.equal(requests[1].idempotency_key, requests[0].idempotency_key);
   assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
 });
+
+test('late tray polls cannot undo a selection or resurrect removed items', async () => {
+  const { M1State, setDoc, setTray } = await import('../sidecars/reader/modules/state.js');
+  setDoc({ id: 'window-a' });
+  setTray([{ id: 'one', selected: false }], 'db:10');
+  assert.equal(setTray([{ id: 'one', selected: true }], 'db:9'), false);
+  assert.equal(M1State.trayItems[0].selected, false);
+  setTray([], 'db:11');
+  setTray([{ id: 'one' }], 'db:10');
+  assert.deepEqual(M1State.trayItems, []);
+  setDoc({ id: 'window-b' });
+  assert.equal(setTray([{ id: 'two' }], 'db:1'), true);
+});

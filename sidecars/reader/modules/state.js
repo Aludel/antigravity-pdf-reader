@@ -52,9 +52,13 @@ export function setLang(lang) {
 }
 
 export function setTray(items, sig) {
+  // A previous poll can arrive after a newer response to a tray operation.
+  if (M1State.traySig.startsWith('db:') && sig?.startsWith('db:')
+      && Number(sig.slice(3)) < Number(M1State.traySig.slice(3))) return false;
   M1State.trayItems = Array.isArray(items) ? items : [];
   if (sig !== undefined) M1State.traySig = String(sig || '0:0');
   emit('state:tray', { items: M1State.trayItems, sig: M1State.traySig });
+  return true;
 }
 
 export function setTrayPrompt(prompt) {

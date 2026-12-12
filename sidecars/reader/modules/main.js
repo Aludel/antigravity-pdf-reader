@@ -33,7 +33,6 @@ function handlePollUpdate(payload) {
   if (Array.isArray(payload.tray)) {
     setTray(payload.tray, payload.traySig || M1State.traySig);
   } else if (payload.traySig !== undefined && payload.traySig !== M1State.traySig && M1State.doc) {
-    M1State.traySig = String(payload.traySig || '0:0');
     refreshTray(M1State.doc.id);
   }
   if (Array.isArray(payload.activeTasks)) {

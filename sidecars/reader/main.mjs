@@ -829,6 +829,7 @@ api('/api/poll', async (d) => {
     if (d.traySig !== undefined && d.traySig !== traySig) {
       const tr = await worker.call('tray_list', { doc: docId });
       out.tray = Array.isArray(tr?.items) ? tr.items : [];
+      out.traySig = tr.sig;
     }
   }
   return out;
@@ -1181,13 +1182,13 @@ api('/api/tray/update', async (d) => {
   if (d.selected !== undefined) params.selected = Boolean(d.selected);
   if (d.sort_order !== undefined && d.sort_order !== null) params.sort_order = parseInt(d.sort_order, 10);
   const res = await worker.call('tray_update', params);
-  return { ok: true, item: res?.item || null, sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item || null, items: res.items, sig: res.sig };
 });
 
 api('/api/tray/remove', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_remove', { doc: doc.id, id: String(d.id || '') });
-  return { ok: Boolean(res?.ok), sig: String(res?.sig || '0:0') };
+  return { ok: Boolean(res?.ok), items: res.items, sig: res.sig };
 });
 
 api('/api/tray/clear', async (d) => {
@@ -1195,8 +1196,9 @@ api('/api/tray/clear', async (d) => {
   const res = await worker.call('tray_clear', {
     doc: doc.id,
     only_selected: Boolean(d.only_selected),
+    expected_sig: d.expected_sig,
   });
-  return { ok: true, removed: Number(res?.removed || 0), sig: String(res?.sig || '0:0') };
+  return { ok: true, removed: Number(res?.removed || 0), items: res.items, sig: res.sig };
 });
 
 api('/api/tray/handoff', async (d) => {
