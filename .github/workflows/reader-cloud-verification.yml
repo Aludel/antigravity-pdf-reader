@@ -1,0 +1,73 @@
+name: Reader cloud verification
+on:
+  push:
+    branches: ['ci/verify-reader-385639b']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git rev-parse HEAD^
+          test "$(git rev-parse HEAD^)" = "385639b5193c234ebe4e7d9f4954b7affc6dc5c8"
+          git diff --exit-code HEAD^ HEAD -- . ':(exclude).github/workflows/reader-cloud-verification.yml'
+          test -z "$(git status --porcelain)"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install Python dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -c 'import pymupdf, pydantic; from mcp.server.fastmcp import FastMCP, Image'
+      - name: Syntax and manifest checks
+        run: |
+          python -m compileall -q server tests
+          for f in bin/*.mjs integrations/deepseek-harness/index.mjs sidecars/reader/*.mjs sidecars/reader/*.js sidecars/reader/modules/*.js tests/*.mjs; do node --check "$f"; done
+          bash -n bin/run-mcp-server.sh
+          bash -n bin/install.sh
+          python -c "import json; [json.load(open(f)) for f in ['plugin.json','manifest.json','package.json','.claude-plugin/plugin.json','mcp_config.json','sidecars/reader/sidecar.json']]"
+      - name: Node and MCP integration tests
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test | tee "$RUNNER_TEMP/reader-tests.log"
+          grep -Eq 'skipped 0$' "$RUNNER_TEMP/reader-tests.log"
+      - name: Python test details
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/reader-python.log"
+          grep -qx 'OK' "$RUNNER_TEMP/reader-python.log"
+      - name: Verify frozen captures without Pillow in an isolated environment
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m venv "$RUNNER_TEMP/no-pillow"
+          source "$RUNNER_TEMP/no-pillow/bin/activate"
+          python -m pip install -r requirements.txt
+          python -c 'import importlib.util, pymupdf; from mcp.server.fastmcp import Image; assert importlib.util.find_spec("PIL") is None; print("Pillow absent, FastMCP Image available")'
+          python -m unittest discover -s tests -p test_mcp_server.py -k missing_frozen_image -v 2>&1 | tee "$RUNNER_TEMP/reader-no-pillow.log"
+          grep -q '^Ran 1 test ' "$RUNNER_TEMP/reader-no-pillow.log"
+          grep -qx 'OK' "$RUNNER_TEMP/reader-no-pillow.log"
+      - name: Install headless Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/reader-browser" --no-save --no-audit --no-fund playwright
+          "$RUNNER_TEMP/reader-browser/node_modules/.bin/playwright" install --with-deps chromium --only-shell
+      - name: Standalone browser acceptance
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/reader-browser/node_modules"
+          export PDF_READER_PYTHON="$(command -v python)"
+          node tests/reader_browser.mjs
