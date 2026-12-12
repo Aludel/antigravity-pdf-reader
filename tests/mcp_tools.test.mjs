@@ -383,11 +383,14 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
 
     const trayAddRes = await httpRequest(port, '/api/tray/add', headers, {
       doc: doc.id,
-      item: { page: 1, kind: 'selection', quote: 'Scaled dot-product attention' },
+      page: 1,
+      kind: 'selection',
+      quote: 'Scaled dot-product attention',
     });
     assert.equal(trayAddRes.status, 200, trayAddRes.body);
     const trayItem = JSON.parse(trayAddRes.body).item;
     assert.ok(trayItem && trayItem.id.startsWith('tr_'));
+    assert.equal(trayItem.quote, 'Scaled dot-product attention');
 
     const trayUpdRes = await httpRequest(port, '/api/tray/update', headers, {
       doc: doc.id,
@@ -411,24 +414,27 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
       doc: doc.id,
       prompt: 'Summarize this quote',
-      force_mode: 'mcp',
+      execution_mode: 'mcp',
     });
     assert.equal(aiAnnRes.status, 200, aiAnnRes.body);
     const aiAnnData = JSON.parse(aiAnnRes.body);
-    assert.equal(aiAnnData.mode, 'mcp');
-    assert.ok(aiAnnData.task_id && aiAnnData.task_id.startsWith('ai_'));
+    assert.equal(aiAnnData.ok, true);
+    assert.equal(aiAnnData.execution_mode, 'mcp');
+    assert.ok(aiAnnData.task && aiAnnData.task.id.startsWith('tk_'));
 
     const aiStatusRes = await httpRequest(port, '/api/ai/task-status', headers, {
-      task_id: aiAnnData.task_id,
+      id: aiAnnData.task.id,
     });
     assert.equal(aiStatusRes.status, 200, aiStatusRes.body);
-    assert.equal(JSON.parse(aiStatusRes.body).task.status, 'pending_mcp');
+    assert.equal(JSON.parse(aiStatusRes.body).task.status, 'queued');
 
     const aiCancelRes = await httpRequest(port, '/api/ai/task-cancel', headers, {
-      task_id: aiAnnData.task_id,
+      id: aiAnnData.task.id,
     });
     assert.equal(aiCancelRes.status, 200, aiCancelRes.body);
-    assert.equal(JSON.parse(aiCancelRes.body).cancelled, true);
+    const aiCancelData = JSON.parse(aiCancelRes.body);
+    assert.equal(aiCancelData.ok, true);
+    assert.equal(aiCancelData.task.status, 'cancelled');
 
     const trayClearRes = await httpRequest(port, '/api/tray/clear', headers, { doc: doc.id });
     assert.equal(trayClearRes.status, 200, trayClearRes.body);
@@ -440,16 +446,18 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
 
     const myWriteRes = await httpRequest(port, '/api/notes/my/write', headers, {
       doc: doc.id,
-      content: 'My M1 note with $E=mc^2$.',
-      base_mtime_ns: myRead.mtime_ns,
+      my_notes: 'My M1 note with $E=mc^2$.',
+      base_my_notes_version: myRead.my_notes_version,
+      expected_draft_version: myRead.draft_version,
     });
     assert.equal(myWriteRes.status, 200, myWriteRes.body);
-    assert.equal(JSON.parse(myWriteRes.body).ok, true);
+    const myWrite = JSON.parse(myWriteRes.body);
+    assert.equal(myWrite.ok, true);
 
     const myConfirmRes = await httpRequest(port, '/api/notes/my/confirm', headers, {
       doc: doc.id,
-      content: 'My M1 note confirmed.',
-      resolution: 'overwrite',
+      expected_draft_version: myWrite.draft_version,
+      expected_merged_md_hash: myWrite.merged_md_hash,
     });
     assert.equal(myConfirmRes.status, 200, myConfirmRes.body);
     assert.equal(JSON.parse(myConfirmRes.body).ok, true);
