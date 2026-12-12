@@ -41,6 +41,8 @@
 > **Release and source versions**
 > The v2.0.0 downloads predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. These sections describe the development source. Install the reader and MCP server from the same revision. Before trying the migration, back up your notes folder including the hidden `.pdfnotes` directory.
 
+[Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese)
+
 ## ✨ Key Features
 
 - **Pure Context Supply Mode (No Conflicting Second Chat Box)**:

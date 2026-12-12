@@ -22,6 +22,7 @@
     "server/*.py",
     "sidecars/",
     "skills/",
+    "docs/*.md",
     "CHANGELOG.md",
     "LICENSE",
     "PRIVACY.md",
