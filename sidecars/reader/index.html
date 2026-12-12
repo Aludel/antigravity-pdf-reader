@@ -76,6 +76,17 @@
           </div>
         </header>
 
+        <!-- ===== top multi-capture tray (0px when empty, compact 56px bar when populated) ===== -->
+        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Capture tray">
+          <div id="tray-cards" class="tray-cards"></div>
+          <div class="tray-controls">
+            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected captures…" autocomplete="off">
+            <button id="tray-send-chat" type="button" class="tbtn">Send to Chat</button>
+            <button id="tray-ai-note" type="button" class="primary-btn small">Write AI Note</button>
+            <button id="tray-clear" type="button" class="pill-x" title="Clear tray" aria-label="Clear tray">×</button>
+          </div>
+        </section>
+
         <!-- ===== top sub-pills directly below topbar (clear of bottom Ask pill) ===== -->
         <div id="subbar-pills" class="subbar-pills">
           <!-- pen palette pill (only while Highlighter Pen is active) -->
@@ -96,6 +107,14 @@
             <span id="ctx-chip-text" class="ctx-chip-text"></span>
             <button id="ctx-preview-btn" type="button" class="pill-act">Preview</button>
             <button id="ctx-clear-btn" type="button" class="pill-x" title="Clear pinned context" aria-label="Clear context">×</button>
+          </div>
+
+          <!-- AI annotation breathing status pill -->
+          <div id="ai-status-pill" class="top-pill ai-pill hidden" role="status" aria-live="polite">
+            <span id="ai-status-dot" class="ai-status-dot" aria-hidden="true"></span>
+            <span id="ai-status-text" class="ai-status-text"></span>
+            <button id="ai-status-retry" type="button" class="pill-act hidden">Retry</button>
+            <button id="ai-status-cancel" type="button" class="pill-x" title="Cancel AI task" aria-label="Cancel AI task">×</button>
           </div>
         </div>
 
@@ -160,6 +179,7 @@
             <span class="sep"></span>
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
             <button type="button" class="tbtn strong" data-act="pin" id="sel-pin">📌 Pin Context</button>
+            <button type="button" class="tbtn" data-act="tray" id="sel-tray">＋ Tray</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
           </div>
           <div id="sel-followup-row" class="sel-row hidden">
@@ -180,6 +200,7 @@
           </div>
           <span class="sep"></span>
           <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin">📌 Pin Context</button>
+          <button type="button" class="tbtn" data-area-act="tray" id="area-tray">＋ Tray</button>
           <button type="button" class="tbtn" data-area-act="copy" id="area-copy">Copy Image</button>
           <button type="button" class="pill-x" data-area-act="cancel" id="area-cancel" title="Cancel (Esc)" aria-label="Cancel">×</button>
         </div>
@@ -283,6 +304,28 @@
             <div class="pn-actions">
               <button id="upd-open" type="button" class="primary-btn small">Open Release Page</button>
               <button id="upd-close" type="button" class="ghost-btn small">Close</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tray-preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tray-preview-title">
+          <div class="modal-card tray-preview-card">
+            <div class="ctx-preview-head">
+              <span id="tray-preview-title" class="modal-title"></span>
+              <button id="tray-preview-close" type="button" class="pill-x" aria-label="Close">×</button>
+            </div>
+            <img id="tray-preview-img" class="tray-preview-img hidden" alt="Capture preview">
+            <div id="tray-preview-quote" class="ctx-preview-quote hidden"></div>
+          </div>
+        </div>
+
+        <div id="ai-recovery-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="ai-recovery-title">
+          <div class="modal-card ai-recovery-card">
+            <div id="ai-recovery-title" class="modal-title">Source PDF Changed — AI Answer Preserved</div>
+            <div id="ai-recovery-body" class="ai-recovery-body md"></div>
+            <div class="pn-actions">
+              <button id="ai-recovery-copy" type="button" class="primary-btn small">Copy Answer</button>
+              <button id="ai-recovery-close" type="button" class="ghost-btn small">Close</button>
             </div>
           </div>
         </div>
