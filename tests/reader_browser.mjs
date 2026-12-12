@@ -92,7 +92,14 @@ doc.save(sys.argv[1])
   await page.click('#ns-merge-confirm');
   await page.waitForFunction(() => /retained|保留/.test(document.querySelector('#ns-merge-status').textContent));
   assert.match(await page.inputValue('#ns-original'), /External edit/);
-  const merged = proposal.replace('Book summary', 'External edit\nBook summary');
+  const revised = readFileSync(md, 'utf8').replace('External edit', 'Revised again');
+  writeFileSync(md, revised);
+  await page.fill('#ns-proposal', proposal + 'temporary');
+  await page.click('#ns-merge-copy');
+  await page.waitForFunction(() => /Original changed|原文件已变化/.test(document.querySelector('#ns-merge-status').textContent));
+  assert.equal(await page.inputValue('#ns-original'), revised);
+  assert.equal(await page.inputValue('#ns-proposal'), proposal + 'temporary');
+  const merged = proposal.replace('Book summary', 'Revised again\nBook summary');
   await page.fill('#ns-proposal', merged);
   writeFileSync(md, merged);
   await page.click('#ns-merge-confirm');

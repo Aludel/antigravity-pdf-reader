@@ -32,7 +32,7 @@ function element() {
   };
 }
 
-const ids = ['ns-merge', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
+const ids = ['ns-merge', 'ns-merge-path', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
   'ns-merge-copy', 'ns-proposal', 'ns-original', 'ns-merge-title', 'ns-merge-help', 'ns-original-label',
   'ns-proposal-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
   'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
@@ -252,4 +252,38 @@ test('overwriting a conflict uses the displayed version even if the disk changes
   assert.deepEqual(requests[1], ['compare', 'local', 'v2', 2]);
   assert.equal(editor.value, 'local');
   assert.equal(status(), 'Sync conflict');
+});
+
+
+test('copy rechecks the original and draft, keeping temporary edits across external saves', async (t) => {
+  const state = { path: 'paper.md', full_md: 'first', merged_md_hash: 'h1', md_sig: '5:1',
+    draft_path: 'draft.md', draft_version: 1, draft_text: 'draft', proposed_md: 'proposal' };
+  notesMyApi.read = async () => ({ ...state });
+  setDoc({ id: 'review' });
+  await ui['ns-tab-book'].fire();
+  await ui['ns-confirm-btn'].fire();
+  const writes = [];
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true,
+    value: { clipboard: { writeText: async text => writes.push(text) } } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+    else delete globalThis.navigator;
+    ui['ns-merge-close'].fire();
+  });
+  ui['ns-proposal'].value = 'my edits';
+  Object.assign(state, { full_md: 'later', merged_md_hash: 'h2' });
+  await ui['ns-merge-copy'].fire();
+  assert.deepEqual(writes, []);
+  assert.equal(ui['ns-original'].value, 'later');
+  assert.equal(ui['ns-proposal'].value, 'my edits');
+  assert.equal(ui['ns-merge-path'].textContent, 'paper.md');
+  assert.match(ui['ns-merge-status'].textContent, /Original changed/);
+  await ui['ns-merge-copy'].fire();
+  assert.deepEqual(writes, ['my edits']);
+  state.draft_version++;
+  await ui['ns-merge-copy'].fire();
+  assert.match(ui['ns-merge-status'].textContent, /Draft changed/);
+  assert.deepEqual(writes, ['my edits']);
+  assert.equal(ui['ns-proposal'].readOnly, false);
 });
