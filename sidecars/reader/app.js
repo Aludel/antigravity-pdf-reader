@@ -1998,23 +1998,22 @@ function pushHistory(entry) {
 
 // Polls are serialized. A local write or note load can still overtake a poll.
 let mirrorEpoch = 0;
-function reportMirrorStatus(result, orderedPoll = false) {
-  if (!result.markdown_revision) {
+function reportMirrorStatus(result) {
+  const revision = result.markdown_revision;
+  if (typeof revision !== 'number') {
     if (result.markdown_pending) {
       S.markdownPending = true;
       mirrorEpoch++;
     }
     return;
   }
-  if (result.markdown_revision < S.markdownRevision) return;
-  // SQLite can mark a committed annotation pending before publication, or
-  // acknowledge it afterwards, without a second mirror-file revision.
-  if (result.markdown_revision === S.markdownRevision &&
-      (!orderedPoll || typeof result.markdown_pending !== 'boolean' ||
-       S.markdownPending === result.markdown_pending)) return;
+  if (revision < S.markdownRevision || typeof result.markdown_pending !== 'boolean') return;
+  // A local response invalidates any older in-flight poll, even if its
+  // pending flag is unchanged. Polls check the epoch before calling here.
   mirrorEpoch++;
-  S.markdownRevision = result.markdown_revision;
-  S.markdownPending = Boolean(result.markdown_pending);
+  if (revision === S.markdownRevision && result.markdown_pending === S.markdownPending) return;
+  S.markdownRevision = revision;
+  S.markdownPending = result.markdown_pending;
   if (S.markdownPending) {
     toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
       : 'Annotation saved. Review the Markdown merge in Notes.');
@@ -3934,7 +3933,7 @@ async function poll() {
           && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
         S.markdownPending = r.draftSig !== '0:0';
       }
-      reportMirrorStatus(r, true);
+      reportMirrorStatus(r);
     }
     window.__pdfReaderM1?.onPollUpdate?.(r, wasPending !== S.markdownPending);
     if (r.doc && S.doc && r.doc.id === docId) {

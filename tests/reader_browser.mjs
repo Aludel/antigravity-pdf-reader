@@ -75,6 +75,44 @@ doc.save(sys.argv[1])
   pendingMirror = false;
   await page.waitForSelector('#ns-status-badge.is-synced');
   await page.unroute(pollUrl, mockPending);
+
+  // Hold a stale poll while local responses toggle the flag at one revision.
+  await page.evaluate(() => {
+    const fetch = window.sidecar.fetch.bind(window.sidecar);
+    const onPoll = window.__pdfReaderM1.onPollUpdate;
+    window.sidecar.fetch = async (path, options) => {
+      if (path === '/api/annot/upsert') {
+        return Response.json({ item: JSON.parse(options.body).item,
+          markdown_revision: window.heldRevision, markdown_pending: window.localPending });
+      }
+      const response = await fetch(path, options);
+      if (path !== '/api/poll') return response;
+      const body = await response.json();
+      window.heldRevision = body.markdown_revision;
+      await new Promise(resolve => { window.releasePoll = resolve; });
+      window.sidecar.fetch = fetch;
+      window.__pdfReaderM1.onPollUpdate = (...args) => {
+        window.__pdfReaderM1.onPollUpdate = onPoll;
+        onPoll(...args);
+        window.pollApplied = true;
+      };
+      return Response.json({ ...body, markdown_pending: true });
+    };
+  });
+  await page.waitForFunction(() => window.heldRevision && window.releasePoll);
+  for (const pending of [true, false]) {
+    assert.equal(await page.evaluate(async value => {
+      window.localPending = value;
+      const bridge = window.__pdfReaderBridge;
+      await bridge.saveItem(bridge.items[0]);
+      bridge.afterItemsChanged();
+      return bridge.markdownPending;
+    }, pending), pending);
+    await page.waitForSelector(pending ? '#ns-status-badge.is-draft' : '#ns-status-badge.is-synced');
+  }
+  await page.evaluate(() => window.releasePoll());
+  await page.waitForFunction(() => window.pollApplied);
+  assert.equal(await page.evaluate(() => window.__pdfReaderBridge.markdownPending), false);
   await page.click('#ns-close');
   await page.click('#btn-drawer');
   await page.click('[data-tab=notes]');
