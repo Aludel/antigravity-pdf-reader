@@ -47,6 +47,16 @@ jobs:
         run: |
           python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/reader-python.log"
           grep -qx 'OK' "$RUNNER_TEMP/reader-python.log"
+      - name: Verify frozen captures without Pillow in an isolated environment
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/no-pillow"
+          source "$RUNNER_TEMP/no-pillow/bin/activate"
+          python -m pip install -r requirements.txt
+          python -c 'import importlib.util, pymupdf; from mcp.server.fastmcp import Image; assert importlib.util.find_spec("PIL") is None; print("Pillow absent, FastMCP Image available")'
+          python -m unittest discover -s tests -p test_mcp_server.py -k missing_frozen_image -v 2>&1 | tee "$RUNNER_TEMP/reader-no-pillow.log"
+          grep -q '^Ran 1 test ' "$RUNNER_TEMP/reader-no-pillow.log"
+          grep -qx 'OK' "$RUNNER_TEMP/reader-no-pillow.log"
       - name: Install headless Chromium
         run: |
           npm install --prefix "$RUNNER_TEMP/reader-browser" --no-save --no-audit --no-fund playwright
