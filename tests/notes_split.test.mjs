@@ -34,7 +34,7 @@ function element() {
 
 const ids = ['ns-merge', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
   'ns-merge-copy', 'ns-proposal', 'ns-original', 'ns-merge-title', 'ns-merge-help', 'ns-original-label',
-  'ns-proposal-label', 'ns-automatic', 'ns-sync-mode', 'ns-sync-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
+  'ns-proposal-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
   'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
   'ns-mode-overview', 'ns-conflict-comparison', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
 const ui = Object.fromEntries(ids.map(id => [id, element()]));

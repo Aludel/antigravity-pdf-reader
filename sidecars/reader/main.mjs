@@ -1539,12 +1539,6 @@ api('/api/ai/task-cancel', async (d) => {
 
 // --- M1 Markdown My Notes Sync APIs ---
 
-api('/api/notes/my/sync-mode', async (d) => {
-  const doc = await requireDoc(d.doc);
-  const res = await worker.call('notes_sync_mode', { doc: doc.id, automatic: d.automatic });
-  return { ok: true, ...res };
-});
-
 api('/api/notes/my/read', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('notes_my_read', { doc: doc.id });

@@ -53,9 +53,9 @@
   - `pdf_crop_image` 可在内存中对局部公式/子图做 280+ DPI 无损高清重采样；`pdf_ocr` 在 macOS 上调用原生 Apple Vision 框架对扫描页按需本地 OCR 并缓存结果（后续 `pdf_read` / `pdf_search` 自动只读复用）。
 - **PDF 原生批注互通 + Markdown 草稿合并**：
   - `pdf_notes` 可同时读取插件笔记与 PDF 自带的标准 `/Annot` 原生高亮和批注（如在 macOS 预览、iPad 或 Zotero 中画的批注）。
-  - 手动标注或按需调用 `pdf_add_note` 保存笔记。首次保存时，若文件不存在，会创建 `~/Documents/PDF Notes/<文件名>.md`。已有文件默认保留原文，每本书共用一份工作草稿。合并稿包含 `My Notes` 手写区和历史 `qa` 笔记。
+  - 手动标注或按需调用 `pdf_add_note` 保存笔记。首次保存时，若文件不存在，会创建 `~/Documents/PDF Notes/<文件名>.md`。已有文件始终保留原文，每本书共用一份工作草稿。合并稿包含 `My Notes` 手写区和历史 `qa` 笔记。
   - 在分屏笔记中点击**查看合并稿**，对照原文件保留所需的外部修改。弹窗内的编辑只临时保留。将合并稿复制到 Typora，在原文件保存后点击**核对并确认**。文件内容、标记和草稿版本均符合要求时才会清除草稿。
-  - 确认后可在全书笔记中开启**本书自动同步**，允许后续保存直接更新这本书的 Markdown。开启时请避免同时在外部编辑。使用 `pdf_export_notes(format="annotated_pdf")` 可另存带标准批注的 PDF 副本，保留源 PDF。
+  - 旧版自动同步设置不再生效。删除最后一条批注也会保留原文件。如果文件系统不支持硬链接，请将首份草稿手动保存到提示路径。使用 `pdf_export_notes(format="annotated_pdf")` 可另存带标准批注的 PDF 副本，保留源 PDF。
 - **14 个配套 MCP 工具（`pdf_reader_mcp`）与 Python 单一存储内核**：
   - 由纯标准库 `server/pdf_store.py` 统一驱动 MCP 与轻量 Node 网关，严格满足只读与非破坏性安全注解约束。
 
@@ -78,7 +78,7 @@
 | `pdf_notes` | 只读 | 列出插件高亮、区域截图笔记、页笔记、历史问答及 PDF 文件自带的原生 `/Annot` 批注 |
 | `pdf_add_note` | 写入（追加） | 按需新增文字高亮（`quote`）、区域截图批注（`bbox`）或页面总结笔记并返回 Markdown 待合并状态 |
 | `pdf_edit_note` | 破坏性 | 修改或删除插件笔记（PDF 原生 `pdf_*` 批注为只读，拒绝误删） |
-| `pdf_export_notes` | 破坏性（覆盖） | 有待合并内容时导出工作草稿（`markdown_pending` 为真，`original_path` 指向原文件），可在 Typora/Finder 打开，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
+| `pdf_export_notes` | 破坏性（覆盖） | 有待合并内容时导出工作草稿（`markdown_pending` 为真，`original_path` 指向原文件），可在 Typora/Finder 打开原文件或新导出的副本，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
 
 ---
 

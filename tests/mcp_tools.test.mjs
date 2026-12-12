@@ -17,7 +17,7 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -317,7 +317,7 @@ doc.close()`,
 
     // 6. Add highlight + area note via /api/annot/upsert
     const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
-    assert.equal(JSON.parse(mode.body).automatic, true);
+    assert.ok(mode.status >= 400, 'Retired auto-sync endpoint must reject stale clients');
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
       doc: doc.id,
       item: {
@@ -362,7 +362,9 @@ outline = mcp_server.pdf_outline(doc=doc_id)
 notes = mcp_server.pdf_notes(doc=doc_id, include_native=False)
 doc = pdf_store.get_doc(doc_id)
 md_path = pdf_store.markdown_path(doc)
-md_text = md_path.read_text("utf-8") if md_path.exists() else ""
+state = pdf_store.notes_my_read(doc_id)
+assert "Area note via HTTP worker" not in md_path.read_text("utf-8")
+md_text = state["proposed_md"]
 print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], "md": md_text}))`,
         join(ROOT, 'server'),
         doc.id,
@@ -488,7 +490,16 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       expected_merged_md_hash: myWrite.merged_md_hash,
     });
     assert.equal(myConfirmRes.status, 200, myConfirmRes.body);
-    assert.equal(JSON.parse(myConfirmRes.body).ok, true);
+    assert.equal(JSON.parse(myConfirmRes.body).reason, 'md_hash_mismatch');
+    assert.equal(myWrite.markdown_pending, true);
+    const proposal = readFileSync(myWrite.draft_path, 'utf8');
+    assert.match(proposal, /My M1 note/);
+    writeFileSync(myRead.path, proposal);
+    const verified = await httpRequest(port, '/api/notes/my/confirm', headers, {
+      doc: doc.id, expected_draft_version: myWrite.draft_version, merged_text: proposal,
+    });
+    assert.equal(JSON.parse(verified.body).ok, true);
+    assert.equal(existsSync(myWrite.draft_path), false);
   } finally {
     if (child && !child.killed) {
       child.kill('SIGTERM');

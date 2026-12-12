@@ -48,7 +48,6 @@ const NS = {
   bookLoaded: false,
   bookVersion: '',
   draftVersion: 0,
-  automatic: false,
   hasDraft: false,
   externalConflict: null,
 
@@ -181,15 +180,6 @@ function renderStatusBar() {
     confirmBtn.disabled = NS.syncStatus === 'saving' || Boolean(NS.externalConflict);
     confirmBtn.textContent = tr('Review merge', '查看合并稿');
   }
-  const automatic = $('ns-automatic');
-  if (automatic) {
-    $('ns-sync-mode').classList.toggle('hidden', NS.tab !== 'book' || !NS.bookLoaded);
-    automatic.checked = NS.automatic;
-    automatic.disabled = NS.syncStatus === 'saving' || NS.bookDirty || NS.hasDraft || Boolean(NS.externalConflict);
-    $('ns-sync-label').textContent = tr('Auto-sync this book', '本书自动同步');
-    automatic.title = tr('When enabled, future saves update the original Markdown.', '开启后，后续保存会直接更新 Markdown 原文件。');
-  }
-
   if (hint) {
     hint.textContent = tr('⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save', '⌘B 加粗 · ⌘I 斜体 · ⌘M 公式 · ⌘S 保存');
   }
@@ -225,8 +215,8 @@ function renderConflictBanner() {
       );
     } else {
       msg.textContent = tr(
-        'The Markdown file was modified externally (e.g. in Typora). Reload external changes or overwrite with your editor text.',
-        'Markdown 文件已在外部（如 Typora）修改。请选择重载外部内容或用当前编辑内容强制覆盖。',
+        'The Markdown file was modified externally (e.g. in Typora). Reload external changes or keep your text in a draft.',
+        'Markdown 文件已在外部（如 Typora）修改。请选择重载外部内容，或将当前编辑内容保存为草稿。',
       );
     }
   }
@@ -326,8 +316,8 @@ function syncTabsAndModesUi() {
         '记录本页要点、公式（$...$ 或 $$...$$）或疑问…',
       )
       : tr(
-        'Write freeform book notes synced 1:1 with the My Notes block in Markdown…',
-        '撰写全书自由笔记，与 Markdown 中 My Notes 区块 1:1 双向同步…',
+        'Write book notes here. Review the draft before merging into an existing Markdown file…',
+        '撰写全书笔记。已有 Markdown 文件时，请核对草稿后手动合并…',
       );
   }
 
@@ -362,7 +352,6 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
     NS.bookFullMd = String(res.proposed_md || res.full_md || '');
     NS.bookVersion = String(res.my_notes_version || '');
     NS.draftVersion = Number(res.draft_version || 0);
-    NS.automatic = Boolean(res.automatic);
     NS.diskVersion = NS.bookVersion;
     NS.diskText = String(res.my_notes || '');
     NS.hasDraft = Boolean(res.draft_path && typeof res.draft_text === 'string');
@@ -721,7 +710,16 @@ function bindMergeDialog() {
       );
       $('ns-original-label').textContent = tr('Original file · read only', '原文件 · 只读');
       $('ns-proposal-label').textContent = tr('Merge proposal · temporary edits', '合并稿 · 此处修改为临时内容');
-      $('ns-original').value = res.full_md;
+      const missing = res.original_exists === false;
+      $('ns-merge-open').disabled = missing;
+      $('ns-original').value = missing ? '' : res.full_md;
+      if (missing) {
+        $('ns-original-label').textContent = tr('No original file', '原文件不存在');
+        $('ns-merge-help').textContent = tr(
+          'Save the proposal at the path below in your editor, then verify the saved file.',
+          '请用外部编辑器将合并稿保存到下方路径，再核对并确认。',
+        );
+      }
       proposal.value = res.proposed_md;
       $('ns-merge-close').textContent = tr('Close', '关闭');
       $('ns-merge-open').textContent = tr('Open original', '打开原文件');
@@ -764,17 +762,6 @@ function bindMergeDialog() {
     } finally {
       confirm.disabled = proposal.readOnly = false;
     }
-  });
-  const automatic = $('ns-automatic');
-  automatic.addEventListener('change', async () => {
-    const docId = NS.docId;
-    const enabled = automatic.checked;
-    automatic.disabled = true;
-    try {
-      const res = await notesMyApi.mode(docId, enabled);
-      if (docId === NS.docId) NS.automatic = res.automatic;
-    } catch (err) { toast(err.message); }
-    finally { renderStatusBar(); }
   });
 }
 
@@ -829,7 +816,6 @@ export function initNotesSplit() {
     NS.bookLoaded = false;
     NS.bookVersion = '';
     NS.draftVersion = 0;
-    NS.automatic = false;
     if ($('ns-merge')?.open) $('ns-merge').close();
     NS.hasDraft = false;
     NS.externalConflict = null;

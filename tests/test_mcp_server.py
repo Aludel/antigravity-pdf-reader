@@ -900,7 +900,6 @@ class TestMcpEndToEnd(unittest.TestCase):
     def test_area_note_capture_and_legacy_qa_compatibility(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=1, launch_browser=False)
         doc_id = opened["doc_id"]
-        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
 
         area = self.srv.pdf_add_note(
             page=1,
@@ -950,9 +949,12 @@ class TestMcpEndToEnd(unittest.TestCase):
             f"{self._attr('USER_START')}\nHandwritten summary kept safe!\n{self._attr('USER_END')}",
         )
         md_file.write_text(md_text, "utf-8")
+        self.store.after_items_changed(doc_id)
 
         exported = self.srv.pdf_export_notes(doc=doc_id, format="markdown", open_in="none")
         self.assertTrue(exported["ok"])
+        self.assertTrue(exported["markdown_pending"])
+        self.assertEqual(md_file.read_text("utf-8"), md_text)
         synced_md = Path(exported["path"]).read_text("utf-8")
         self.assertIn("Handwritten summary kept safe!", synced_md)
         self.assertIn("Why multiple heads?", synced_md)
@@ -1180,10 +1182,9 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(reopened["id"], doc["id"])
         self.assertEqual(reopened["counts"]["highlights"], 1)
 
-    def test_full_lifecycle_highlight_edit_and_delete_cleanup(self) -> None:
+    def test_full_lifecycle_highlight_edit_and_delete_keeps_original(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=2, launch_browser=False)
         doc_id = opened["doc_id"]
-        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
         self.assertEqual(opened["pages"], 2)
         self.assertEqual(opened["page"], 2)
         self.assertIn("sidecar://pdf-reader/reader/", opened["link"])
@@ -1216,7 +1217,11 @@ class TestMcpEndToEnd(unittest.TestCase):
         for item_id in (hl["note_id"], nt["note_id"]):
             res = self.srv.pdf_edit_note(note_id=item_id, delete=True, doc=doc_id)
             self.assertTrue(res["ok"])
-        self.assertFalse(md_file.exists(), "Empty auto-generated Markdown file should be removed on final delete")
+        self.assertIn("Core formula", md_file.read_text("utf-8"))
+        self.assertTrue(res["markdown_pending"])
+        proposal = self.store.notes_my_read(doc_id)["proposed_md"]
+        self.assertNotIn("Updated comment", proposal)
+        self.assertNotIn("Review multi-head", proposal)
 
     def test_rate_limiter_blocks_excess_burst(self) -> None:
         self.srv._rate_bucket[0] = 2.0
@@ -2075,7 +2080,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         original.write_text(self.store.render_markdown(self.doc_a, [], "external"), "utf-8")
         before = original.read_bytes()
         state = self.store.notes_my_read(did)
-        self.assertFalse(state["automatic"])
+        self.assertTrue(state["original_exists"])
         for i in range(10):
             result = self.store.notes_my_write(did, f"draft {i}", state["my_notes_version"], i)
             self.assertTrue(result["ok"])
@@ -2086,7 +2091,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertIn("draft 9", preview["proposed_md"])
         self.assertFalse(self.store.notes_my_confirm(did, 10, preview["merged_md_hash"])["ok"])
         with self.assertRaises(self.store.PdfError):
-            self.store.set_markdown_sync(did, True)
+            self.store._dispatch_rpc("notes_sync_mode", {"doc": did, "automatic": True})
         note = self.store.upsert_item(did, {"page": 1, "kind": "note", "comment": "page edit"})
         self.assertEqual(original.read_bytes(), before)
         export = self.srv.pdf_export_notes(doc=did, open_in="none")
@@ -2136,7 +2141,6 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
     def test_notes_my_dual_tab_draft_conflict_external_edit_and_confirm(self) -> None:
         doc_a = self.doc_a["id"]
-        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
         r0 = self.store.notes_my_read(doc_a)
         self.assertEqual(r0["draft_version"], 0)
         self.assertIsNone(r0["draft_text"])
@@ -2173,7 +2177,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(w_conflict["external_my_notes"], "Edited in Typora externally")
         self.assertEqual(md_path.read_text("utf-8"), ext_md)
         self.assertTrue(Path(w_conflict["draft_path"]).is_file())
-        self.assertEqual(Path(w_conflict["draft_path"]).read_text("utf-8"), "Local unsaved edits from tab 1")
+        draft_md = Path(w_conflict["draft_path"]).read_text("utf-8")
+        self.assertEqual(self.store.extract_user_section(draft_md), "Local unsaved edits from tab 1")
 
         # Tab 2 tries to save with stale expected_draft_version=1 -> rejected without overwriting tab 1's draft
         w_stale = self.store.notes_my_write(
@@ -2201,7 +2206,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(bad_ver["reason"], "stale_draft_version")
 
         # Confirm with matching draft_version and merged hash succeeds and clears draft while advancing version -> 3
-        ok_confirm = self.store.notes_my_confirm(doc_a, expected_draft_version=2, expected_merged_md_hash=merged_hash)
+        ok_confirm = self.store.notes_my_confirm(doc_a, expected_draft_version=2,
+                                                 expected_merged_md_hash=merged_hash, merged_text=merged_md)
         self.assertTrue(ok_confirm["ok"])
         self.assertFalse(ok_confirm["conflict"])
         self.assertEqual(ok_confirm["draft_version"], 3)
@@ -2300,7 +2306,6 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
     def test_host_and_ai_mirror_failures_survive_polling_and_delete(self) -> None:
         doc = self.doc_a["id"]
         md = self.store.markdown_path(self.doc_a)
-        self.store.set_markdown_sync(doc, True)
         md.write_text("external", "utf-8")
         added = self.srv.pdf_add_note(doc=doc, page=1, comment="one")
         self.assertTrue(added["markdown_pending"])
@@ -2316,24 +2321,78 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertTrue(poll["markdown_pending"])
         self.assertGreater(poll["markdown_revision"], updated["markdown_revision"])
 
-    def test_editor_save_at_publication_wins(self) -> None:
+    def test_open_editor_keeps_original_with_legacy_auto_sync(self) -> None:
+        did = self.doc_a["id"]
+        self.store.write_json_atomic(self.store.DATA_DIR / "sync" / f"{did}.json", {"automatic": True})
         md = self.store.markdown_path(self.doc_a)
-        md.write_text("before", "utf-8")
+        original = self.store.render_markdown(self.doc_a, [], "before")
+        md.write_text(original, "utf-8")
+        # An editor can keep its handle across any number of reader saves.
+        with md.open("a", encoding="utf-8") as editor:
+            note = self.srv.pdf_add_note(doc=did, page=1, comment="new annotation")
+            editor.write("Saved by editor\n")
+        self.assertEqual(md.read_text("utf-8"), original + "Saved by editor\n")
+        self.assertTrue(note["markdown_pending"])
+        state = self.store.notes_my_read(did)
+        saved = self.store.notes_my_write(did, "local", state["my_notes_version"], state["draft_version"])
+        self.assertTrue(saved["markdown_pending"])
+        self.assertIn("new annotation", Path(saved["draft_path"]).read_text("utf-8"))
+        self.store.delete_item(did, note["note_id"])
+        self.assertEqual(md.read_text("utf-8"), original + "Saved by editor\n")
+        self.assertEqual(self.store.notes_my_read(did)["draft_text"], "local")
+
+    def test_mcp_opens_original_for_merge_or_new_export_for_editing(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.srv.pdf_add_note(doc=did, page=1, comment="second")
+        with patch.object(self.srv, "_open_target", return_value=True) as opened:
+            result = self.srv.pdf_export_notes(doc=did)
+            self.assertEqual(opened.call_args.args[0], result["original_path"])
+            self.assertEqual(result["opened_path"], result["original_path"])
+            self.assertNotEqual(result["opened_path"], result["path"])
+            custom = self.notes_dir / "new.md"
+            copy = self.srv.pdf_export_notes(doc=did, output_path=str(custom), open_in="default")
+            self.assertEqual(opened.call_args.args[0], str(custom))
+            self.assertEqual(copy["opened_path"], str(custom))
+            self.assertIn("second", custom.read_text("utf-8"))
+
+    def test_custom_markdown_export_never_overwrites_with_legacy_auto_sync(self) -> None:
+        did = self.doc_a["id"]
+        self.store.write_json_atomic(self.store.DATA_DIR / "sync" / f"{did}.json", {"automatic": True})
+        self.srv.pdf_add_note(doc=did, page=1, comment="annotation")
+        target = self.notes_dir / "export.md"
+        target.write_text("private edits", "utf-8")
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_export_notes(doc=did, output_path=str(target), open_in="none")
+        self.assertEqual(target.read_text("utf-8"), "private edits")
+
+    def test_editor_wins_first_creation_and_reader_keeps_draft(self) -> None:
         link = os.link
+        for doc in (self.doc_a, self.doc_b):
+            did = doc["id"]
+            md = self.store.markdown_path(doc)
+            external = self.store.render_markdown(doc, [], "external")
 
-        def editor_save(src, dst, **kwargs):
-            if dst == md and Path(src).name == "notes.md":
-                md.write_text("external", "utf-8")
-            return link(src, dst, **kwargs)
+            def editor_save(src, dst, **kwargs):
+                if dst == md:
+                    md.write_text(external, "utf-8")
+                return link(src, dst, **kwargs)
 
-        with patch.object(os, "link", side_effect=editor_save):
-            self.assertFalse(self.store._write_md_if_unchanged(
-                md, "generated", True, self.store.stat_sig(md), hashlib.sha256(b"before").hexdigest()))
-        self.assertEqual(md.read_text("utf-8"), "external")
+            with patch.object(os, "link", side_effect=editor_save):
+                if doc == self.doc_a:
+                    result = self.srv.pdf_add_note(doc=did, page=1, comment="reader")
+                else:
+                    result = self.store.notes_my_write(did, "reader", self.store.my_notes_version(""), 0)
+                    self.assertEqual(result["reason"], "external_modified")
+                    self.assertEqual(result["external_my_notes"], "external")
+            self.assertTrue(result["markdown_pending"])
+            self.assertEqual(md.read_text("utf-8"), external)
+            preview = self.store.notes_my_read(did)
+            self.assertIn("reader", preview["proposed_md"])
+            self.assertEqual(preview["my_notes"], "external")
 
     def test_annotation_mirror_preserves_external_file_and_reports_pending(self) -> None:
         doc_id = self.doc_a["id"]
-        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
         md = self.store.markdown_path(self.doc_a)
         md.write_text("Handwritten without markers", "utf-8")
         saved = self.store._dispatch_rpc("upsert_item", {
@@ -2344,23 +2403,13 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(self.store.load_items(doc_id)[0]["comment"], "saved locally")
 
         md.write_text(self.store.render_markdown(self.doc_a, [], "before"), "utf-8")
-        publish = self.store._write_md_if_unchanged
+        export = self.store.write_markdown(doc_id)
+        self.assertIn("saved locally", export.read_text("utf-8"))
+        self.assertNotIn("saved locally", md.read_text("utf-8"))
+        self.assertEqual(self.store.extract_user_section(md.read_text("utf-8")), "before")
 
-        def concurrent_edit(*args):
-            md.write_text(self.store.render_markdown(self.doc_a, [], "external"), "utf-8")
-            return publish(*args)
-
-        with patch.object(self.store, "_write_md_if_unchanged", side_effect=concurrent_edit):
-            with self.assertRaises(self.store.PdfError):
-                self.store.write_markdown(doc_id)
-        self.assertEqual(self.store.extract_user_section(md.read_text("utf-8")), "external")
-        self.store.write_markdown(doc_id)
-        self.assertIn("saved locally", md.read_text("utf-8"))
-        self.assertIn("external", md.read_text("utf-8"))
-
-    def test_notes_my_missing_markers_backup_and_draft_file_cleanup(self) -> None:
+    def test_notes_my_missing_markers_keep_original_and_clean_confirmed_draft(self) -> None:
         doc_a = self.doc_a["id"]
-        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
         md_path = self.store.markdown_path(self.doc_a)
         original_content = "# Custom handwritten notes\n\nNo markers here, must never be lost.\n"
         md_path.write_text(original_content, "utf-8")
@@ -2378,9 +2427,6 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertTrue(res["conflict"])
         self.assertEqual(res["reason"], "missing_markers")
         self.assertEqual(md_path.read_text("utf-8"), original_content)
-        backup_path = Path(res["backup_path"])
-        self.assertTrue(backup_path.is_file())
-        self.assertEqual(backup_path.read_text("utf-8"), original_content)
         draft_path = Path(res["draft_path"])
         self.assertTrue(draft_path.is_file())
 
@@ -2393,6 +2439,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             doc_a,
             expected_draft_version=res["draft_version"],
             expected_merged_md_hash=self.store.md_content_hash(merged_md),
+            merged_text=merged_md,
         )
         self.assertTrue(ok_confirm["ok"])
         self.assertFalse(draft_path.exists())
@@ -2535,71 +2582,38 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(res["result_text"], "Preserved answer on shrunk PDF")
         self.assertEqual(self.store.ai_task_get(mtask["id"])["result_text"], "Preserved answer on shrunk PDF")
 
-    def test_notes_my_write_crash_after_disk_replace_does_not_leave_stale_prior_draft(self) -> None:
-        doc_a = self.doc_a["id"]
-        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
-        r0 = self.store.notes_my_read(doc_a)
-        w1 = self.store.notes_my_write(
-            doc_a,
-            my_notes="Original saved note",
-            base_my_notes_version=r0["my_notes_version"],
-            expected_draft_version=r0["draft_version"],
-        )
-        self.assertTrue(w1["ok"])
-        md_path = Path(w1["path"])
+    def test_crash_after_first_creation_does_not_resurface_staged_text(self) -> None:
+        did = self.doc_a["id"]
+        with patch.object(self.db, "notes_draft_clear_rw", side_effect=RuntimeError("DB crash")):
+            with self.assertRaisesRegex(RuntimeError, "DB crash"):
+                self.store.notes_my_write(did, "saved", self.store.my_notes_version(""), 0)
+        state = self.store.notes_my_read(did)
+        self.assertEqual(state["my_notes"], "saved")
+        self.assertIsNone(state["draft_text"])
+        result = self.store.notes_my_write(did, "next", state["my_notes_version"], state["draft_version"])
+        self.assertTrue(result["markdown_pending"])
+        self.assertEqual(self.store.notes_my_read(did)["my_notes"], "saved")
+        self.assertIn("next", Path(result["draft_path"]).read_text("utf-8"))
 
-        # Create a prior conflict draft ("Old stale draft A")
-        md_path.write_text(
-            md_path.read_text("utf-8").replace("Original saved note", "Typora edit"),
-            "utf-8",
-        )
-        w_conf = self.store.notes_my_write(
-            doc_a,
-            my_notes="Old stale draft A",
-            base_my_notes_version=w1["my_notes_version"],
-            expected_draft_version=w1["draft_version"],
-        )
-        self.assertTrue(w_conf["conflict"])
-        self.assertEqual(w_conf["draft_text"], "Old stale draft A")
+    def test_filesystem_without_links_keeps_reviewable_draft(self) -> None:
+        import errno
 
-        # Now save "New converged note B" against latest base, simulating DB failure right after disk write
-        with patch.object(self.db, "notes_draft_clear_rw", side_effect=RuntimeError("simulated post-write DB crash")):
-            with self.assertRaisesRegex(RuntimeError, "simulated post-write DB crash"):
-                self.store.notes_my_write(
-                    doc_a,
-                    my_notes="New converged note B",
-                    base_my_notes_version=w_conf["my_notes_version"],
-                    expected_draft_version=w_conf["draft_version"],
-                )
+        did = self.doc_a["id"]
+        with patch.object(os, "link", side_effect=OSError(errno.ENOTSUP, "No links")):
+            result = self.store.notes_my_write(did, "saved", self.store.my_notes_version(""), 0)
+        self.assertTrue(result["markdown_pending"])
+        state = self.store.notes_my_read(did)
+        self.assertFalse(state["original_exists"])
+        self.assertIn("saved", state["proposed_md"])
+        self.assertFalse(Path(state["path"]).exists())
+        self.assertEqual(list(self.notes_dir.glob(".pdf-reader-*")), [])
 
-        # Disk has the new note, and notes_my_read must NOT resurface "Old stale draft A"
-        r_after = self.store.notes_my_read(doc_a)
-        self.assertEqual(r_after["my_notes"], "New converged note B")
-        self.assertIsNone(r_after["draft_text"])
-
-        # Subsequent write succeeds cleanly
-        w_next = self.store.notes_my_write(
-            doc_a,
-            my_notes="Follow-up edit C",
-            base_my_notes_version=r_after["my_notes_version"],
-            expected_draft_version=r_after["draft_version"],
-        )
-        self.assertTrue(w_next["ok"])
-        self.assertIn("Follow-up edit C", md_path.read_text("utf-8"))
-
-    def test_write_md_if_unchanged_detects_concurrent_edit_and_cleans_temp_files(self) -> None:
+    def test_create_markdown_publishes_once_and_cleans_staging(self) -> None:
         md = self.notes_dir / "atomic_check.md"
-        self.assertTrue(self.store._write_md_if_unchanged(md, "v1 content", False, "0:0", ""))
+        self.assertTrue(self.store.create_markdown(md, "v1 content"))
+        self.assertFalse(self.store.create_markdown(md, "v2 content"))
         self.assertEqual(md.read_text("utf-8"), "v1 content")
-        # Creating again when file already exists returns False and leaves original intact
-        self.assertFalse(self.store._write_md_if_unchanged(md, "v2 content", False, "0:0", ""))
-        self.assertEqual(md.read_text("utf-8"), "v1 content")
-        # Mismatched expected hash returns False without overwriting
-        sig = self.store.stat_sig(md)
-        self.assertFalse(self.store._write_md_if_unchanged(md, "v2 content", True, sig, "0" * 64))
-        self.assertEqual(md.read_text("utf-8"), "v1 content")
-        # Zero leftover .tmp files
-        self.assertEqual(list(self.notes_dir.glob("*.tmp")), [])
+        self.assertEqual(list(self.notes_dir.glob(".pdf-reader-*")), [])
 
 
 if __name__ == "__main__":
