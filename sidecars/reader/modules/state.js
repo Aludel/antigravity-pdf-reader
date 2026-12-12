@@ -27,6 +27,7 @@ export function setDoc(doc) {
   const nextId = doc ? doc.id : '';
   M1State.doc = doc || null;
   if (prevId !== nextId) {
+    M1State.mdSig = '0:0';
     M1State.trayItems = [];
     M1State.traySig = '0:0';
     M1State.trayPrompt = '';

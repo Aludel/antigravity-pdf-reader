@@ -1285,6 +1285,13 @@ async function openDoc(doc, { page = 0 } = {}) {
     pdf.destroy();
     return;
   }
+  // The annotation bridge targets S.doc. Drain edits before replacing it.
+  const saved = await window.__pdfReaderM1?.flushNotes?.();
+  if (token !== S.loadToken || saved === false) {
+    pdf.destroy();
+    if (token === S.loadToken) hideLoading();
+    return;
+  }
   const old = S.pdf;
   const dz = S.docZoom[doc.id];
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
@@ -1302,6 +1309,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     page: 1,
     pageLabels: null,
     items: [],
+    itemsReady: false,
     nativeAnnots: [],
     sig: '',
     libSig: '',
@@ -1586,6 +1594,7 @@ async function refreshItems() {
   const r = await api('/api/doc', { doc: S.doc.id });
   if (S.pdf !== pdf || S.sig !== sig) return;
   S.items = r.items || [];
+  S.itemsReady = true;
   S.sig = r.sig || '';
   if (r.doc && r.doc.fp === S.doc.fp) S.doc = { ...S.doc, ...r.doc };
   afterItemsChanged();
@@ -2089,13 +2098,14 @@ async function deleteItems(ids) {
     } catch (err) {
       toast(err.message);
     }
-    if (S.pdf !== pdf) return;
+    if (S.pdf !== pdf) return false;
   }
   if (gone.length) {
     pushHistory({ type: 'delete', items: gone });
     afterItemsChanged();
     toast(T().deletedUndo);
   }
+  return gone.length === ids.length;
 }
 
 // ---------------------------------------------------------------------------
@@ -3299,6 +3309,8 @@ function renderDrawer(focusId = null) {
 
 async function exportNotes(format = 'markdown', open = 'typora') {
   if (!S.doc) return toast(T().openFirst);
+  const pdf = S.pdf;
+  if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf) return;
   try {
     const r = await api('/api/export', { doc: S.doc.id, format, open });
     if (format === 'annotated_pdf') {
@@ -3879,6 +3891,7 @@ async function poll() {
     if (S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
       S.items = r.items;
+      S.itemsReady = true;
       S.sig = r.sig;
       afterItemsChanged();
     }
@@ -3899,6 +3912,7 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
+    get itemsReady() { return S.itemsReady; },
     get typora() { return S.typora; },
     toast,
     copyText,

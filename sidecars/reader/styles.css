@@ -1519,6 +1519,8 @@ body.ns-resizing .split-resizer {
 }
 :root[data-theme="dark"] .ns-status.is-conflict { color: #fb7185; }
 
+#ns-page-note { max-width: 45%; }
+
 .ns-shortcut-hint {
   margin-left: auto;
   color: var(--ag-fg-muted);

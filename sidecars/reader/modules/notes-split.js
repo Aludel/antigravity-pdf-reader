@@ -36,19 +36,20 @@ const NS = {
   pageNoteId: null,
   pageText: '',
   pageDirty: false,
-  pageSaving: false,
+  saving: null,
+  selectionSeq: 0,
 
   // Tab 2: Book Notes (My Notes)
   bookText: '',
   bookFullMd: '',
   bookDirty: false,
-  bookSaving: false,
+  diskText: '',
+  diskVersion: '',
   bookLoaded: false,
   bookVersion: '',
   draftVersion: 0,
   mergedMdHash: '',
   hasDraft: false,
-  markersMissing: false,
   externalConflict: null,
 
   // UI / timers
@@ -114,15 +115,23 @@ function formatPageLabel(page) {
   return tr(`Page ${page}`, `第 ${page} 页`);
 }
 
-function findCurrentPageNoteItem(page) {
-  const items = bridge()?.items;
-  if (!Array.isArray(items)) return null;
-  const p = Number(page) || 1;
-  if (NS.pageNoteId) {
-    const exact = items.find((it) => it && it.id === NS.pageNoteId && it.kind === 'note' && Number(it.page) === p);
-    if (exact) return exact;
-  }
-  return items.find((it) => it && it.kind === 'note' && Number(it.page) === p) || null;
+function pageNotes() {
+  return (bridge()?.items || []).filter(it => it.kind === 'note' && Number(it.page) === NS.page);
+}
+
+function renderPagePicker() {
+  const picker = $('ns-page-note');
+  if (!picker) return;
+  const items = pageNotes();
+  picker.classList.toggle('hidden', NS.tab !== 'page' || NS.mode === 'overview' || items.length < 2);
+  picker.setAttribute('aria-label', tr('Page note', '本页笔记'));
+  picker.replaceChildren(...items.map((it, i) => {
+    const option = document.createElement('option');
+    option.value = it.id;
+    option.textContent = (i + 1) + '. ' + String(it.comment || '').slice(0, 48);
+    return option;
+  }));
+  picker.value = NS.pageNoteId || '';
 }
 
 function setSyncStatus(status) {
@@ -137,7 +146,9 @@ function renderStatusBar() {
   if (badge) {
     badge.className = 'ns-status';
     let text = '';
-    if (NS.syncStatus === 'saving') {
+    if (NS.syncStatus === 'dirty') {
+      text = tr('Unsaved', '未保存');
+    } else if (NS.syncStatus === 'saving') {
       text = tr('Saving…', '保存中…');
       badge.classList.add('is-saving');
     } else if (NS.syncStatus === 'draft') {
@@ -164,7 +175,8 @@ function renderStatusBar() {
   if (confirmBtn) {
     const showConfirm = NS.tab === 'book' && NS.hasDraft && !NS.externalConflict && NS.mode !== 'overview';
     confirmBtn.classList.toggle('hidden', !showConfirm);
-    confirmBtn.textContent = tr('Confirm & Archive Draft', '确认并归档草稿');
+    confirmBtn.disabled = NS.syncStatus === 'saving' || NS.bookDirty;
+    confirmBtn.textContent = tr('Keep file & discard draft', '保留文件版本并丢弃草稿');
   }
 
   if (hint) {
@@ -284,6 +296,7 @@ function syncTabsAndModesUi() {
   if (overviewWrap) overviewWrap.classList.toggle('hidden', NS.mode !== 'overview');
 
   if (ta) {
+    ta.disabled = NS.tab === 'book' ? !NS.bookLoaded : bridge()?.itemsReady === false;
     ta.placeholder = NS.tab === 'page'
       ? tr(
         'Write takeaways, formulas ($...$ or $$...$$), or questions for this page…',
@@ -295,6 +308,7 @@ function syncTabsAndModesUi() {
       );
   }
 
+  renderPagePicker();
   renderStatusBar();
   renderConflictBanner();
   if (NS.mode === 'split') renderLivePreview();
@@ -302,210 +316,165 @@ function syncTabsAndModesUi() {
 }
 
 function loadPageNoteIntoEditor() {
-  const item = findCurrentPageNoteItem(NS.page);
-  NS.pageNoteId = item ? item.id : null;
-  NS.pageText = item ? String(item.comment || '') : '';
-  NS.pageDirty = false;
-  if (NS.tab === 'page') {
-    const ta = $('ns-textarea');
-    if (ta && ta.value !== NS.pageText) ta.value = NS.pageText;
-    setSyncStatus(item ? 'synced' : 'idle');
-    renderLivePreview();
-  }
+  if (NS.pageDirty || NS.tab !== 'page') return;
+  NS.page = M1State.page;
+  const items = pageNotes();
+  const item = items.find(it => it.id === NS.pageNoteId) || items[0];
+  NS.pageNoteId = item?.id ?? null;
+  NS.pageText = String(item?.comment || '');
+  const ta = $('ns-textarea');
+  if (ta && ta.value !== NS.pageText) ta.value = NS.pageText;
+  NS.syncStatus = item ? 'synced' : 'idle';
+  syncTabsAndModesUi();
 }
 
-async function loadBookNotes(docId, { silent = false, markExternal = false } = {}) {
-  if (!docId) return;
+async function loadBookNotes(docId, { external = false, discard = false } = {}) {
+  if (!docId || (!discard && (NS.bookDirty || NS.externalConflict))) return false;
   const seq = ++NS.loadSeq;
+  const current = () => seq === NS.loadSeq && docId === NS.docId;
   try {
     const res = await notesMyApi.read(docId);
-    if (seq !== NS.loadSeq || M1State.doc?.id !== docId) return;
+    if (!current()) return false;
+    const changed = NS.bookLoaded && NS.diskVersion !== res.my_notes_version;
     NS.bookFullMd = String(res.full_md || '');
     NS.bookVersion = String(res.my_notes_version || '');
     NS.draftVersion = Number(res.draft_version || 0);
     NS.mergedMdHash = String(res.merged_md_hash || '');
-    NS.markersMissing = Boolean(res.markers_missing);
-
-    const hasActiveDraft = Boolean(res.draft_path && NS.draftVersion > 0 && typeof res.draft_text === 'string');
-    NS.hasDraft = hasActiveDraft;
-    const text = hasActiveDraft ? res.draft_text : String(res.my_notes || '');
-
-    NS.bookText = text;
+    NS.diskVersion = NS.bookVersion;
+    NS.diskText = String(res.my_notes || '');
+    NS.hasDraft = Boolean(res.draft_path && typeof res.draft_text === 'string');
+    NS.bookText = NS.hasDraft && !discard ? res.draft_text : NS.diskText;
+    // A recovered draft must still compare against its original disk version.
+    if (NS.hasDraft && !discard && res.base_my_notes_version) {
+      NS.bookVersion = res.base_my_notes_version;
+    }
     NS.bookDirty = false;
     NS.bookLoaded = true;
     NS.externalConflict = null;
-
+    if (res.md_sig) M1State.mdSig = res.md_sig;
     if (NS.tab === 'book') {
       const ta = $('ns-textarea');
       if (ta && ta.value !== NS.bookText) ta.value = NS.bookText;
-      if (markExternal) {
-        setSyncStatus('external');
-      } else {
-        setSyncStatus(NS.hasDraft ? 'draft' : 'synced');
-      }
-      renderLivePreview();
+      NS.syncStatus = external && changed ? 'external' : NS.hasDraft ? 'draft' : 'synced';
     }
-    if (NS.mode === 'overview') {
-      renderOverview();
-    }
-    renderConflictBanner();
+    syncTabsAndModesUi();
+    return true;
   } catch (err) {
-    if (!silent) toast(err?.message || String(err));
-    if (NS.tab === 'book') setSyncStatus('error');
+    if (current()) {
+      toast(err?.message || String(err));
+      if (NS.tab === 'book') setSyncStatus('error');
+    }
+    return false;
   }
 }
 
-async function savePageNoteSnapshot(docId, page, noteId, text) {
+async function writePageSnapshot() {
   const b = bridge();
-  if (!docId || !b || typeof b.saveItem !== 'function') return;
-  const trimmed = text.trim();
-  const isSameContext = M1State.doc?.id === docId && NS.page === page;
-  if (isSameContext) {
-    NS.pageSaving = true;
-    if (NS.tab === 'page') setSyncStatus('saving');
-  }
-  try {
-    if (!trimmed) {
-      if (noteId && typeof b.deleteItems === 'function') {
-        await b.deleteItems([noteId]);
-        if (isSameContext) {
-          NS.pageNoteId = null;
-          NS.pageDirty = false;
-          if (NS.tab === 'page') setSyncStatus('synced');
-        }
-      } else if (isSameContext) {
-        NS.pageDirty = false;
-        if (NS.tab === 'page') setSyncStatus('idle');
-      }
-      return;
-    }
-
+  const { page, pageNoteId: id, pageText: text } = NS;
+  if (text.trim()) {
     const payload = { kind: 'note', page, comment: text };
-    if (noteId) payload.id = noteId;
+    if (id) payload.id = id;
     const saved = await b.saveItem(payload);
+    if (!saved?.id) return false;
+    NS.pageNoteId = saved.id;
     b.afterItemsChanged?.();
-    if (isSameContext) {
-      if (saved && saved.id) NS.pageNoteId = saved.id;
-      NS.pageDirty = false;
-      if (NS.tab === 'page') setSyncStatus('synced');
-    }
-  } catch (err) {
-    toast(err?.message || String(err));
-    if (isSameContext && NS.tab === 'page') setSyncStatus('error');
-  } finally {
-    if (isSameContext) NS.pageSaving = false;
+  } else if (id) {
+    if (!await b.deleteItems([id])) return false;
+    NS.pageNoteId = null;
   }
+  NS.pageDirty = NS.pageText !== text;
+  return true;
 }
 
-async function saveBookNotes({ forceOverwrite = false } = {}) {
-  const docId = M1State.doc?.id;
-  if (!docId) return false;
-  if (NS.bookSaving) return false;
-  NS.bookSaving = true;
-  if (NS.tab === 'book') setSyncStatus('saving');
+async function writeBookSnapshot(force) {
+  const { docId, bookText: text } = NS;
+  let version = NS.bookVersion;
+  let draft = NS.draftVersion;
+  if (force) {
+    const fresh = await notesMyApi.read(docId);
+    version = fresh.my_notes_version;
+    draft = fresh.draft_version;
+  }
+  const res = await notesMyApi.write(docId, text, version, draft);
+  if (res.conflict) {
+    NS.externalConflict = res;
+    return false;
+  }
+  NS.bookVersion = res.my_notes_version;
+  NS.draftVersion = res.draft_version;
+  NS.mergedMdHash = res.merged_md_hash;
+  NS.diskText = text;
+  NS.diskVersion = res.my_notes_version;
+  if (res.md_sig) M1State.mdSig = res.md_sig;
+  NS.hasDraft = false;
+  NS.bookDirty = NS.bookText !== text;
+  NS.externalConflict = null;
+  return true;
+}
 
+// All navigation and export paths join the same write. Keep the old page
+// bound until its last edit succeeds, including edits made during the POST.
+async function drainNotes({ force = false, confirm = false } = {}) {
+  setSyncStatus('saving');
   try {
-    let baseVersion = NS.bookVersion;
-    let expectedDraftVersion = NS.draftVersion;
-    if (forceOverwrite) {
-      const fresh = await notesMyApi.read(docId);
-      if (M1State.doc?.id !== docId) return false;
-      baseVersion = String(fresh.my_notes_version || '');
-      expectedDraftVersion = Number(fresh.draft_version || 0);
+    if (confirm && NS.hasDraft && !NS.bookDirty) {
+      const res = await notesMyApi.confirm(NS.docId, NS.draftVersion, NS.mergedMdHash);
+      if (res.conflict) {
+        NS.externalConflict = res;
+        return false;
+      }
+      NS.hasDraft = false;
+      NS.bookVersion = NS.diskVersion;
+      NS.draftVersion = res.draft_version;
+      if (!NS.bookDirty) {
+        NS.bookText = NS.diskText;
+        $('ns-textarea').value = NS.bookText;
+      }
     }
-
-    const res = await notesMyApi.write(docId, NS.bookText, baseVersion, expectedDraftVersion);
-    if (M1State.doc?.id !== docId) return false;
-
-    if (res && res.conflict) {
-      NS.externalConflict = {
-        reason: res.reason || 'external_modified',
-        externalMyNotes: typeof res.external_my_notes === 'string' ? res.external_my_notes : null,
-        externalVersion: String(res.my_notes_version || ''),
-        draftVersion: Number(res.draft_version || 0),
-        draftText: typeof res.draft_text === 'string' ? res.draft_text : null,
-        backupPath: res.backup_path || null,
-      };
-      if (NS.tab === 'book') setSyncStatus('conflict');
-      renderConflictBanner();
-      return false;
+    while (NS.pageDirty || NS.bookDirty || force) {
+      if (NS.pageDirty) {
+        if (!await writePageSnapshot()) return false;
+      } else {
+        if (!await writeBookSnapshot(force)) return false;
+        force = false;
+      }
     }
-
-    NS.bookVersion = String(res.my_notes_version || NS.bookVersion);
-    NS.draftVersion = Number(res.draft_version || NS.draftVersion);
-    NS.mergedMdHash = String(res.merged_md_hash || NS.mergedMdHash);
-    NS.hasDraft = true;
-    NS.bookDirty = false;
-    NS.externalConflict = null;
-
-    if (NS.tab === 'book') setSyncStatus('draft');
-    renderConflictBanner();
     return true;
   } catch (err) {
     toast(err?.message || String(err));
-    if (NS.tab === 'book') setSyncStatus('error');
     return false;
-  } finally {
-    NS.bookSaving = false;
   }
 }
 
-async function confirmBookDraft() {
-  const docId = M1State.doc?.id;
-  if (!docId) return;
+function saveNotes(options = {}) {
   clearSaveTimer();
-  if (NS.bookDirty) {
-    const ok = await saveBookNotes();
-    if (!ok) return;
-  }
-  if (NS.externalConflict) return;
-
-  try {
-    const res = await notesMyApi.confirm(docId, NS.draftVersion, NS.mergedMdHash);
-    if (M1State.doc?.id !== docId) return;
-    if (res && res.conflict) {
-      NS.externalConflict = {
-        reason: res.reason || 'external_modified',
-        externalMyNotes: null,
-        externalVersion: NS.bookVersion,
-        draftVersion: Number(res.draft_version || NS.draftVersion),
-        draftText: null,
-        backupPath: null,
-      };
-      setSyncStatus('conflict');
-      renderConflictBanner();
-      return;
+  if (NS.saving) return NS.saving;
+  if (NS.externalConflict && !options.force) return Promise.resolve(false);
+  if (!NS.pageDirty && !NS.bookDirty && !options.force && !options.confirm) return Promise.resolve(true);
+  ++NS.loadSeq;
+  NS.saving = drainNotes(options).then(ok => {
+    clearSaveTimer();
+    NS.saving = null;
+    if (ok && NS.tab === 'page' && !NS.pageDirty) {
+      loadPageNoteIntoEditor();
+    } else {
+      NS.syncStatus = NS.externalConflict ? 'conflict' : !ok ? 'error' : NS.hasDraft ? 'draft' : 'synced';
+      syncTabsAndModesUi();
     }
-    NS.draftVersion = Number(res.draft_version || NS.draftVersion);
-    NS.hasDraft = false;
-    setSyncStatus('synced');
-    toast(tr('Draft confirmed and archived', '草稿已确认并归档'));
-  } catch (err) {
-    toast(err?.message || String(err));
-    setSyncStatus('error');
-  }
+    return ok;
+  });
+  return NS.saving;
 }
 
-function flushCurrentTabSave() {
-  clearSaveTimer();
-  if (!M1State.doc) return Promise.resolve();
-  if (NS.tab === 'page') {
-    if (!NS.pageDirty) return Promise.resolve();
-    return savePageNoteSnapshot(M1State.doc.id, NS.page, NS.pageNoteId, NS.pageText);
-  }
-  if (NS.tab === 'book') {
-    if (!NS.bookDirty || NS.externalConflict) return Promise.resolve();
-    return saveBookNotes();
-  }
-  return Promise.resolve();
+export async function flushNotes() {
+  const ok = await saveNotes();
+  if (!ok && !NS.open) openNotesSplit(NS.tab);
+  return ok;
 }
 
 function scheduleAutosave() {
   clearSaveTimer();
-  NS.saveTimer = setTimeout(() => {
-    NS.saveTimer = null;
-    flushCurrentTabSave();
-  }, AUTOSAVE_DEBOUNCE_MS);
+  NS.saveTimer = setTimeout(() => saveNotes(), AUTOSAVE_DEBOUNCE_MS);
 }
 
 function wrapSelection(textarea, prefix, suffix, placeholder) {
@@ -524,7 +493,8 @@ function wrapSelection(textarea, prefix, suffix, placeholder) {
 
 function onTextareaInput() {
   const ta = $('ns-textarea');
-  if (!ta) return;
+  if (!ta || ta.disabled) return;
+  ++NS.loadSeq;
   if (NS.tab === 'page') {
     NS.pageText = ta.value;
     NS.pageDirty = true;
@@ -533,6 +503,7 @@ function onTextareaInput() {
     NS.bookDirty = true;
   }
   renderLivePreview();
+  if (!NS.externalConflict && !NS.saving) setSyncStatus('dirty');
   scheduleAutosave();
 }
 
@@ -547,7 +518,7 @@ function onTextareaKeydown(e) {
   if (!mod) return;
   const k = e.key.toLowerCase();
   const ta = $('ns-textarea');
-  if (!ta) return;
+  if (!ta || ta.disabled) return;
   if (k === 'b') {
     e.preventDefault();
     wrapSelection(ta, '**', '**', tr('bold', '加粗'));
@@ -559,53 +530,44 @@ function onTextareaKeydown(e) {
     wrapSelection(ta, '\n$$\n', '\n$$\n', 'E = mc^2');
   } else if (k === 's') {
     e.preventDefault();
-    flushCurrentTabSave();
+    flushNotes();
   }
 }
 
-async function switchTab(nextTab) {
-  const target = nextTab === 'book' ? 'book' : 'page';
-  if (NS.tab !== target) {
-    await flushCurrentTabSave();
+async function switchTab(target, noteId = null) {
+  const seq = ++NS.selectionSeq;
+  if (target !== NS.tab || noteId) {
+    if (!await flushNotes() || seq !== NS.selectionSeq) return;
     NS.tab = target;
+    if (noteId) NS.pageNoteId = noteId;
   }
-  if (NS.mode === 'overview') {
-    NS.mode = 'split';
-  }
-
+  if (NS.mode === 'overview') NS.mode = 'split';
   const ta = $('ns-textarea');
   if (NS.tab === 'page') {
-    loadPageNoteIntoEditor();
-    if (ta) ta.value = NS.pageText;
+    if (!NS.pageDirty) loadPageNoteIntoEditor();
+    else syncTabsAndModesUi();
   } else {
-    if (!NS.bookLoaded && M1State.doc?.id) {
-      await loadBookNotes(M1State.doc.id);
-    } else if (ta) {
-      ta.value = NS.bookText;
+    if (ta) ta.value = NS.bookText;
+    if (!NS.bookDirty && !NS.externalConflict && !NS.saving) {
+      NS.syncStatus = !NS.bookLoaded ? 'idle' : NS.hasDraft ? 'draft' : 'synced';
     }
-    setSyncStatus(NS.externalConflict ? 'conflict' : (NS.hasDraft ? 'draft' : 'synced'));
+    syncTabsAndModesUi();
+    if (!NS.bookLoaded) await loadBookNotes(NS.docId);
   }
-  syncTabsAndModesUi();
-  if (NS.open && NS.mode !== 'overview') {
-    requestAnimationFrame(() => $('ns-textarea')?.focus());
-  }
+  requestAnimationFrame(() => {
+    if (NS.open && seq === NS.selectionSeq) ta?.focus();
+  });
 }
 
-async function switchMode(nextMode) {
-  const target = nextMode === 'edit' || nextMode === 'overview' ? nextMode : 'split';
+async function switchMode(target) {
+  const seq = ++NS.selectionSeq;
   if (target === 'overview') {
-    await flushCurrentTabSave();
-    NS.mode = 'overview';
-    syncTabsAndModesUi();
-    if (M1State.doc?.id) {
-      await loadBookNotes(M1State.doc.id, { silent: true });
-      renderOverview();
-    }
-    return;
+    if (!await flushNotes() || seq !== NS.selectionSeq) return;
+    if (!await loadBookNotes(NS.docId) || seq !== NS.selectionSeq) return;
   }
   NS.mode = target;
   syncTabsAndModesUi();
-  requestAnimationFrame(() => $('ns-textarea')?.focus());
+  if (target !== 'overview') $('ns-textarea')?.focus();
 }
 
 function bindResizer() {
@@ -675,8 +637,7 @@ export function openNotesSplit(tab = 'page') {
   bridge()?.closeDrawer?.();
 
   NS.open = true;
-  NS.docId = M1State.doc.id;
-  NS.page = M1State.page || 1;
+  if (!NS.pageDirty) NS.page = M1State.page;
   panel.classList.remove('hidden');
   resizer.classList.remove('hidden');
   stage.classList.add('notes-split-open');
@@ -687,7 +648,8 @@ export function openNotesSplit(tab = 'page') {
 
 export function closeNotesSplit() {
   if (!NS.open) return;
-  flushCurrentTabSave();
+  ++NS.selectionSeq;
+  saveNotes();
   NS.open = false;
   $('notes-split')?.classList.add('hidden');
   $('split-resizer')?.classList.add('hidden');
@@ -696,35 +658,22 @@ export function closeNotesSplit() {
 
 export function onItemsChanged() {
   if (!NS.open) return;
-  if (NS.tab === 'page' && !NS.pageDirty && !NS.pageSaving) {
-    loadPageNoteIntoEditor();
-  }
-  if (NS.mode === 'overview' && M1State.doc?.id) {
-    loadBookNotes(M1State.doc.id, { silent: true });
-  }
+  if (NS.tab === 'page' && !NS.saving) loadPageNoteIntoEditor();
+  if (NS.mode === 'overview') loadBookNotes(NS.docId);
 }
 
-export function onMdSigChanged() {
-  const docId = M1State.doc?.id;
-  if (!docId) return;
-  if (!NS.open) {
+export async function onMdSigChanged(sig) {
+  const docId = NS.docId;
+  if (NS.saving) await NS.saving;
+  if (!docId || docId !== NS.docId || sig !== M1State.mdSig) return;
+  // Dirty edits use the original version in the conditional write. Never
+  // replace them on a poll, including polls for unrelated annotations.
+  if (NS.bookDirty || NS.externalConflict || NS.saving) return;
+  if (!NS.open || (NS.tab !== 'book' && NS.mode !== 'overview')) {
     NS.bookLoaded = false;
     return;
   }
-  if (NS.tab === 'book' && NS.bookDirty) {
-    NS.externalConflict = {
-      reason: 'external_modified',
-      externalMyNotes: null,
-      externalVersion: NS.bookVersion,
-      draftVersion: NS.draftVersion,
-      draftText: null,
-      backupPath: null,
-    };
-    setSyncStatus('external');
-    renderConflictBanner();
-    return;
-  }
-  loadBookNotes(docId, { silent: true, markExternal: NS.tab === 'book' });
+  await loadBookNotes(docId, { external: true });
 }
 
 export function initNotesSplit() {
@@ -737,20 +686,23 @@ export function initNotesSplit() {
   $('ns-mode-split')?.addEventListener('click', () => switchMode('split'));
   $('ns-mode-overview')?.addEventListener('click', () => switchMode('overview'));
   $('ns-close')?.addEventListener('click', () => closeNotesSplit());
-  $('ns-typora')?.addEventListener('click', () => {
-    flushCurrentTabSave().finally(() => bridge()?.exportNotes?.());
+  $('ns-page-note')?.addEventListener('change', e => {
+    const id = e.target.value;
+    e.target.value = NS.pageNoteId;
+    switchTab('page', id);
   });
-  $('ns-confirm-btn')?.addEventListener('click', () => confirmBookDraft());
-
+  $('ns-typora')?.addEventListener('click', async () => {
+    const docId = NS.docId;
+    if (await flushNotes() && docId === NS.docId) bridge()?.exportNotes?.();
+  });
+  $('ns-confirm-btn')?.addEventListener('click', () => {
+    if (NS.hasDraft && !NS.saving && !NS.bookDirty) saveNotes({ confirm: true });
+  });
   $('ns-conflict-reload')?.addEventListener('click', () => {
-    if (M1State.doc?.id) {
-      NS.bookDirty = false;
-      NS.externalConflict = null;
-      loadBookNotes(M1State.doc.id);
-    }
+    if (!NS.saving) loadBookNotes(NS.docId, { discard: true });
   });
   $('ns-conflict-overwrite')?.addEventListener('click', () => {
-    saveBookNotes({ forceOverwrite: true });
+    if (NS.externalConflict) saveNotes({ force: true });
   });
 
   const ta = $('ns-textarea');
@@ -762,7 +714,12 @@ export function initNotesSplit() {
   on('state:doc', ({ doc, changed }) => {
     if (!changed) return;
     clearSaveTimer();
+    ++NS.selectionSeq;
+    ++NS.loadSeq;
     NS.docId = doc ? doc.id : '';
+    NS.diskText = '';
+    NS.diskVersion = '';
+    NS.syncStatus = 'idle';
     NS.pageNoteId = null;
     NS.pageText = '';
     NS.pageDirty = false;
@@ -787,21 +744,14 @@ export function initNotesSplit() {
 
   on('state:page', ({ page, changed }) => {
     if (!changed) return;
-    const prevPage = NS.page;
-    const prevNoteId = NS.pageNoteId;
-    const prevText = NS.pageText;
-    const shouldFlush = NS.open && NS.tab === 'page' && NS.pageDirty && M1State.doc?.id;
-    const flushDocId = M1State.doc?.id;
-    clearSaveTimer();
-    NS.page = Number(page) || 1;
-    if (shouldFlush) {
-      NS.pageDirty = false;
-      savePageNoteSnapshot(flushDocId, prevPage, prevNoteId, prevText);
+    if (NS.pageDirty) {
+      saveNotes();
+      return;
     }
-    if (NS.open) {
-      loadPageNoteIntoEditor();
-      syncTabsAndModesUi();
-    }
+    NS.page = page;
+    if (!NS.open) return;
+    if (NS.tab === 'page') loadPageNoteIntoEditor();
+    else syncTabsAndModesUi();
   });
 
   on('state:lang', () => {

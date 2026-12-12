@@ -11,6 +11,7 @@ import { initTray, refreshTray, addToTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import {
   initNotesSplit,
+  flushNotes,
   openNotesSplit,
   closeNotesSplit,
   isNotesSplitOpen,
@@ -23,7 +24,7 @@ function handlePollUpdate(payload) {
   const prevMdSig = M1State.mdSig;
   if (payload.mdSig !== undefined) {
     M1State.mdSig = String(payload.mdSig || '0:0');
-    if (M1State.doc && prevMdSig && prevMdSig !== '0:0' && prevMdSig !== M1State.mdSig) {
+    if (M1State.doc && prevMdSig !== M1State.mdSig) {
       onMdSigChanged(M1State.mdSig);
     }
   }
@@ -60,9 +61,11 @@ export function initM1() {
     openNotesSplit,
     closeNotesSplit,
     isNotesSplitOpen,
+    flushNotes,
     onItemsChanged,
     onDocOpened(doc) {
       setDoc(doc);
+      setPage(bridge.page);
     },
     onPageChanged(page) {
       setPage(page);
