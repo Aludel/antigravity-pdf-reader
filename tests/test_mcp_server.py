@@ -2149,11 +2149,66 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             return create(md, rendered)
 
         with patch.object(self.store, "create_markdown", side_effect=concurrent_commit):
-            self.srv.pdf_add_note(doc=did, page=1, comment="first")
+            saved = self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.assertTrue(saved["markdown_pending"])
+        self.assertIsNone(saved["working_draft"])
+        self.assertEqual(self.store._mirror_file_status(did), {
+            "markdown_pending": True, "markdown_revision": saved["markdown_revision"],
+        })
         self.assertTrue(self.store.mirror_status(did)["markdown_pending"])
         draft = self.store.write_markdown(did)
         self.assertIn("concurrent edit", draft.read_text("utf-8"))
         self.assertNotIn("concurrent edit", self.store.markdown_path(self.doc_a).read_text("utf-8"))
+
+    def test_first_book_save_and_merge_report_edits_committed_during_acknowledgement(self) -> None:
+        did = self.doc_a["id"]
+        acknowledge = self.db.acknowledge_markdown_rw
+
+        def commit_during_ack(conn, doc_id, version):
+            acknowledge(conn, doc_id, version)
+            with patch.object(self.store, "after_items_changed"):
+                self.store.upsert_item(doc_id, {"kind": "note", "page": 1, "comment": "late annotation"})
+
+        with patch.object(self.db, "acknowledge_markdown_rw", side_effect=commit_during_ack):
+            saved = self.store.notes_my_write(did, "book text", self.store.my_notes_version(""), 0)
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["markdown_pending"])
+        self.assertEqual(saved["my_notes_version"], self.store.my_notes_version("book text"))
+        self.store.write_markdown(did)
+        preview = self.store.notes_my_read(did)
+        Path(preview["path"]).write_text(preview["proposed_md"], "utf-8")
+        with patch.object(self.db, "acknowledge_markdown_rw", side_effect=commit_during_ack):
+            confirmed = self.store.notes_my_confirm(did, preview["draft_version"], preview["proposed_hash"])
+        self.assertTrue(confirmed["ok"])
+        self.assertTrue(confirmed["markdown_pending"])
+        on_disk = self.store._mirror_file_status(did)
+        self.assertTrue(on_disk["markdown_pending"])
+        self.assertEqual(on_disk["markdown_revision"], confirmed["markdown_revision"])
+        poll = self.store._dispatch_rpc("poll_sigs", {"doc": did})
+        self.assertEqual(poll["markdown_revision"], on_disk["markdown_revision"])
+        self.assertTrue(poll["markdown_pending"])
+        self.assertTrue(self.store.notes_my_read(did)["markdown_unpublished"])
+
+    def test_exports_report_unpublished_edits_even_when_returning_the_original(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        original = self.store.markdown_path(self.doc_a)
+        publish = self.store._publish_markdown
+
+        def concurrent_commit(*args):
+            result = publish(*args)
+            with patch.object(self.store, "after_items_changed"):
+                self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "late"})
+            return result
+
+        with patch.object(self.store, "_publish_markdown", side_effect=concurrent_commit):
+            exported = self.srv.pdf_export_notes(doc=did, open_in="none")
+        self.assertEqual(Path(exported["path"]), original)
+        self.assertTrue(exported["markdown_pending"])
+        recovered = self.store._dispatch_rpc("write_markdown", {"doc": did})
+        self.assertTrue(recovered["markdown_pending"])
+        self.assertIn("late", Path(recovered["path"]).read_text("utf-8"))
+        self.assertNotIn("late", original.read_text("utf-8"))
 
     def test_failed_publication_rebuilds_on_export(self) -> None:
         did = self.doc_a["id"]
@@ -2253,6 +2308,35 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(current["sig"], latest["sig"])
         self.assertFalse(current["items"][0]["selected"])
 
+    def test_remove_requires_a_valid_tray_signature(self) -> None:
+        did = self.doc_a["id"]
+        added = self.store.tray_add(did, page=1, kind="selection", quote="keep")
+        before = self.store.tray_list(did)
+        params = {"doc": did, "id": added["item"]["id"]}
+        for extra in ({}, {"expected_sig": None}, {"expected_sig": ""}, {"expected_sig": 1},
+                      {"expected_sig": "0:0"}, {"expected_sig": "db:invalid"}):
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(self.store.PdfError, "tray version|tray changed"):
+                    self.store._dispatch_rpc("tray_remove", {**params, **extra})
+                self.assertEqual(self.store.tray_list(did), before)
+
+    def test_stale_remove_preserves_other_window_capture_and_version(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)
+        item = first["item"]
+        latest = self.store.tray_update(did, item["id"], selected=False, expected_sig=first["sig"])
+        params = {"doc": did, "id": item["id"]}
+        with self.assertRaisesRegex(self.store.PdfError, "tray changed"):
+            self.store._dispatch_rpc("tray_remove", {**params, "expected_sig": first["sig"]})
+        current = self.store.tray_list(did)
+        self.assertEqual(current["items"], latest["items"])
+        self.assertEqual(current["sig"], latest["sig"])
+        self.assertTrue((self.notes_dir / item["image_rel"]).is_file())
+        removed = self.store._dispatch_rpc("tray_remove", {**params, "expected_sig": latest["sig"]})
+        self.assertTrue(removed["ok"])
+        self.assertEqual(removed["items"], [])
+        self.assertNotEqual(removed["sig"], current["sig"])
+
     def test_stale_clear_protects_other_window_selection(self) -> None:
         did = self.doc_a["id"]
         first = self.store.tray_add(did, page=1, kind="selection", quote="one")
@@ -2267,7 +2351,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(checked["items"], self.store.tray_list(did)["items"])
         cleared = self.store.tray_clear(did, True, expected_sig=checked["sig"])
         self.assertEqual(cleared["items"], [checked["item"]])
-        removed = self.store.tray_remove(did, first["item"]["id"])
+        removed = self.store.tray_remove(did, first["item"]["id"], expected_sig=cleared["sig"])
         self.assertEqual(removed["items"], [])
 
     def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:

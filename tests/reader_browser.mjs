@@ -207,6 +207,24 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
   assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.equal(readFileSync(md, 'utf8'), merged);
+  const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
+  // A rejected deletion followed by a failed refresh must leave the item
+  // visible and tell the user that the displayed list may be out of date.
+  await page.route('**/api/tray/remove', route => route.fulfill({
+    json: { ok: false, error: 'The tray changed.' },
+  }), { times: 1 });
+  await page.route('**/api/tray/list', route => route.fulfill({
+    json: { ok: false, error: 'List unavailable' },
+  }), { times: 1 });
+  await page.locator('.tray-rm').click();
+  await page.locator('#toast:visible').filter({ hasText: /Tray refresh failed|托盘刷新失败/ }).waitFor();
+  assert.match(await page.innerText('#toast'), /The tray changed/);
+  assert.equal(await page.locator('.tray-rm').count(), 1);
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.traySig), removeSig);
+  const removal = page.waitForRequest(req => req.url().endsWith('/api/tray/remove'));
+  await page.locator('.tray-rm').click();
+  assert.equal((await removal).postDataJSON().expected_sig, removeSig);
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 0);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

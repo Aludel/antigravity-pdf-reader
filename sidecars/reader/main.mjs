@@ -1108,7 +1108,8 @@ api('/api/export', async (d) => {
   const res = await worker.call('write_markdown', { doc: doc.id });
   const md = String(res?.original && res.markdown_pending ? res.original : res?.path || '');
   if (res?.markdown_pending && (!res.original || !existsSync(res.original))) {
-    return { ok: true, format, markdown_pending: true, review_required: true, path: res.original };
+    return { ok: true, format, markdown_pending: true, markdown_revision: res.markdown_revision,
+      review_required: true, path: res.original };
   }
   if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or crop an area first' };
   if (openMode === 'typora') {
@@ -1118,7 +1119,7 @@ api('/api/export', async (d) => {
     await openPathDefault(md, { reveal: true });
   }
   return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown',
-    markdown_pending: Boolean(res?.markdown_pending) };
+    markdown_pending: Boolean(res?.markdown_pending), markdown_revision: res?.markdown_revision };
 });
 
 api('/api/reveal', async (d) => {
@@ -1187,7 +1188,9 @@ api('/api/tray/update', async (d) => {
 
 api('/api/tray/remove', async (d) => {
   const doc = await requireDoc(d.doc);
-  const res = await worker.call('tray_remove', { doc: doc.id, id: String(d.id || '') });
+  const res = await worker.call('tray_remove', {
+    doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig,
+  });
   return { ok: Boolean(res?.ok), items: res.items, sig: res.sig };
 });
 

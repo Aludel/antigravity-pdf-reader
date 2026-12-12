@@ -420,6 +420,15 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       doc: doc.id, id: trayItem.id, selected: false, expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.match(stale.body, /tray changed/);
+    const staleRemove = await httpRequest(port, '/api/tray/remove', headers, {
+      doc: doc.id, id: trayItem.id, expected_sig: JSON.parse(trayAddRes.body).sig,
+    });
+    assert.match(staleRemove.body, /tray changed/);
+    const unsignedRemove = await httpRequest(port, '/api/tray/remove', headers, {
+      doc: doc.id, id: trayItem.id,
+    });
+    assert.equal(JSON.parse(unsignedRemove.body).ok, false);
+    assert.match(unsignedRemove.body, /tray version is required/);
 
     const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
       doc: doc.id,

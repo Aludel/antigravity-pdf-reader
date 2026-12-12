@@ -424,9 +424,10 @@ async function writeBookSnapshot(force) {
   if (res.conflict && NS.diskVersion !== res.my_notes_version) {
     toast(tr('External changes detected. Draft saved for review.', '外部文件已修改，草稿已保存，请查看合并稿。'));
   }
-  NS.bookVersion = res.markdown_pending ? version : res.my_notes_version;
   NS.draftVersion = res.draft_version;
   NS.hasDraft = Boolean(res.draft_path);
+  // Another annotation can be pending even when the book text reached disk.
+  NS.bookVersion = NS.hasDraft ? version : res.my_notes_version;
   if (bridge()) bridge().markdownPending = NS.hasDraft || Boolean(res.markdown_pending);
   NS.diskText = NS.hasDraft ? res.external_my_notes : text;
   NS.diskVersion = res.my_notes_version;

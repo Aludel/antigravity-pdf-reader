@@ -1687,7 +1687,8 @@ def pdf_export_notes(
         if fmt != "markdown":
             raise PdfError("format must be 'markdown' or 'annotated_pdf'")
 
-        md = write_markdown(d["id"])
+        sync = {}
+        md = write_markdown(d["id"], sync=sync)
         if not md:
             raise PdfError("No notes exist for this PDF yet")
         original = markdown_path(d)
@@ -1707,7 +1708,7 @@ def pdf_export_notes(
         return {
             "ok": True,
             "format": "markdown",
-            "markdown_pending": md != original,
+            "markdown_pending": sync["markdown_pending"],
             "original_path": str(original),
             "opened_path": str(edit_path) if opened else None,
             "path": str(target_path),
