@@ -21,6 +21,8 @@ All files read or created by the plugin remain strictly on your local filesystem
 
 ## 3. Interaction with Your AI Host
 
+**Send to current chat** sends the typed question and a local snapshot ID to the connected Antigravity conversation. **Copy question** only prepares clipboard text. The host can request selected screenshots and excerpts by ID for 24 hours. Removing a tray item does not revoke a submitted snapshot. Expiry limits access and does not guarantee immediate deletion.
+
 When you invoke an MCP tool (such as `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, or `pdf_notes`) or submit a question from the PDF Reader UI, the requested text snippet, metadata, or rendered page image is returned over local `stdio` to the MCP client you are actively using (e.g., Antigravity, Claude Desktop, or DeepSeek Harness). From that point onward, handling of conversation context is governed by the privacy policy of your chosen AI host and model provider.
 
 ## 4. Data Deletion

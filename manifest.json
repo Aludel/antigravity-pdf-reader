@@ -32,7 +32,7 @@
     }
   },
   "tools": [
-    { "name": "pdf_current", "description": "Read-only inspection of active PDF, current/book page, page offset, live selection, and pinned area capture PNG" },
+    { "name": "pdf_current", "description": "Read the active PDF and selection, or a frozen task_id or handoff_id snapshot with up to eight PNGs" },
     { "name": "pdf_open", "description": "Open a local PDF in the interactive reader, register it locally, and jump to a physical or book page" },
     { "name": "pdf_navigate", "description": "Scroll the open reader to a page, quote, or normalized bbox and flash a temporary spotlight without creating a note" },
     { "name": "pdf_set_page_offset", "description": "Map the PDF physical page that corresponds to printed book page 1 (stores pdf_offset for book-page navigation)" },

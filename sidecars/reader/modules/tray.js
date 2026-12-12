@@ -103,6 +103,12 @@ function closePreviewModal() {
   if (modal) modal.classList.add('hidden');
 }
 
+function currentChat() {
+  const host = window.sidecar;
+  return typeof host?.agent?.sendMessage === 'function' && typeof host.conversationId === 'string'
+    ? host.conversationId.trim() : '';
+}
+
 export function renderTray() {
   const root = document.getElementById('capture-tray');
   const listEl = document.getElementById('tray-cards');
@@ -221,9 +227,17 @@ export function renderTray() {
     if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
   }
 
+  const copy = document.getElementById('tray-copy-chat');
+  if (copy) {
+    copy.disabled = launching || busy || !selectedCount;
+    copy.textContent = tr(`Copy question (${selectedCount})`, `复制提问指令 (${selectedCount})`);
+    copy.title = tr('Paste into a host with PDF Reader MCP. Expires in 24 hours.', '粘贴到支持 PDF Reader MCP 的对话中，24 小时有效。');
+  }
   if (btnChat) {
+    btnChat.classList.toggle('hidden', !currentChat());
+    btnChat.title = tr('Send now. The agent retrieves the selection through MCP.', '立即发送，Agent 通过 MCP 读取选中内容。');
     btnChat.disabled = launching || busy || selectedCount === 0;
-    btnChat.textContent = tr(`Send to Chat (${selectedCount})`, `发给对话 (${selectedCount})`);
+    btnChat.textContent = tr(`Send to current chat (${selectedCount})`, `发到当前对话 (${selectedCount})`);
   }
 
   if (btnAi) {
@@ -301,7 +315,9 @@ export async function addToTray(payload) {
   }
 }
 
-async function handleSendToChat() {
+async function handleSendToChat(sendNow) {
+  const conversation = currentChat();
+  if (sendNow && !conversation) return renderTray();
   if (launching || busy || !M1State.doc) return;
   const selected = M1State.trayItems.filter((it) => it.selected !== false);
   if (!selected.length) return;
@@ -320,12 +336,30 @@ async function handleSendToChat() {
     const docId = M1State.doc.id;
     const res = await trayApi.handoff(docId, prompt, selected.map((it) => it.id));
     const handoffId = res.handoff_id;
-    const hint = prompt
-      ? `${prompt}\n\n[pdf_current handoff_id="${handoffId}"]`
-      : tr(
-        `Please review my ${selected.length} PDF capture(s) using pdf_current(handoff_id="${handoffId}").`,
-        `请调用 pdf_current(handoff_id="${handoffId}") 查看我刚截取的 ${selected.length} 处 PDF 内容并解答。`,
-      );
+    if (M1State.doc?.id !== docId) return;
+    if (!handoffId) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
+    const instruction = tr(
+      `Use pdf_current(handoff_id="${handoffId}") to read my ${selected.length} selected items. Answer in chat only, without saving a note.`,
+      `请调用 pdf_current(handoff_id="${handoffId}") 读取我选中的 ${selected.length} 项材料，仅在对话中回答，不写入批注。`,
+    );
+    const hint = prompt ? `${instruction}\n\n${prompt}` : instruction;
+    if (sendNow) {
+      if (currentChat() !== conversation) {
+        toast(tr('Chat changed. Review before sending.', '对话已切换，请核对后重新发送。'));
+        return;
+      }
+      try {
+        await window.sidecar.agent.sendMessage(hint, conversation);
+      } catch {
+        if (M1State.doc?.id === docId) toast(tr(
+          'Delivery unconfirmed. Check your chat before retrying.',
+          '未能确认发送结果，请先检查当前对话，避免重复发送。',
+        ));
+        return;
+      }
+      if (M1State.doc?.id === docId) toast(tr('Sent to chat. The agent can now retrieve your selection.', '已发送提问，Agent 可通过 MCP 读取所选材料。'));
+      return;
+    }
     await copyChatPrompt(hint, () => M1State.doc?.id === docId, tr(
       `Ready for chat (${selected.length} items) — handoff prompt copied`,
       `已生成对话快照（${selected.length} 项），提示词已复制，直接粘贴到对话即可`,
@@ -408,7 +442,8 @@ export function initTray() {
       }
     });
   }
-  if (btnChat) btnChat.addEventListener('click', handleSendToChat);
+  btnChat?.addEventListener('click', () => handleSendToChat(true));
+  document.getElementById('tray-copy-chat')?.addEventListener('click', () => handleSendToChat(false));
   if (btnAi) btnAi.addEventListener('click', () => handleWriteAiNote());
   btnDirect?.addEventListener('click', () => handleWriteAiNote('direct'));
   btnClear?.addEventListener('click', () => handleClearTray(false));

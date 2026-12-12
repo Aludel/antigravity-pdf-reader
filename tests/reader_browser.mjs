@@ -144,6 +144,8 @@ doc.save(sys.argv[1])
   await page.mouse.up();
   await page.click('#area-tray');
   await page.waitForSelector('.tray-card img');
+  assert.equal(await page.isVisible('#tray-send-chat'), false);
+  assert.equal(await page.isVisible('#tray-copy-chat'), true);
   await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
   const expectedSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   const update = page.waitForRequest(req => req.url().endsWith('/api/tray/update'));
@@ -242,6 +244,47 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.locator('.tray-rm').click();
   assert.equal((await removal).postDataJSON().expected_sig, removeSig);
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 0);
+
+  // Three real crops, only A and C selected. No host messages leave this page.
+  await page.evaluate(() => {
+    window.hostMessages = [];
+    window.sidecar.conversationId = 'test-conversation';
+    window.sidecar.agent = { sendMessage: async (text, id) => window.hostMessages.push({ text, id }) };
+  });
+  for (const x of [210, 280, 350]) {
+    if (!(await page.locator('#btn-area.active').count())) await page.click('#btn-area');
+    await page.mouse.move(x, 260);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, 320, { steps: 4 });
+    await page.mouse.up();
+    await page.click('#area-tray');
+    await page.waitForFunction(n => window.__pdfReaderM1.state.trayItems.length === n, (x - 210) / 70 + 1);
+  }
+  await page.locator('.tray-cb').nth(1).uncheck();
+  await page.waitForSelector('#tray-clear-selected');
+  await page.fill('#tray-prompt', 'Compare A and C');
+  const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
+  assert.equal(selected.length, 2);
+  const handoff = page.waitForResponse(r => r.url().endsWith('/api/tray/handoff'));
+  await page.click('#tray-send-chat');
+  const snapshot = await (await handoff).json();
+  assert.deepEqual(snapshot.task.snapshot.tray_items.map(i => i.id), selected);
+  await page.waitForFunction(() => window.hostMessages.length === 1);
+  const [sent] = await page.evaluate(() => window.hostMessages);
+  assert.equal(sent.id, 'test-conversation');
+  assert.ok(sent.text.includes('Compare A and C'));
+  assert.ok(sent.text.includes('pdf_current(handoff_id="' + snapshot.handoff_id + '")'));
+  await page.click('#tray-copy-chat');
+  await page.waitForFunction(() => window.copied.at(-1)?.includes('handoff_id='));
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+  await page.route('**/api/tray/handoff', async route => {
+    const response = await route.fetch();
+    await page.evaluate(() => { window.sidecar.conversationId = 'another-chat'; });
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.click('#tray-send-chat');
+  await page.locator('#toast:visible').filter({ hasText: /Chat changed|对话已切换/ }).waitFor();
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {
