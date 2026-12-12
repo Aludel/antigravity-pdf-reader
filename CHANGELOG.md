@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Export a PDF copy with selectable annotations and optional book notes as an appendix and embedded Markdown. Optional printable annotation summaries and knowledge cards link back to the source pages. Default destinations preserve earlier copies.
 - Added per-edition knowledge maps with study and review progress, user-confirmed candidates, weighted connections and page lookup. Added resumable local PDF indexing, candidate review, per-page OCR, neighbor exploration and multiple pinned sources. This upgrades the application schema to 3.3. Back up the complete notes directory before upgrading both reader and MCP server together.
 - Added SQLite migration, selectable multi-capture snapshots, host annotation tasks and opt-in direct annotations.
 - Added offline KaTeX, editable annotations and a resizable half-width page and book notes panel.

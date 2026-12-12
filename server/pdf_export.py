@@ -1,0 +1,176 @@
+"""One local PDF export path for the reader and MCP. Never modify the source."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+import pdf_appendix
+import pdf_layout
+import pdf_store
+from pdf_store import PdfError
+
+DEFAULTS = {
+    "include_ai": True,
+    "include_highlights": True,
+    "include_annotations": True,
+    "include_page_notes": True,
+    "include_book_notes": False,
+    "include_summary": False,
+    "include_knowledge": False,
+}
+
+
+def _selected(items: list[dict], opts: dict):
+    for item in pdf_store.sort_items(items):
+        kind = item["kind"]
+        ai = kind in ("ai_note", "qa") or item.get("author") in ("agent", "ai_direct")
+        if ai and not opts["include_ai"]:
+            continue
+        if kind == "note" and not opts["include_page_notes"]:
+            continue
+        if kind == "area" and not opts["include_annotations"]:
+            continue
+        if kind == "highlight":
+            if not opts["include_annotations"]:
+                item = {**item, "comment": ""}
+            if not opts["include_highlights"]:
+                if not str(item.get("comment") or "").strip():
+                    continue
+                item = {**item, "kind": "comment"}
+        yield item, ai
+
+
+def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
+    offsets = {}
+    for item, ai in selected:
+        pno = int(item.get("page") or 1)
+        if not 1 <= pno <= pdf.page_count:
+            raise PdfError(f"Cannot export annotation on missing page {pno}. Reopen the PDF.")
+        page = pdf[pno - 1]
+        w, h = page.rect.width, page.rect.height
+        # Reader rectangles use the displayed page. PyMuPDF writes in unrotated coordinates.
+        rects = [
+            fz.Rect(x * w, y * h, (x + rw) * w, (y + rh) * h) * page.derotation_matrix
+            for x, y, rw, rh in item.get("rects") or []
+        ]
+        kind = item["kind"]
+        quote = pdf_store.one_line(item.get("quote"))
+        body = str(item.get("comment") or "").strip()
+        rgb = pdf_layout.PALETTE_RGB.get(item.get("color"), pdf_layout.PALETTE_RGB["yellow"])
+        title = "AI" if ai else "PDF Reader"
+        if kind == "highlight" and not rects and quote:
+            rects = page.search_for(quote[:180]) or page.search_for(quote[:60])
+        if kind == "highlight" and rects:
+            annot = page.add_highlight_annot(rects)
+            annot.set_info(title=title, content=body)
+            annot.set_colors(stroke=rgb)
+            annot.update()
+        elif kind == "area" and rects:
+            for rect in rects:
+                annot = page.add_rect_annot(rect)
+                annot.set_colors(stroke=rgb, fill=rgb)
+                annot.set_opacity(0.22)
+                annot.set_border(width=1.5)
+                annot.set_info(title=title, content=body)
+                annot.update()
+        else:
+            if kind == "qa":
+                body = f"Q: {pdf_store.one_line(item.get('question'))}"
+                if item.get("answer"):
+                    body += f"\n\nA:\n{item['answer']}"
+                rgb = pdf_layout.PALETTE_RGB["blue"]
+            elif quote:
+                body = f'"{quote}"\n\n{body}'.strip()
+            if not body:
+                raise PdfError(f"Missing annotation text and coordinates on page {pno}.")
+            if rects:
+                point = rects[0].tl
+            else:
+                idx = offsets.get(pno, 0)
+                offsets[pno] = idx + 1
+                rows = max(1, int((h - 48) / 26))
+                point = fz.Point(max(0, w - 34 - 26 * (idx // rows)), 24 + 26 * (idx % rows))
+                point *= page.derotation_matrix
+            annot = page.add_text_annot(point, body)
+            annot.set_info(title=title)
+            annot.set_colors(stroke=rgb)
+            annot.update()
+
+
+def _save_copy(pdf, dest: Path, custom: bool) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".pdf", delete=False) as handle:
+        tmp = Path(handle.name)
+    try:
+        pdf.save(str(tmp), garbage=3, deflate=True)
+        if custom:
+            os.replace(tmp, dest)
+            return dest
+        # Keep earlier exports (including exports of other books with the same name).
+        candidate = dest
+        n = 1
+        while True:
+            try:
+                os.link(tmp, candidate)
+                return candidate
+            except FileExistsError:
+                n += 1
+                candidate = dest.with_name(f"{dest.stem} ({n}).pdf")
+            except OSError:
+                # On volumes without hard links, reserve a unique name before renaming.
+                with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.stem + "-",
+                                                 suffix=".pdf", delete=False) as reserved:
+                    candidate = Path(reserved.name)
+                try:
+                    os.replace(tmp, candidate)
+                except OSError:
+                    candidate.unlink(missing_ok=True)
+                    raise
+                return candidate
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _source_version(src: Path) -> tuple:
+    stat = src.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None = None) -> dict:
+    if options is None:
+        options = {}
+    if not isinstance(options, dict) or any(k not in DEFAULTS or type(v) is not bool for k, v in options.items()):
+        raise PdfError("Invalid PDF export options. Use boolean include_* fields.")
+    opts = {**DEFAULTS, **options}
+    src = Path(doc["path"]).resolve()
+    if not src.is_file():
+        raise PdfError("Source PDF missing. Reopen it before exporting.")
+    version = _source_version(src)
+    if doc.get("fp") and pdf_store.fingerprint(str(src)) != doc["fp"]:
+        raise PdfError("Source PDF missing or changed. Reopen it before exporting.")
+    custom = bool(output_path.strip())
+    if custom:
+        dest = Path(pdf_store.normalize_input_path(output_path))
+    else:
+        stem = pdf_store.sanitize_file_stem(src.stem)
+        dest = pdf_store.NOTES_ROOT / f"{stem}_annotated.pdf"
+    if dest.resolve() == src or (dest.exists() and dest.samefile(src)):
+        raise PdfError("Refusing to overwrite the source PDF. Provide a different output_path.")
+    if dest.suffix.lower() != ".pdf":
+        raise PdfError("PDF output_path must end in .pdf")
+    items, text, source, graph = pdf_store.pdf_export_snapshot(
+        doc, opts["include_book_notes"], opts["include_knowledge"]
+    )
+    selected = list(_selected(items, opts))
+    with pdf_layout.open_fitz(str(src)) as pdf:
+        if _source_version(src) != version:
+            raise PdfError("Source PDF changed while preparing the export. Reopen the PDF.")
+        fz = pdf_layout.get_pymupdf()
+        _add_annotations(pdf, fz, selected)
+        appendix = pdf_appendix.append_sections(
+            pdf, fz, doc, text, selected if opts["include_summary"] else [], graph
+        )
+        path = _save_copy(pdf, dest, custom)
+    return {"path": str(path), "exported_items": len(selected), "book_notes_source": source, **appendix}

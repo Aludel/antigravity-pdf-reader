@@ -3349,14 +3349,21 @@ function renderDrawer(focusId = null) {
 async function exportNotes(format = 'markdown', open = 'typora') {
   if (!S.doc) return toast(T().openFirst);
   const pdf = S.pdf;
-  if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf) return;
+  const doc = S.doc.id;
   try {
-    const r = await api('/api/export', { doc: S.doc.id, format, open });
+    let options;
+    if (format === 'annotated_pdf') {
+      options = await window.__pdfReaderM1.choosePdfExport(S.doc.name);
+      if (!options || S.pdf !== pdf || S.doc?.id !== doc) return;
+    }
+    if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf || S.doc?.id !== doc) return;
+    const r = await api('/api/export', { doc, fp: S.doc.fp, format, open, options });
     if (S.pdf !== pdf) return;
     if (format === 'markdown') reportMirrorStatus(r);
     if (format === 'annotated_pdf') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
-      toast(T().exportPdfOk(name), 3200);
+      const info = window.__pdfReaderM1.pdfExportInfo(r, options);
+      toast(T().exportPdfOk(name) + info, 4200);
     } else if (open === 'typora') {
       if (r.review_required) {
         if (window.__pdfReaderM1?.reviewNotes) window.__pdfReaderM1.reviewNotes();
@@ -3652,7 +3659,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if ($('knowledge-map')?.open || $('handoff-review')?.open) return;
+  if ($('knowledge-map')?.open || $('handoff-review')?.open || $('pdf-export')?.open) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
