@@ -698,7 +698,7 @@ def get_notes_draft_ro(conn: sqlite3.Connection, doc_id: str) -> dict[str, Any]:
 
 
 def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
-    """Return basenames of all captures referenced by annotations, tray, or active non-expired AI tasks."""
+    """Return basenames of all captures referenced by annotations, tray, or active tasks, or recent retryable failures."""
     refs: set[str] = set()
     for row in conn.execute("SELECT image FROM annotations WHERE image <> ''").fetchall():
         img = str(row["image"] or "").strip()
@@ -711,8 +711,11 @@ def list_referenced_captures_ro(conn: sqlite3.Connection) -> set[str]:
     for row in conn.execute(
         """
         SELECT snapshot_json FROM ai_tasks
-        WHERE status NOT IN (?, ?, ?)
-          AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+        WHERE (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+          AND (status NOT IN (?, ?, ?)
+               OR (status = 'error' AND target_mode = 'pdf_annotation'
+                   AND error_msg != 'document_changed'
+                   AND julianday(updated_at) >= julianday('now', '-1 day')))
         """,
         ACTIVE_TASK_EXCLUDED_STATUSES,
     ).fetchall():

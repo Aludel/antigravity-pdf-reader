@@ -812,6 +812,8 @@ api('/api/poll', async (d) => {
 
   if (hasDoc) {
     const sig = String(sigs?.sig || '0:0');
+    out.markdown_revision = sigs.markdown_revision;
+    out.markdown_pending = sigs.markdown_pending;
     out.sig = sig;
     if (sig === '0:0') {
       if (d.sig && d.sig !== '0:0') out.items = [];
@@ -1076,13 +1078,13 @@ api('/api/annot/upsert', async (d) => {
   const params = { doc: doc.id, item };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
-  return { ok: true, item: res?.item, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
-  return { ok: true, item: res?.item, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
+  return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/export', async (d) => {
@@ -1243,8 +1245,9 @@ function detectDirectAiProvider() {
     } : null,
   };
 
+  const configured = Object.values(providers).filter(Boolean);
   const cfg = preferred ? (Object.hasOwn(providers, preferred) && providers[preferred])
-    : providers.gemini || providers.anthropic || providers.openai || providers.deepseek;
+    : configured.length === 1 ? configured[0] : null;
   if (!cfg) return null;
   if (cfg.baseUrl) {
     try {
@@ -1430,12 +1433,14 @@ api('/api/ai/annotate', async (d) => {
   const cfg = detectDirectAiProvider();
   const executionMode = d.execution_mode ?? d.mode ?? 'mcp';
   if (!['mcp', 'direct'].includes(executionMode)) throw new Error('Invalid AI execution mode');
-  if (executionMode === 'direct' && (!cfg || (d.recipient && d.recipient !== cfg.recipient))) {
+  if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient)) {
     throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
   }
   const res = await worker.call('ai_task_create', {
     doc: doc.id,
     execution_mode: executionMode,
+    idempotency_key: d.idempotency_key,
+    retry_of: d.retry_of,
     target_mode: 'pdf_annotation',
     prompt: String(d.prompt || ''),
     ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
@@ -1445,7 +1450,7 @@ api('/api/ai/annotate', async (d) => {
     ...(executionMode === 'direct' ? { owner_id: GATEWAY_OWNER_ID, lease_seconds: 90 } : {}),
   });
   const task = res?.task || null;
-  if (executionMode === 'direct' && task && cfg) {
+  if (executionMode === 'direct' && task && cfg && !res.replayed) {
     runDirectAiJob(task, cfg);
   }
   return {

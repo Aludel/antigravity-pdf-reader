@@ -1512,6 +1512,7 @@ def pdf_add_note(
                 "task_status": "done",
                 "warning": None,
                 **(markdown_status(tdoc) if tdoc else {"notes_markdown": None}),
+                "markdown_pending": bool(res.get("markdown_pending")),
             }
 
         d = resolve_doc(doc)
@@ -1520,6 +1521,7 @@ def pdf_add_note(
         if bbox is None and not clean_quote and not clean_comment:
             raise PdfError("Provide at least one of `quote`, `bbox`, or `comment`")
 
+        sync = {}
         warning = None
         if bbox is not None:
             png, _w, _h, clean_bbox = pdf_layout.crop_page_png(d["path"], target_page, bbox, dpi=240, max_side=2400)
@@ -1538,6 +1540,7 @@ def pdf_add_note(
                     "comment": clean_comment,
                     "anchor_fp": d.get("fp") or "",
                 },
+                sync=sync,
             )
             label = f"{COLOR_LABELS[color]} (Area)"
         elif clean_quote:
@@ -1553,10 +1556,11 @@ def pdf_add_note(
             item = append_item(
                 d["id"],
                 {"kind": "highlight", "page": target_page, "quote": clean_quote, "comment": clean_comment, "color": color, "rects": []},
+                sync=sync,
             )
             label = COLOR_LABELS[color]
         else:
-            item = append_item(d["id"], {"kind": "note", "page": target_page, "comment": clean_comment})
+            item = append_item(d["id"], {"kind": "note", "page": target_page, "comment": clean_comment}, sync=sync)
             label = "Page Note"
 
         return {
@@ -1569,6 +1573,7 @@ def pdf_add_note(
             "image": item.get("image") or None,
             "warning": warning,
             **markdown_status(d),
+            **sync,
         }
     except PdfError:
         raise
@@ -1616,9 +1621,10 @@ def pdf_edit_note(
         for doc_id in candidates:
             if not any(x.get("id") == nid for x in load_items(doc_id)):
                 continue
+            sync = {}
             if delete:
-                gone = delete_item(doc_id, nid)
-                return {"ok": bool(gone), "deleted": nid, "doc_id": doc_id}
+                gone = delete_item(doc_id, nid, sync=sync)
+                return {**sync, "ok": bool(gone), "deleted": nid, "doc_id": doc_id}
             patch: dict[str, Any] = {}
             if comment is not None:
                 patch["comment"] = comment
@@ -1626,9 +1632,9 @@ def pdf_edit_note(
                 if color not in COLORS:
                     raise PdfError("color must be one of: yellow, red, green, blue")
                 patch["color"] = color
-            item = modify_item(doc_id, nid, patch)
+            item = modify_item(doc_id, nid, patch, sync=sync)
             d = get_doc(doc_id)
-            return {"ok": True, "doc_id": doc_id, "note": _item_view(item, d)}
+            return {**sync, "ok": True, "doc_id": doc_id, "note": _item_view(item, d)}
         raise PdfError(f"Note not found: {nid}")
     except PdfError:
         raise

@@ -901,18 +901,26 @@ def count_items(items: list[dict]) -> dict:
     return counts
 
 
-def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
+def mirror_status(doc_id: str) -> dict:
+    if not DOC_ID_RE.fullmatch(doc_id):
+        return {}
+    status = read_json(DATA_DIR / "mirror" / f"{doc_id}.json", {})
+    if not isinstance(status, dict) or not isinstance(status.get("markdown_revision"), int):
+        return {}
+    return {"markdown_revision": status["markdown_revision"],
+            "markdown_pending": bool(status.get("markdown_pending"))}
+
+
+def after_items_changed(doc_id: str, sync: dict | None = None, *, cleanup: bool = False) -> None:
     try:
-        path = write_markdown(doc_id, rebuild=True)
-        if sync is not None:
-            sync["markdown_pending"] = bool(path and path.parent == DRAFTS_DIR)
+        write_markdown(doc_id, rebuild=True, sync=sync, cleanup=cleanup)
     except Exception as exc:  # never fail a tool because of the Markdown mirror
         if sync is not None:
             sync["markdown_pending"] = True
         print(f"[pdf-reader] markdown sync failed: {exc}", file=sys.stderr)
 
 
-def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
+def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict | None = None) -> dict:
     """Append a new highlight, area capture, or page note without modifying/deleting existing items."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
@@ -934,7 +942,7 @@ def append_item(doc_id: str, patch: dict, author: str = "agent") -> dict:
                 pdf_db.insert_annotation_rw(conn, doc_id, item)
         finally:
             conn.close()
-    after_items_changed(doc_id)
+    after_items_changed(doc_id, sync)
     return item
 
 
@@ -991,7 +999,7 @@ def upsert_item(
     return item
 
 
-def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -> dict:
+def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent", *, sync: dict | None = None) -> dict:
     """Update an existing item in place."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
@@ -1019,7 +1027,7 @@ def modify_item(doc_id: str, item_id: str, patch: dict, author: str = "agent") -
                 raise
         finally:
             conn.close()
-    after_items_changed(doc_id)
+    after_items_changed(doc_id, sync)
     return item
 
 
@@ -1118,22 +1126,12 @@ def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None) -> dict 
     with _legacy_file_lock(doc_file(doc_id)):
         conn = _open_rw()
         try:
-            gone, remaining_count = pdf_db.delete_annotation_rw(conn, doc_id, item_id)
+            gone, _ = pdf_db.delete_annotation_rw(conn, doc_id, item_id)
         finally:
             conn.close()
     if gone is None:
         return None
-    after_items_changed(doc_id, sync)
-    if remaining_count == 0:
-        with _md_doc_lock(doc_id):
-            if markdown_auto_sync(doc_id) and not load_items(doc_id):
-                doc = get_doc(doc_id)
-                if doc:
-                    md = markdown_path(doc)
-                    if md.is_file():
-                        ext = extract_user_section(md.read_text("utf-8"))
-                        if ext is not None and not ext.strip():
-                            md.unlink(missing_ok=True)
+    after_items_changed(doc_id, sync, cleanup=True)
     return gone
 
 
@@ -1536,45 +1534,70 @@ def _save_merge_draft(conn, doc: dict, version: int, text: str, base: str, rende
     return row
 
 
-def write_markdown(doc_id: str, now: dt.datetime | None = None, *, rebuild: bool = False) -> Path | None:
+def _record_mirror_status(doc_id: str, pending: bool) -> dict:
+    """Called under the same per-book lock as Markdown publication."""
+    status = {"markdown_revision": mirror_status(doc_id).get("markdown_revision", 0) + 1,
+              "markdown_pending": pending}
+    write_json_atomic(DATA_DIR / "mirror" / f"{doc_id}.json", status)
+    return status
+
+
+def write_markdown(
+    doc_id: str, now: dt.datetime | None = None, *, rebuild: bool = False,
+    sync: dict | None = None, cleanup: bool = False,
+) -> Path | None:
     """Return the latest export, preserving existing originals unless explicitly opted in."""
     doc = get_doc(doc_id)
     if not doc:
         return None
     with _md_doc_lock(doc_id):
-        items = load_items(doc_id)
-        md = markdown_path(doc)
-        raw = md.read_bytes() if md.is_file() else None
-        existing = raw.decode("utf-8") if raw is not None else None
-        user = extract_user_section(existing) if existing is not None else ""
-        if not markdown_auto_sync(doc_id):
-            conn = _open_rw()
-            try:
-                row = pdf_db.get_notes_draft_ro(conn, doc_id)
-                if existing is not None or row["draft_path"]:
-                    draft = DRAFTS_DIR / f"{doc_id}.md"
-                    if not rebuild:
-                        if not row["draft_path"]:
-                            return md
-                        proposal = _draft_proposal(doc, items, row, existing)
-                        if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
-                            _write_working_draft_file(doc_id, proposal)
-                        return draft
-                    text = row["draft_text"] if row["draft_text"] is not None else user or ""
-                    base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user or "")
-                    rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
-                    _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+        pending = True
+        try:
+            result = _publish_markdown(doc, now, rebuild, cleanup)
+            pending = bool(result and result.parent == DRAFTS_DIR)
+            return result
+        finally:
+            status = _record_mirror_status(doc_id, pending)
+            if sync is not None:
+                sync.update(status)
+
+
+def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool, cleanup: bool) -> Path | None:
+    doc_id = doc["id"]
+    items = load_items(doc_id)
+    md = markdown_path(doc)
+    raw = md.read_bytes() if md.is_file() else None
+    existing = raw.decode("utf-8") if raw is not None else None
+    user = extract_user_section(existing) if existing is not None else ""
+    if not markdown_auto_sync(doc_id):
+        conn = _open_rw()
+        try:
+            row = pdf_db.get_notes_draft_ro(conn, doc_id)
+            if existing is not None or row["draft_path"]:
+                draft = DRAFTS_DIR / f"{doc_id}.md"
+                if not rebuild:
+                    if not row["draft_path"]:
+                        return md
+                    proposal = _draft_proposal(doc, items, row, existing)
+                    if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
+                        _write_working_draft_file(doc_id, proposal)
                     return draft
-            finally:
-                conn.close()
-        if user is None:
-            raise PdfError("Markdown markers missing. Restore the My Notes markers before syncing.")
-        if not items and not user.strip():
-            return None
-        rendered = _render_markdown_preserving_marker(doc, items, user, existing_md=existing, now=now)
-        if not _write_md_if_unchanged(md, rendered, raw is not None, stat_sig(md), hashlib.sha256(raw or b"").hexdigest()):
-            raise PdfError("Markdown changed during export. Review the external edits and retry.")
-        return md
+                text = row["draft_text"] if row["draft_text"] is not None else user or ""
+                base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user or "")
+                rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
+                _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+                return draft
+        finally:
+            conn.close()
+    if user is None:
+        raise PdfError("Markdown markers missing. Restore the My Notes markers before syncing.")
+    empty = not items and not user.strip()
+    if empty and (raw is None or not cleanup):
+        return None
+    rendered = None if empty else _render_markdown_preserving_marker(doc, items, user, existing_md=existing, now=now)
+    if not _write_md_if_unchanged(md, rendered, raw is not None, stat_sig(md), hashlib.sha256(raw or b"").hexdigest()):
+        raise PdfError("Markdown changed during export. Review the external edits and retry.")
+    return None if empty else md
 
 
 def notes_my_read(doc_id: str) -> dict:
@@ -1686,18 +1709,17 @@ def _remove_working_draft_file(doc_id: str, draft_path: str = "") -> None:
 
 def _write_md_if_unchanged(
     md: Path,
-    rendered: str,
+    rendered: str | None,
     expected_existed: bool,
     expected_sig: str,
     expected_hash: str,
 ) -> bool:
-    """Create exclusively, or recheck the version before replace. External writers may ignore flock."""
+    """Publish exclusively. Never replace an editor's save, even if it ignores flock."""
     md.parent.mkdir(parents=True, exist_ok=True)
-    # Keep staging on the same volume and confine cleanup to a private
-    # temporary directory, including failed version checks.
     with tempfile.TemporaryDirectory(dir=md.parent, prefix=".pdf-reader-") as staging:
         tmp = Path(staging) / "notes.md"
-        tmp.write_text(rendered, "utf-8")
+        if rendered is not None:
+            tmp.write_text(rendered, "utf-8")
         if not expected_existed:
             try:
                 os.link(tmp, md)
@@ -1717,41 +1739,42 @@ def _write_md_if_unchanged(
                     os.close(fd)
                 return True
 
+        # Move the actual directory entry out of the way *before* validating it.
+        # A concurrent save can now win the vacant name, but cannot be overwritten.
+        if md.is_symlink() or not md.is_file() or stat_sig(md) != expected_sig:
+            return False
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        # Refuse the update before moving anything on filesystems without hard links.
+        probe = Path(staging) / "probe"
+        probe.touch()
+        os.link(probe, Path(staging) / "probe-link")
+        saved = BACKUP_DIR / f"{md.stem}.{secrets.token_hex(8)}.md"
         try:
-            with open(md, "rb") as fh:
-                if os.name != "nt":
-                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-                try:
-                    fstat = os.fstat(fh.fileno())
-                    try:
-                        pstat = md.stat()
-                    except FileNotFoundError:
-                        return False
-                    if (pstat.st_dev, pstat.st_ino) != (fstat.st_dev, fstat.st_ino):
-                        return False
-                    cur_sig = f"{fstat.st_size}:{int(fstat.st_mtime_ns // 1_000_000)}"
-                    if cur_sig != expected_sig:
-                        return False
-                    raw = fh.read()
-                    if hashlib.sha256(raw).hexdigest() != expected_hash:
-                        return False
-                    try:
-                        pstat2 = md.stat()
-                    except FileNotFoundError:
-                        return False
-                    if (
-                        (pstat2.st_dev, pstat2.st_ino) != (fstat.st_dev, fstat.st_ino)
-                        or pstat2.st_size != fstat.st_size
-                        or pstat2.st_mtime_ns != fstat.st_mtime_ns
-                    ):
-                        return False
-                    os.replace(tmp, md)
-                    return True
-                finally:
-                    if os.name != "nt":
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            os.rename(md, saved)
         except FileNotFoundError:
             return False
+        published = False
+        try:
+            if saved.is_symlink() or hashlib.sha256(saved.read_bytes()).hexdigest() != expected_hash:
+                return False
+            if rendered is not None:
+                try:
+                    os.link(tmp, md)
+                except FileExistsError:
+                    return False
+            published = True
+            # Keep the previous inode for editors still writing through an open handle.
+            os.replace(saved, BACKUP_DIR / f"{md.name}.previous")
+            return True
+        finally:
+            if not published:
+                try:
+                    os.link(saved, md, follow_symlinks=False)
+                except FileExistsError:
+                    # Both versions survive a competing create.
+                    print(f"[pdf-reader] Markdown conflict backup: {saved}", file=sys.stderr)
+                else:
+                    os.replace(saved, BACKUP_DIR / f"{md.name}.conflict")
 
 
 def notes_my_write(
@@ -1800,6 +1823,7 @@ def notes_my_write(
                 items = pdf_db.load_items_ro(conn, did)
                 proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
                 row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
+                _record_mirror_status(did, True)
                 changed = base_ver != current_ver or markers_missing
                 return {
                     "ok": not changed, "conflict": changed, "markdown_pending": True,
@@ -1902,6 +1926,7 @@ def notes_my_write(
                     "md_sig": f"{latest_st.st_size}:{latest_mtime_ms}" if latest_st else "0:0",
                 }
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
+            _record_mirror_status(did, False)
             new_st = md.stat()
             new_mtime_ms = int(new_st.st_mtime_ns // 1_000_000)
             return {
@@ -1966,6 +1991,7 @@ def notes_my_confirm(
                     "draft_version": int(updated["draft_version"]),
                 }
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
+            _record_mirror_status(did, False)
             return {
                 "ok": True,
                 "conflict": False,
@@ -2239,6 +2265,8 @@ def ai_task_create(
     owner_id: str | None = None,
     lease_seconds: int = 90,
     ttl_seconds: int = MCP_TASK_TTL_SECONDS,
+    idempotency_key: str | None = None,
+    retry_of: str | None = None,
 ) -> dict:
     doc = _require_doc(doc_id)
     ex_mode = str(execution_mode or "").strip().lower()
@@ -2253,22 +2281,40 @@ def ai_task_create(
         if not cleaned:
             raise PdfError("Invalid anchor_bbox")
         clean_bbox = cleaned[0]
-    task_id = new_item_id("task")
+    if idempotency_key:
+        if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", idempotency_key):
+            raise PdfError("Invalid idempotency key")
+        scope = json.dumps([doc["id"], ex_mode, tgt_mode, idempotency_key])
+        task_id = "tk_" + hashlib.sha256(scope.encode()).hexdigest()[:32]
+    else:
+        task_id = new_item_id("task")
     init_status = "thinking" if ex_mode == "direct" else "queued"
     eff_owner = (str(owner_id).strip() or f"gw_{os.getpid()}_{secrets.token_hex(3)}") if ex_mode == "direct" else None
     expected_fp = str(doc.get("fp") or "")
     with FileLock(CAPTURES_DIR / ".captures"):
         conn = _open_rw()
         try:
-            snap = _freeze_tray_snapshot(
-                conn,
-                doc,
-                tray_ids,
-                str(prompt or ""),
-                int(anchor_page or 0),
-                clean_bbox,
-                str(anchor_quote or ""),
-            )
+            # The captures lock serializes lookup, snapshot and insertion across workers.
+            if idempotency_key:
+                existing = pdf_db.get_ai_task_ro(conn, task_id)
+                if existing:
+                    return {"task": existing, "replayed": True}
+            if retry_of:
+                prior = pdf_db.get_ai_task_ro(conn, str(retry_of))
+                if (not prior or prior["status"] != "error" or prior["doc_id"] != doc["id"]
+                        or prior["execution_mode"] != ex_mode or prior["target_mode"] != tgt_mode
+                        or prior["source_fp"] != expected_fp or prior["error_msg"] == "document_changed"):
+                    raise PdfError("Cannot retry this task")
+                snap = prior["snapshot"]
+                prompt = prior["prompt"]
+                for entry in snap["tray_items"]:
+                    if entry["image_rel"] and not (NOTES_ROOT / entry["image_rel"]).is_file():
+                        raise PdfError("Retry capture is no longer available")
+            else:
+                snap = _freeze_tray_snapshot(
+                    conn, doc, tray_ids, str(prompt or ""), int(anchor_page or 0),
+                    clean_bbox, str(anchor_quote or ""),
+                )
             anchor = snap["anchor"]
             task = pdf_db.ai_task_create_rw(
                 conn,
@@ -2479,7 +2525,7 @@ def ai_task_complete(
     if result.get("ok"):
         task_doc_id = str((result.get("task") or {}).get("doc_id") or "")
         if task_doc_id:
-            after_items_changed(task_doc_id)
+            after_items_changed(task_doc_id, result)
     return result
 
 
@@ -2694,6 +2740,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             "libSig": lib_sig(),
             "sig": items_sig(doc_id) if doc_id else "0:0",
             "traySig": tray_sig(doc_id) if doc_id else "0:0",
+            **mirror_status(doc_id),
             "mdSig": md_sig,
             "draftSig": stat_sig(DRAFTS_DIR / f"{doc_id}.md") if DOC_ID_RE.match(doc_id) else "0:0",
             "activeTasks": ai_task_list(doc_id=doc_id, active_only=True, target_mode="pdf_annotation") if doc_id else [],
@@ -2746,6 +2793,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             anchor_quote=str(p.get("anchor_quote") or ""),
             owner_id=p.get("owner_id"),
             lease_seconds=int(p.get("lease_seconds") or 90),
+            idempotency_key=p.get("idempotency_key"),
+            retry_of=p.get("retry_of"),
             ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
         )
 

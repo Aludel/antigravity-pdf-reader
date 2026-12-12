@@ -179,7 +179,7 @@ def _ocr_single_png(bin_path: Path, png_bytes: bytes, lang: str) -> dict[str, An
         # The CPU-only accurate path can also time out on English pages.
         # Cache successful fallbacks per language, never across languages.
         language = lang.strip().lower()
-        fallback = "fast" if language in {"en", "en-us"} else "compat"
+        fallback = "fast" if any(tag.strip().split("-")[0] == "en" for tag in language.split(",")) else "compat"
         modes = [fallback] if language in _preferred_fallbacks else ["default", fallback]
         for mode in modes:
             try:

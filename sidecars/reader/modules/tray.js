@@ -10,6 +10,7 @@ import { trayApi, fetchCaptureObjectUrl } from './api.js';
 const thumbCache = new Map();
 let initialized = false;
 let busy = false;
+let launching = false;
 
 function getBridge() {
   return window.__pdfReaderBridge || null;
@@ -122,12 +123,12 @@ export function renderTray() {
     const cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.className = 'tray-cb';
-    cb.disabled = busy;
+    cb.disabled = launching || busy;
     cb.checked = item.selected !== false;
     cb.title = tr('Include in submission', '勾选参与发送');
     cb.addEventListener('change', async () => {
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || busy) return;
+      if (!docId || busy || launching) return;
       const selected = cb.checked;
       busy = true;
       renderTray();
@@ -170,13 +171,13 @@ export function renderTray() {
     const rm = document.createElement('button');
     rm.type = 'button';
     rm.className = 'tray-rm';
-    rm.disabled = busy;
+    rm.disabled = launching || busy;
     rm.textContent = '×';
     rm.title = tr('Remove', '移除');
     rm.addEventListener('click', async (e) => {
       e.stopPropagation();
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || busy) return;
+      if (!docId || busy || launching) return;
       busy = true;
       renderTray();
       try {
@@ -203,19 +204,19 @@ export function renderTray() {
   }
 
   if (btnChat) {
-    btnChat.disabled = busy || selectedCount === 0;
+    btnChat.disabled = launching || busy || selectedCount === 0;
     btnChat.textContent = tr(`Send to Chat (${selectedCount})`, `发给对话 (${selectedCount})`);
   }
 
   if (btnAi) {
-    btnAi.disabled = busy || selectedCount === 0;
+    btnAi.disabled = launching || busy || selectedCount === 0;
     btnAi.textContent = tr('MCP Note', '宿主批注');
     btnAi.title = tr('Queue for the current AI host', '提交给当前宿主处理');
   }
   if (btnDirect) {
     const { directAvailable, recipient, model } = M1State.aiConfig;
     btnDirect.classList.toggle('hidden', !directAvailable);
-    btnDirect.disabled = !directAvailable || busy || !selectedCount;
+    btnDirect.disabled = !directAvailable || launching || busy || !selectedCount;
     btnDirect.textContent = tr(`Send to ${recipient} · ${imgCount} images`, `直连 ${recipient} · ${imgCount} 张图`);
     btnDirect.title = tr(
       `Send document name, question and selected items to ${recipient} (${model})`,
@@ -225,11 +226,11 @@ export function renderTray() {
 
   if (clearSelected) {
     clearSelected.classList.toggle('hidden', !selectedCount || selectedCount === items.length);
-    clearSelected.disabled = busy;
+    clearSelected.disabled = launching || busy;
     clearSelected.textContent = tr('Clear selected', '清除已选');
   }
   if (btnClear) {
-    btnClear.disabled = busy;
+    btnClear.disabled = launching || busy;
     btnClear.title = tr('Clear tray', '清空托盘');
   }
 }
@@ -267,7 +268,7 @@ export async function addToTray(payload) {
 }
 
 async function handleSendToChat() {
-  if (busy || !M1State.doc) return;
+  if (launching || busy || !M1State.doc) return;
   const selected = M1State.trayItems.filter((it) => it.selected !== false);
   if (!selected.length) return;
   const imgCount = selected.filter((it) => Boolean(it.image_rel)).length;
@@ -305,7 +306,7 @@ async function handleSendToChat() {
 
 function handleWriteAiNote(mode = 'mcp') {
   if (mode === 'direct' && !M1State.aiConfig.directAvailable) return;
-  if (busy || !M1State.doc) return;
+  if (launching || busy || !M1State.doc) return;
   const selected = M1State.trayItems.filter((it) => it.selected !== false);
   if (!selected.length) return;
   const imgCount = selected.filter((it) => Boolean(it.image_rel)).length;
@@ -330,7 +331,7 @@ function handleWriteAiNote(mode = 'mcp') {
 
 async function handleClearTray(onlySelected) {
   const docId = M1State.doc ? M1State.doc.id : '';
-  if (busy || !docId) return;
+  if (launching || busy || !docId) return;
   busy = true;
   renderTray();
   try {
@@ -386,6 +387,7 @@ export function initTray() {
     });
   }
 
+  on('ai:launching', (value) => { launching = value; renderTray(); });
   on('state:tray', renderTray);
   on('state:lang', renderTray);
   on('state:ai-config', renderTray);

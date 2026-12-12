@@ -1310,6 +1310,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     items: [],
     itemsReady: false,
     markdownPending: false,
+    markdownRevision: 0,
     nativeAnnots: [],
     sig: '',
     libSig: '',
@@ -1985,6 +1986,12 @@ function pushHistory(entry) {
 }
 
 function reportMirrorStatus(result) {
+  if (!result.markdown_revision) {
+    if (result.markdown_pending) S.markdownPending = true;
+    return;
+  }
+  if (result.markdown_revision <= S.markdownRevision) return;
+  S.markdownRevision = result.markdown_revision;
   S.markdownPending = Boolean(result.markdown_pending);
   if (S.markdownPending) {
     toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
@@ -3325,7 +3332,7 @@ async function exportNotes(format = 'markdown', open = 'typora') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
-      S.markdownPending = Boolean(r.markdown_pending);
+      if (S.pdf !== pdf) return;
       window.__pdfReaderM1?.onItemsChanged?.();
       toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
     }
@@ -3888,9 +3895,11 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
-    if (r.draftSig !== undefined && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
+    if ((r.markdown_revision || 0) >= S.markdownRevision && r.draftSig !== undefined
+        && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
       S.markdownPending = r.draftSig !== '0:0';
     }
+    reportMirrorStatus(r);
     window.__pdfReaderM1?.onPollUpdate?.(r);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);

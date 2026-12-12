@@ -1023,12 +1023,12 @@ class TestMcpEndToEnd(unittest.TestCase):
         response = subprocess.CompletedProcess([], 0, stdout='{"text":"ATTENTION","blocks":[]}')
         timeout = subprocess.TimeoutExpired("vision", 15)
         with patch.object(self.ocr_mod, "_preferred_fallbacks", set()), patch.object(
-            self.ocr_mod, "_run_vision_cli", side_effect=[timeout, response, response, response]
+            self.ocr_mod, "_run_vision_cli", side_effect=[timeout, response, response, timeout, response]
         ) as run:
             for lang in ("en-US", "en-US", "zh-Hans,en-US"):
                 result = self.ocr_mod._ocr_single_png(Path("vision"), b"png", lang)
                 self.assertEqual(result["text"], "ATTENTION")
-            self.assertEqual([call.args[3] for call in run.call_args_list], ["default", "fast", "fast", "default"])
+            self.assertEqual([call.args[3] for call in run.call_args_list], ["default", "fast", "fast", "default", "fast"])
 
     def test_pdf_ocr_non_macos_graceful_error_and_macos_smoke(self) -> None:
         scanned_pdf = _build_scanned_pdf(self.base / "scanned.pdf")
@@ -2277,6 +2277,59 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                     stream.close()
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_submission_replay_and_retry_after_tray_cleanup(self) -> None:
+        doc = self.doc_a["id"]
+        item = self.store.tray_add(doc, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]
+        request = dict(doc=doc, execution_mode="direct", owner_id="gw-test", prompt="explain",
+                       tray_ids=[item["id"]], idempotency_key="request1")
+        task = self.store._dispatch_rpc("ai_task_create", request)["task"]
+        self.store.tray_clear(doc)
+        replay = self.store._dispatch_rpc("ai_task_create", request)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["task"]["id"], task["id"])
+        self.store.ai_task_fail(task["id"], "timeout", owner_id="gw-test")
+        self.store.cleanup_orphan_captures(min_age_seconds=0)
+        request.update(retry_of=task["id"], idempotency_key="request2")
+        retry = self.store._dispatch_rpc("ai_task_create", request)["task"]
+        self.assertNotEqual(retry["id"], task["id"])
+        self.assertEqual(retry["snapshot"], task["snapshot"])
+        with self.assertRaises(self.db.PdfError):
+            self.store.ai_task_create(self.doc_b["id"], "direct", retry_of=task["id"])
+
+    def test_host_and_ai_mirror_failures_survive_polling_and_delete(self) -> None:
+        doc = self.doc_a["id"]
+        md = self.store.markdown_path(self.doc_a)
+        self.store.set_markdown_sync(doc, True)
+        md.write_text("external", "utf-8")
+        added = self.srv.pdf_add_note(doc=doc, page=1, comment="one")
+        self.assertTrue(added["markdown_pending"])
+        updated = self.srv.pdf_edit_note(doc=doc, note_id=added["note_id"], comment="two")
+        self.assertTrue(updated["markdown_pending"])
+        deleted = self.srv.pdf_edit_note(doc=doc, note_id=added["note_id"], delete=True)
+        self.assertTrue(deleted["markdown_pending"])
+        self.assertEqual(md.read_text("utf-8"), "external")
+        task = self.store.ai_task_create(doc, "mcp", prompt="why", anchor_page=1)["task"]
+        answer = self.srv.pdf_add_note(source_task_id=task["id"], comment="three")
+        self.assertTrue(answer["markdown_pending"])
+        poll = self.store._dispatch_rpc("poll_sigs", {"doc": doc})
+        self.assertTrue(poll["markdown_pending"])
+        self.assertGreater(poll["markdown_revision"], updated["markdown_revision"])
+
+    def test_editor_save_at_publication_wins(self) -> None:
+        md = self.store.markdown_path(self.doc_a)
+        md.write_text("before", "utf-8")
+        link = os.link
+
+        def editor_save(src, dst, **kwargs):
+            if dst == md and Path(src).name == "notes.md":
+                md.write_text("external", "utf-8")
+            return link(src, dst, **kwargs)
+
+        with patch.object(os, "link", side_effect=editor_save):
+            self.assertFalse(self.store._write_md_if_unchanged(
+                md, "generated", True, self.store.stat_sig(md), hashlib.sha256(b"before").hexdigest()))
+        self.assertEqual(md.read_text("utf-8"), "external")
 
     def test_annotation_mirror_preserves_external_file_and_reports_pending(self) -> None:
         doc_id = self.doc_a["id"]

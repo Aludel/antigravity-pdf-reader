@@ -5,7 +5,7 @@
  * and completion spotlight jump + drawer refresh.
  */
 
-import { on } from './bus.js';
+import { on, emit } from './bus.js';
 import { M1State, setActiveTask, setAiConfig, tr } from './state.js';
 import { aiApi } from './api.js';
 import { renderMdMathInto } from './md-math.js';
@@ -14,6 +14,7 @@ let initialized = false;
 let pollTimer = null;
 let generation = 0;
 let launching = false;
+const uncertain = new Map();
 let lastProgress = 0;
 const POLL_MS = 300;
 let lastLaunchPayload = null;
@@ -188,7 +189,8 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
       if (!task) return setActiveTask(null);
       if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
       const previous = M1State.activeTask;
-      const progressed = previous.status !== task.status || (previous.partial_text || '') !== partial_text;
+      const progressed = previous.lease_expires_at !== task.lease_expires_at
+        || previous.status !== task.status || (previous.partial_text || '') !== partial_text;
       if (progressed) lastProgress = Date.now();
       const stalled = Date.now() - lastProgress >= 90000;
       if (progressed || Boolean(previous.stalled) !== stalled) {
@@ -211,8 +213,10 @@ export async function startAiAnnotationTask(payload) {
     return;
   }
   launching = true;
+  emit('ai:launching', true);
   try {
-    const res = await aiApi.annotate(docId, {
+    const request = {
+      retry_of: payload.taskId,
       execution_mode: payload.executionMode || 'mcp',
       recipient: payload.recipient,
       prompt: payload.prompt || '',
@@ -220,7 +224,14 @@ export async function startAiAnnotationTask(payload) {
       anchor_page: payload.anchorPage || 0,
       ...(payload.anchorBbox ? { anchor_bbox: payload.anchorBbox } : {}),
       anchor_quote: payload.anchorQuote || '',
-    });
+    };
+    // Keep the same key if the server accepted the request but its reply was lost.
+    const identity = JSON.stringify([docId, request]);
+    const key = uncertain.get(identity) || crypto.getRandomValues(new Uint32Array(4)).join('_');
+    uncertain.set(identity, key);
+    if (uncertain.size > 64) uncertain.delete(uncertain.keys().next().value);
+    const res = await aiApi.annotate(docId, { ...request, idempotency_key: key });
+    if (res.task?.id) uncertain.delete(identity);
     if (!M1State.doc || M1State.doc.id !== docId) return;
     const task = res.task;
     if (!task) throw new Error('Failed to create AI task');
@@ -244,6 +255,7 @@ export async function startAiAnnotationTask(payload) {
     toast(err.message || String(err));
   } finally {
     launching = false;
+    emit('ai:launching', false);
   }
 }
 
@@ -280,7 +292,7 @@ export function syncActiveTasksFromPoll(tasks) {
   if (!Array.isArray(tasks) || !tasks.length || !M1State.doc) return;
   const docId = M1State.doc.id;
   const current = M1State.activeTask;
-  if (!launching && !current) {
+  if (!launching && (!current || TERMINAL_STATUSES.has(current.status))) {
     const first = tasks.find((t) => t && t.id && t.doc_id === docId && !TERMINAL_STATUSES.has(t.status));
     if (first) {
       setActiveTask(first);
