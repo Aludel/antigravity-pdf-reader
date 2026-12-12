@@ -303,8 +303,18 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.fill('#tray-prompt', 'Compare A and C');
   const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
   assert.equal(selected.length, 2);
-  const handoff = page.waitForResponse(r => r.url().endsWith('/api/tray/handoff'));
+  let handoffCount = 0;
+  page.on('request', req => { if (req.url().endsWith('/api/tray/handoff')) handoffCount++; });
   await page.click('#tray-send-chat');
+  assert.match(await page.innerText('#handoff-target'), /test-conversation/);
+  assert.match(await page.innerText('#handoff-title'), /2/);
+  await page.click('#handoff-cancel');
+  await page.waitForSelector('#tray-send-chat:enabled');
+  assert.equal(handoffCount, 0);
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
+  await page.click('#tray-send-chat');
+  const handoff = page.waitForResponse(r => r.url().endsWith('/api/tray/handoff'));
+  await page.click('#handoff-confirm');
   const snapshot = await (await handoff).json();
   assert.deepEqual(snapshot.task.snapshot.tray_items.map(i => i.id), selected);
   await page.waitForFunction(() => window.hostMessages.length === 1);
@@ -313,6 +323,8 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.ok(sent.text.includes('Compare A and C'));
   assert.ok(sent.text.includes('pdf_current(handoff_id="' + snapshot.handoff_id + '")'));
   await page.click('#tray-copy-chat');
+  assert.match(await page.innerText('#handoff-target'), /clipboard|剪贴板/i);
+  await page.click('#handoff-confirm');
   await page.waitForFunction(() => window.copied.at(-1)?.includes('handoff_id='));
   assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
   await page.route('**/api/tray/handoff', async route => {
@@ -321,6 +333,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
     await route.fulfill({ response });
   }, { times: 1 });
   await page.click('#tray-send-chat');
+  await page.click('#handoff-confirm');
   await page.waitForFunction(() => window.sidecar.conversationId === 'another-chat'
     && !document.getElementById('tray-send-chat').disabled);
   assert.equal(await page.evaluate(() => window.hostMessages.length), 1);

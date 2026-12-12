@@ -235,7 +235,7 @@ export function renderTray() {
   }
   if (btnChat) {
     btnChat.classList.toggle('hidden', !currentChat());
-    btnChat.title = tr('Send now. The agent retrieves the selection through MCP.', '立即发送，Agent 通过 MCP 读取选中内容。');
+    btnChat.title = tr('Confirm the destination before sharing via MCP.', '核对目标对话后通过 MCP 分享。');
     btnChat.disabled = launching || busy || selectedCount === 0;
     btnChat.textContent = tr(`Send to current chat (${selectedCount})`, `发到当前对话 (${selectedCount})`);
   }
@@ -315,6 +315,28 @@ export async function addToTray(payload) {
   }
 }
 
+function confirmHandoff(conversation, count) {
+  const dialog = document.getElementById('handoff-review');
+  const label = conversation ? tr('Send', '发送') : tr('Copy', '复制');
+  document.getElementById('handoff-title').textContent = tr(
+    `${label} question with ${count} selected items?`, `确认${label}问题和 ${count} 项所选材料？`,
+  );
+  document.getElementById('handoff-target').textContent = conversation
+    ? tr(`Current conversation: ${conversation}`, `当前对话：${conversation}`)
+    : tr('Destination: clipboard', '目标：剪贴板');
+  document.getElementById('handoff-warning').textContent = tr(
+    'Anyone with this token and access to your PDF Reader MCP can read the selected material for 24 hours.',
+    '持有此令牌且能访问本机 PDF Reader MCP 的人，可在 24 小时内读取所选材料。',
+  );
+  document.getElementById('handoff-cancel').textContent = tr('Cancel', '取消');
+  document.getElementById('handoff-confirm').textContent = label;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+  });
+}
+
 async function handleSendToChat(sendNow) {
   const conversation = currentChat();
   if (sendNow && !conversation) return renderTray();
@@ -334,20 +356,24 @@ async function handleSendToChat(sendNow) {
   try {
     const prompt = M1State.trayPrompt.trim();
     const docId = M1State.doc.id;
+    const fp = M1State.doc.fp;
+    const sig = M1State.traySig;
+    const current = () => M1State.doc?.id === docId && M1State.doc.fp === fp &&
+      M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
+      (!sendNow || currentChat() === conversation);
+    const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
+    if (!await confirmHandoff(sendNow ? conversation : '', selected.length)) return;
+    if (!current()) return changed();
     const res = await trayApi.handoff(docId, prompt, selected.map((it) => it.id));
     const handoffId = res.handoff_id;
-    if (M1State.doc?.id !== docId) return;
-    if (!handoffId) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
+    if (!current()) return changed();
+    if (!/^ho_[a-f0-9]{64}$/.test(handoffId)) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
     const instruction = tr(
       `Use pdf_current(handoff_id="${handoffId}") to read my ${selected.length} selected items. Answer in chat only, without saving a note.`,
       `请调用 pdf_current(handoff_id="${handoffId}") 读取我选中的 ${selected.length} 项材料，仅在对话中回答，不写入批注。`,
     );
     const hint = prompt ? `${instruction}\n\n${prompt}` : instruction;
     if (sendNow) {
-      if (currentChat() !== conversation) {
-        toast(tr('Chat changed. Review before sending.', '对话已切换，请核对后重新发送。'));
-        return;
-      }
       try {
         await window.sidecar.agent.sendMessage(hint, conversation);
       } catch {
@@ -470,7 +496,10 @@ export function initTray() {
   on('state:ai-config', renderTray);
   on('state:doc', ({ doc, changed }) => {
     renderTray();
-    if (changed) promptDialog?.close();
+    if (changed) {
+      promptDialog?.close();
+      document.getElementById('handoff-review')?.close('cancel');
+    }
     if (changed && doc && doc.id) refreshTray(doc.id);
   });
   on('tray:add-request', (payload) => addToTray(payload));

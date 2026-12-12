@@ -3650,7 +3650,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if ($('knowledge-map')?.open) return;
+  if ($('knowledge-map')?.open || $('handoff-review')?.open) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;

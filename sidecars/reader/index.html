@@ -339,6 +339,15 @@
         <div id="toast" class="toast hidden"></div>
       </div>
 
+      <dialog id="handoff-review" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
+        <h2 id="handoff-title"></h2>
+        <p id="handoff-target"></p>
+        <p id="handoff-warning"></p>
+        <form method="dialog">
+          <button id="handoff-cancel" class="tbtn" value="cancel" autofocus>Cancel</button>
+          <button id="handoff-confirm" class="primary-btn small" value="confirm">Send</button>
+        </form>
+      </dialog>
       <dialog id="prompt-copy" aria-labelledby="prompt-copy-title">
         <h2 id="prompt-copy-title"></h2>
         <textarea id="prompt-copy-text" aria-labelledby="prompt-copy-title" readonly spellcheck="false" dir="auto"></textarea>
