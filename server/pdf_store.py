@@ -2050,8 +2050,8 @@ def tray_remove(doc_id: str, item_id: str, expected_sig: str) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""), expected_sig=expected_sig)
-        return {"ok": ok, "items": items, "sig": sig}
+        removed, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""), expected_sig=expected_sig)
+        return {"ok": True, "removed": removed, "items": items, "sig": sig}
     finally:
         conn.close()
 

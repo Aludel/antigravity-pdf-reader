@@ -1191,7 +1191,7 @@ api('/api/tray/remove', async (d) => {
   const res = await worker.call('tray_remove', {
     doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig,
   });
-  return { ok: Boolean(res?.ok), items: res.items, sig: res.sig };
+  return { ok: Boolean(res?.ok), removed: Boolean(res.removed), items: res.items, sig: res.sig };
 });
 
 api('/api/tray/clear', async (d) => {

@@ -2356,6 +2356,20 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(removed["items"], [])
         self.assertNotEqual(removed["sig"], current["sig"])
 
+    def test_retry_remove_after_lost_response_preserves_new_captures(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="selection", quote="one")
+        args = (did, first["item"]["id"], first["sig"])
+        self.assertTrue(self.store.tray_remove(*args)["removed"])
+        latest = self.store.tray_add(did, page=1, kind="selection", quote="two")
+        replay = self.store.tray_remove(*args)
+        self.assertTrue(replay["ok"])
+        self.assertFalse(replay["removed"])
+        self.assertEqual(replay["items"], latest["items"])
+        self.assertEqual(replay["sig"], latest["sig"])
+        with self.assertRaisesRegex(self.store.PdfError, "tray version"):
+            self.store.tray_remove(did, first["item"]["id"], "db:invalid")
+
     def test_stale_clear_protects_other_window_selection(self) -> None:
         did = self.doc_a["id"]
         first = self.store.tray_add(did, page=1, kind="selection", quote="one")

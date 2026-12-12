@@ -1475,12 +1475,21 @@ def tray_update_rw(
 def tray_remove_rw(
     conn: sqlite3.Connection, doc_id: str, item_id: str, expected_sig: str,
 ) -> tuple[bool, list[dict[str, Any]], str]:
-    if not isinstance(expected_sig, str) or not expected_sig.startswith("db:"):
+    if not isinstance(expected_sig, str) or not re.fullmatch(r"db:[0-9]+", expected_sig):
         raise PdfError("A tray version is required. Refresh the tray before removing.")
+    if not item_id:
+        raise PdfError("Missing tray item ID")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if tray_sig_ro(conn, doc_id) != expected_sig:
-            raise PdfError("The tray changed. Review the current selection before removing.")
+        sig = tray_sig_ro(conn, doc_id)
+        if sig != expected_sig:
+            # A lost response can be retried after another window adds items.
+            # Never issue a stale DELETE, even if an ID has been reused.
+            items = list_tray_ro(conn, doc_id)
+            if any(it["id"] == item_id for it in items):
+                raise PdfError("The tray changed. Review the current selection before removing.")
+            conn.execute("COMMIT")
+            return False, items, sig
         cur = conn.execute(
             "DELETE FROM capture_tray WHERE doc_id = ? AND id = ?",
             (doc_id, item_id),
