@@ -112,6 +112,20 @@ def compact(text: str) -> str:
     return compact_with_map(text)[0]
 
 
+def additional_ocr_text(native: str, ocr: str) -> str:
+    """Keep novel OCR lines without removing short substrings or repeated scan-only lines."""
+    if not native:
+        return ocr
+
+    def key(line: str) -> str:
+        return "".join(unicodedata.normalize("NFC", line).split()).casefold()
+
+    if key(native) == key(ocr):
+        return ""
+    native_lines = {key(line) for line in native.splitlines()}
+    return "\n".join(line for line in ocr.splitlines() if key(line) not in native_lines).strip()
+
+
 # ---------------------------------------------------------------------------
 # Dual-column reordering & repeating header/footer denoising (pure read-only)
 # ---------------------------------------------------------------------------
@@ -683,8 +697,9 @@ def search_documents(
         if len(words) > 1:
             matched_pages: list[Any] = []
             for entry in corpus:
-                c_txt = compact(entry["text"])
-                if all(w in c_txt for w in words):
+                # Words may occur in either layer, but a word must not span layers.
+                layers = [compact(text) for text in entry["layers"]]
+                if all(any(w in layer for layer in layers) for w in words):
                     matched_pages.append(
                         entry["page"] if len(docs) == 1 else {"doc_id": entry["doc"]["id"], "page": entry["page"]}
                     )

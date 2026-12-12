@@ -2336,11 +2336,24 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(change(6, "remove", id=bid)["edges"], [])
         self.assertEqual(len(change(0, "read")["nodes"]), 1)
 
+    def test_multiword_search_fallback_checks_each_layer(self) -> None:
+        did = self.doc_a["id"]
+        self.store.save_ocr_pages(did, self.doc_a["fp"], "en-US", {1: {"text": "descent"}})
+        with patch.object(self.srv, "page_texts_readonly", return_value=["Gradient"]):
+            for query, pages in (("nohit missing", []), ("grad desc", [1]), ("grad ntdes", [])):
+                with self.subTest(query=query):
+                    result = self.srv.pdf_search(query=query, doc=did)
+                    self.assertEqual(result["hits"], [])
+                    self.assertEqual(result["pages_with_all_words"], pages)
+                    self.assertIn("hint", result)
+
     def test_mixed_ocr_preserves_native_text_and_avoids_duplicate_hits(self) -> None:
         did, fp = self.doc_a["id"], self.doc_a["fp"]
         self.store.save_ocr_pages(did, fp, "en-US", {1: {"text": "Alpha\nGradient descent"}})
-        with patch.object(self.srv.PageReader, "text", return_value="123"):
-            self.assertIn("Gradient descent", self.srv.pdf_read(doc=did, pages="1"))
+        with patch.object(self.srv.PageReader, "text", return_value="123\nAlpha"):
+            result = self.srv.pdf_read(doc=did, pages="1")
+            self.assertIn("123\nAlpha\n[OCR cached]\nGradient descent", result)
+            self.assertEqual(result.count("Alpha"), 1)
         hits = self.srv.pdf_search(query="gradient", doc=did)["hits"]
         self.assertEqual(len(hits), 1)
         self.assertIn("[[Gradient]]", hits[0]["snippet"])

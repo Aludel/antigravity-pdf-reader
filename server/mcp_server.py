@@ -1126,8 +1126,10 @@ def pdf_read(
                 ocr_txt = _read_ocr_text_readonly(d, p).strip()
                 if ocr_txt and ocr_current is None:
                     ocr_current = d.get("fp") == fingerprint(d["path"])
-                if ocr_current and ocr_txt and pdf_layout.compact(ocr_txt) not in pdf_layout.compact(body):
-                    body = (body + "\n" if body else "") + f"[OCR cached]\n{ocr_txt}"
+                if ocr_current and ocr_txt:
+                    extra = pdf_layout.additional_ocr_text(body, ocr_txt)
+                    if extra:
+                        body = (body + "\n" if body else "") + f"[OCR cached]\n{extra}"
                 if not body:
                     body = (
                         "(No extractable text on this page — likely a scanned page or figure; "
