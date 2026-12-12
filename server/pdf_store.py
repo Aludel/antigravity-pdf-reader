@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import shutil
 import sqlite3
 import sys
@@ -1622,8 +1623,10 @@ def _write_md_if_unchanged(
 ) -> bool:
     """Create exclusively, or recheck the version before replace. External writers may ignore flock."""
     md.parent.mkdir(parents=True, exist_ok=True)
-    tmp = md.with_name(f"{md.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
-    try:
+    # Keep staging on the same volume and confine cleanup to a private
+    # temporary directory, including failed version checks.
+    with tempfile.TemporaryDirectory(dir=md.parent, prefix=".pdf-reader-") as staging:
+        tmp = Path(staging) / "notes.md"
         tmp.write_text(rendered, "utf-8")
         if not expected_existed:
             try:
@@ -1679,11 +1682,6 @@ def _write_md_if_unchanged(
                         fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
         except FileNotFoundError:
             return False
-    finally:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def notes_my_write(
