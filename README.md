@@ -189,7 +189,7 @@ assets/                         Logo (logo.svg, icon.png) & showcase (demo.svg)
 
 ## 🔒 Privacy & License
 
-- **100% Local-First Privacy**: All PDF parsing, page rendering, local OCR, highlights, area captures, and notes stay strictly on your local machine with zero telemetry and zero external network calls — see [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+- **Local reading and optional AI**. Parsing, OCR and offline KaTeX run locally. The MCP action queues a task for your host. With an API key configured, a separate direct button identifies the recipient and selected image count. Direct submission sends the document name, question and selected material to that service. Checking for updates contacts GitHub. See [privacy](PRIVACY.md) and [security](SECURITY.md).
 - **License**: Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) remains under its original Apache-2.0 license — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and [CHANGELOG.md](CHANGELOG.md).
 
 <!-- mcp-name: io.github.Aludel/antigravity-pdf-reader -->

@@ -136,5 +136,5 @@ agy plugin install https://github.com/Aludel/antigravity-pdf-reader
 
 ## 🔒 隐私与开源许可
 
-- **纯本地零外传隐私承诺**：所有 PDF 解析、页面渲染、本地 OCR、高亮区域批注与笔记同步均 100% 在本机完成，零遥测、零外部网络请求，详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
+- **本地阅读与可选 AI 服务**。解析、OCR 与离线公式渲染均在本地完成。宿主批注通过 MCP 入队。配置密钥后，独立的直连按钮会显示接收方和截图数，点击后将文档名、问题和勾选内容发送给该服务。手动检查更新会访问 GitHub。详见[隐私说明](PRIVACY.md)和[安全说明](SECURITY.md)。
 - **开源许可**：插件自身代码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）保持其原有的 Apache-2.0 许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
