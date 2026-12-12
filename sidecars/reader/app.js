@@ -1995,12 +1995,23 @@ function pushHistory(entry) {
   redoStack.length = 0;
 }
 
-function reportMirrorStatus(result) {
+// Polls are serialized. A local write or note load can still overtake a poll.
+let mirrorEpoch = 0;
+function reportMirrorStatus(result, orderedPoll = false) {
   if (!result.markdown_revision) {
-    if (result.markdown_pending) S.markdownPending = true;
+    if (result.markdown_pending) {
+      S.markdownPending = true;
+      mirrorEpoch++;
+    }
     return;
   }
-  if (result.markdown_revision <= S.markdownRevision) return;
+  if (result.markdown_revision < S.markdownRevision) return;
+  // SQLite can mark a committed annotation pending before publication, or
+  // acknowledge it afterwards, without a second mirror-file revision.
+  if (result.markdown_revision === S.markdownRevision &&
+      (!orderedPoll || typeof result.markdown_pending !== 'boolean' ||
+       S.markdownPending === result.markdown_pending)) return;
+  mirrorEpoch++;
   S.markdownRevision = result.markdown_revision;
   S.markdownPending = Boolean(result.markdown_pending);
   if (S.markdownPending) {
@@ -3893,6 +3904,7 @@ async function poll() {
   polling = true;
   try {
     const { pdf, sig, libSig } = S;
+    const epoch = mirrorEpoch;
     const docId = S.doc?.id || '';
     const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
@@ -3911,12 +3923,15 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
-    if ((r.markdown_revision || 0) >= S.markdownRevision && r.draftSig !== undefined
-        && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
-      S.markdownPending = r.draftSig !== '0:0';
+    const wasPending = S.markdownPending;
+    if (epoch === mirrorEpoch && S.sig === sig) {
+      if (!r.markdown_revision && !S.markdownRevision && r.draftSig !== undefined
+          && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
+        S.markdownPending = r.draftSig !== '0:0';
+      }
+      reportMirrorStatus(r, true);
     }
-    reportMirrorStatus(r);
-    window.__pdfReaderM1?.onPollUpdate?.(r);
+    window.__pdfReaderM1?.onPollUpdate?.(r, wasPending !== S.markdownPending);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
       S.doc = { ...S.doc, ...r.doc };
@@ -3951,7 +3966,7 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
-    set markdownPending(value) { S.markdownPending = value; },
+    set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get typora() { return S.typora; },

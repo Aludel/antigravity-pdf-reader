@@ -58,6 +58,21 @@ doc.save(sys.argv[1])
   await page.waitForSelector('#ns-preview .katex');
   await page.keyboard.press('Control+s');
   await page.waitForSelector('#ns-status-badge.is-synced');
+  // A committed annotation can change the pending flag while the file
+  // revision stays fixed. The next ordered poll must also clear it on ack.
+  const pollUrl = '**/api/poll';
+  let pendingMirror = true;
+  const mockPending = async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    assert.ok(body.markdown_revision);
+    await route.fulfill({ response, json: { ...body, markdown_pending: pendingMirror } });
+  };
+  await page.route(pollUrl, mockPending);
+  await page.waitForSelector('#ns-status-badge.is-draft');
+  pendingMirror = false;
+  await page.waitForSelector('#ns-status-badge.is-synced');
+  await page.unroute(pollUrl, mockPending);
   await page.click('#ns-close');
   await page.click('#btn-drawer');
   await page.click('[data-tab=notes]');
