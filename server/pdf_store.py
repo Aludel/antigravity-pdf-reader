@@ -1543,10 +1543,10 @@ def _finish_markdown(conn: sqlite3.Connection, doc_id: str, version: str | None,
     """Record the file outcome before acknowledging the rendered version."""
     status = _record_mirror_status(doc_id, draft)
     pdf_db.acknowledge_markdown_rw(conn, doc_id, version)
-    # An annotation can commit while we publish, even on the first file creation.
-    # Only the rendered version is acknowledged. Return the same state as a poll.
-    if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
-        status["markdown_pending"] = True
+    # If another edit landed during publication, persist a new revision so
+    # readers that already saw the first status also see the correction.
+    if not draft and pdf_db.pending_markdown_ro(conn, doc_id) is not None:
+        return _record_mirror_status(doc_id, True)
     return status
 
 
@@ -2027,7 +2027,7 @@ def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_or
         conn.close()
 
 
-def tray_remove(doc_id: str, item_id: str, expected_sig: str | None = None) -> dict:
+def tray_remove(doc_id: str, item_id: str, expected_sig: str) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:

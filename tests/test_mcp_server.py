@@ -2152,6 +2152,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             saved = self.srv.pdf_add_note(doc=did, page=1, comment="first")
         self.assertTrue(saved["markdown_pending"])
         self.assertIsNone(saved["working_draft"])
+        self.assertEqual(self.store._mirror_file_status(did), {
+            "markdown_pending": True, "markdown_revision": saved["markdown_revision"],
+        })
         self.assertTrue(self.store.mirror_status(did)["markdown_pending"])
         draft = self.store.write_markdown(did)
         self.assertIn("concurrent edit", draft.read_text("utf-8"))
@@ -2178,6 +2181,12 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             confirmed = self.store.notes_my_confirm(did, preview["draft_version"], preview["proposed_hash"])
         self.assertTrue(confirmed["ok"])
         self.assertTrue(confirmed["markdown_pending"])
+        on_disk = self.store._mirror_file_status(did)
+        self.assertTrue(on_disk["markdown_pending"])
+        self.assertEqual(on_disk["markdown_revision"], confirmed["markdown_revision"])
+        poll = self.store._dispatch_rpc("poll_sigs", {"doc": did})
+        self.assertEqual(poll["markdown_revision"], on_disk["markdown_revision"])
+        self.assertTrue(poll["markdown_pending"])
         self.assertTrue(self.store.notes_my_read(did)["markdown_unpublished"])
 
     def test_exports_report_unpublished_edits_even_when_returning_the_original(self) -> None:
@@ -2299,6 +2308,18 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(current["sig"], latest["sig"])
         self.assertFalse(current["items"][0]["selected"])
 
+    def test_remove_requires_a_valid_tray_signature(self) -> None:
+        did = self.doc_a["id"]
+        added = self.store.tray_add(did, page=1, kind="selection", quote="keep")
+        before = self.store.tray_list(did)
+        params = {"doc": did, "id": added["item"]["id"]}
+        for extra in ({}, {"expected_sig": None}, {"expected_sig": ""}, {"expected_sig": 1},
+                      {"expected_sig": "0:0"}, {"expected_sig": "db:invalid"}):
+            with self.subTest(extra=extra):
+                with self.assertRaisesRegex(self.store.PdfError, "tray version|tray changed"):
+                    self.store._dispatch_rpc("tray_remove", {**params, **extra})
+                self.assertEqual(self.store.tray_list(did), before)
+
     def test_stale_remove_preserves_other_window_capture_and_version(self) -> None:
         did = self.doc_a["id"]
         first = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)
@@ -2330,7 +2351,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(checked["items"], self.store.tray_list(did)["items"])
         cleared = self.store.tray_clear(did, True, expected_sig=checked["sig"])
         self.assertEqual(cleared["items"], [checked["item"]])
-        removed = self.store.tray_remove(did, first["item"]["id"])
+        removed = self.store.tray_remove(did, first["item"]["id"], expected_sig=cleared["sig"])
         self.assertEqual(removed["items"], [])
 
     def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:

@@ -156,9 +156,7 @@ export function renderTray() {
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(res.items, res.sig);
       } catch (err) {
-        if (M1State.doc?.id !== docId) return;
-        toast(err.message || String(err));
-        await refreshTray(docId);
+        await recoverTray(docId, err);
       } finally {
         busy = false;
         renderTray();
@@ -205,9 +203,7 @@ export function renderTray() {
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(res.items, res.sig);
       } catch (err) {
-        if (M1State.doc?.id !== docId) return;
-        toast(err.message || String(err));
-        await refreshTray(docId);
+        await recoverTray(docId, err);
       } finally {
         busy = false;
         renderTray();
@@ -257,10 +253,23 @@ export function renderTray() {
   }
 }
 
+async function recoverTray(docId, error) {
+  if (M1State.doc?.id !== docId) return;
+  const message = error.message || String(error);
+  toast(message);
+  const refreshed = await refreshTray(docId);
+  if (!refreshed && M1State.doc?.id === docId) {
+    toast(message + ' ' + tr(
+      'Tray refresh failed. Reload before retrying.',
+      '托盘刷新失败，请重新加载后再试。',
+    ));
+  }
+}
+
 export async function refreshTray(docId) {
   if (!docId) {
     setTray([], '0:0');
-    return;
+    return true;
   }
   try {
     const res = await trayApi.list(docId);
@@ -270,7 +279,10 @@ export async function refreshTray(docId) {
       }
       setTray(res.items || [], res.sig || '0:0');
     }
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function addToTray(payload) {
@@ -364,9 +376,7 @@ async function handleClearTray(onlySelected) {
       getBridge()?.reportState?.();
     }
   } catch (err) {
-    if (M1State.doc?.id !== docId) return;
-    toast(err.message || String(err));
-    await refreshTray(docId);
+    await recoverTray(docId, err);
   } finally {
     busy = false;
     renderTray();
