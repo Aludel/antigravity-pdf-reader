@@ -1909,7 +1909,17 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
         ho = self.store.tray_handoff(doc_a, prompt="Explain these two figures")
         hid = ho["handoff_id"]
-        self.assertTrue(hid.startswith("ho_"))
+        self.assertRegex(hid, r"^ho_[0-9a-f]{64}$")
+        storage_id = ho["task"]["id"]
+        self.assertNotIn(hid, json.dumps(self.store.ai_task_list(doc_a)))
+        with self.assertRaisesRegex(self.db.PdfError, "Invalid"):
+            self.srv.pdf_current(handoff_id=storage_id)
+        with self.assertRaisesRegex(self.db.PdfError, "legacy"):
+            self.srv.pdf_current(handoff_id="ho_20261212_120000_abcd")
+        wrong = hid[:-1] + ("1" if hid[-1] == "0" else "0")
+        with self.assertRaisesRegex(self.db.PdfError, "not found") as err:
+            self.srv.pdf_current(handoff_id=wrong)
+        self.assertNotIn(wrong, str(err.exception))
 
         # Clear tray and switch active document to book B
         self.store.tray_clear(doc_a)
@@ -1925,6 +1935,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             else:
                 payload = r
             self.assertEqual(payload["mode"], "handoff")
+            self.assertNotIn(hid, json.dumps(payload))
             self.assertEqual(payload["doc"]["doc_id"], doc_a)
             self.assertEqual(payload["prompt"], "Explain these two figures")
             self.assertEqual([x["id"] for x in payload["capture_tray"]], [t1["item"]["id"], t3["item"]["id"]])
@@ -1943,7 +1954,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         # Expire the handoff -> pdf_current raises expired error and cleanup releases its 2 PNGs
         conn = self.db.connect_rw(self.store.DB_FILE)
         try:
-            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (hid,))
+            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (storage_id,))
         finally:
             conn.close()
 
@@ -2649,7 +2660,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             self.assertIn("mdSig", sigs)
             active_ids = [t["id"] for t in sigs["activeTasks"]]
             self.assertEqual(active_ids, [task_id])
-            self.assertNotIn(ho["handoff_id"], active_ids)
+            self.assertNotIn(ho["task"]["id"], active_ids)
 
             rpc(6, "ai_task_update", {"id": task_id, "owner_id": "gw-rpc", "expected_status": "thinking", "stage": "streaming"})
             done = rpc(7, "ai_task_complete", {"id": task_id, "owner_id": "gw-rpc", "comment": "RPC AI note"})

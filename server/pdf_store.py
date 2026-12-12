@@ -763,7 +763,7 @@ def new_item_id(kind: str) -> str:
     elif kind == "task":
         prefix = "tk"
     elif kind == "handoff":
-        prefix = "ho"
+        return "ho_" + secrets.token_hex(32)
     else:
         prefix = "hl"
     return f"{prefix}_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
@@ -2125,6 +2125,13 @@ def _freeze_tray_snapshot(
     }
 
 
+def handoff_storage_id(token: str) -> str:
+    """Only store the digest. A task listing must never reveal a usable bearer token."""
+    if not re.fullmatch(r"ho_[0-9a-f]{64}", token):
+        raise PdfError("Invalid or legacy chat handoff. Create a new selection in the reader.")
+    return "snapshot_" + hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
 def tray_handoff(
     doc_id: str,
     prompt: str = "",
@@ -2143,7 +2150,7 @@ def tray_handoff(
             task = pdf_db.ai_task_create_rw(
                 conn,
                 {
-                    "id": handoff_id,
+                    "id": handoff_storage_id(handoff_id),
                     "doc_id": doc["id"],
                     "owner_id": None,
                     "execution_mode": "mcp",
@@ -2157,10 +2164,10 @@ def tray_handoff(
                     "anchor_quote": str(anchor["quote"] or ""),
                     "created_at": local_iso(),
                 },
-                expires_in_seconds=max(1, int(ttl_seconds)),
+                expires_in_seconds=min(CHAT_HANDOFF_TTL_SECONDS, max(1, int(ttl_seconds))),
                 expected_source_fp=expected_fp,
             )
-            return {"handoff_id": task["id"], "task": task, "expires_at": task["expires_at"]}
+            return {"handoff_id": handoff_id, "task": task, "expires_at": task["expires_at"]}
         finally:
             conn.close()
 

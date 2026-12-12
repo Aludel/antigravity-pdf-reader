@@ -723,7 +723,7 @@ mcp = FastMCP("pdf_reader_mcp") if FastMCP else _FallbackMCP("pdf_reader_mcp")
 def pdf_current(
     include_capture: Annotated[bool, Field(description="Return selected tray / snapshot / active_context capture PNGs inline (up to 8)")] = True,
     task_id: Annotated[str, Field(description="Optional pending MCP pdf_annotation task ID to fetch its frozen snapshot (mutually exclusive with handoff_id)")] = "",
-    handoff_id: Annotated[str, Field(description="Optional chat_handoff ID to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
+    handoff_id: Annotated[str, Field(description="Optional user-confirmed chat handoff token to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
 ):
     """Read-only inspection of what the user is currently viewing in PDF Reader: active document, current physical & printed book page,
     `pdf_offset`, live text selection, pinned `active_context`, selected multi-capture tray (`capture_tray` + `tray_prompt`),
@@ -773,22 +773,19 @@ def pdf_current(
             return payload
 
         if hid:
-            handoff = ai_task_get(hid)
-            if not handoff:
-                raise PdfError(f"Chat handoff not found: {hid}")
-            if handoff.get("target_mode") != "chat_handoff" or handoff.get("execution_mode") != "mcp":
-                raise PdfError(f"ID '{hid}' is not a chat_handoff")
+            handoff = ai_task_get(pdf_store.handoff_storage_id(hid))
+            if not handoff or handoff.get("target_mode") != "chat_handoff" or handoff.get("execution_mode") != "mcp":
+                raise PdfError("Chat handoff not found. Create a new selection in the reader.")
             if handoff.get("status") in ("done", "error", "cancelled"):
-                raise PdfError(f"Chat handoff '{hid}' is no longer active (status: {handoff.get('status')})")
+                raise PdfError("Chat handoff is no longer active")
             exp = handoff.get("expires_at")
-            if exp is not None and int(time.time()) >= int(exp):
-                raise PdfError(f"Chat handoff '{hid}' has expired")
+            if exp is None or int(time.time()) >= int(exp):
+                raise PdfError("Chat handoff has expired")
             snap = handoff.get("snapshot") if isinstance(handoff.get("snapshot"), dict) else {}
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             hdoc = docs.get(str(handoff.get("doc_id") or ""))
             payload = {
                 "mode": "handoff",
-                "handoff_id": hid,
                 "doc": doc_brief(hdoc) if hdoc else {"doc_id": handoff.get("doc_id"), "name": snap.get("doc_name")},
                 "source_fp": handoff.get("source_fp"),
                 "prompt": handoff.get("prompt") or "",
