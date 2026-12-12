@@ -2074,6 +2074,61 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(expired_row["status"], "error")
         self.assertEqual(expired_row["error_msg"], "lease_expired")
 
+    def test_preview_snapshot_consistency_during_a_second_window_save(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.srv.pdf_add_note(doc=did, page=1, comment="second")
+        before = self.store.notes_my_read(did)
+        load = self.db.load_items_ro
+        changed = False
+
+        def save_after_read(conn, doc_id):
+            nonlocal changed
+            items = load(conn, doc_id)
+            if not changed:
+                changed = True
+                self.srv.pdf_add_note(doc=did, page=1, comment="concurrent annotation")
+            return items
+
+        with patch.object(self.db, "load_items_ro", side_effect=save_after_read):
+            preview = self.store.notes_my_read(did)
+        self.assertTrue(changed)
+        self.assertNotIn("concurrent annotation", preview["proposed_md"])
+        self.assertEqual(preview["draft_version"], before["draft_version"])
+        latest = self.store.notes_my_read(did)
+        self.assertGreater(latest["draft_version"], preview["draft_version"])
+        self.assertIn("concurrent annotation", latest["proposed_md"])
+        Path(preview["path"]).write_text(preview["proposed_md"], "utf-8")
+        rejected = self.store.notes_my_confirm(did, preview["draft_version"], preview["proposed_hash"])
+        self.assertEqual(rejected["reason"], "stale_draft_version")
+
+    def test_failed_publication_rebuilds_on_export(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="original note")
+        with patch.object(self.store, "_save_merge_draft", side_effect=OSError("temporary failure")):
+            result = self.srv.pdf_add_note(doc=did, page=1, comment="new after failure")
+        self.assertTrue(result["markdown_pending"])
+        exported = self.srv.pdf_export_notes(doc=did, open_in="none")
+        self.assertTrue(exported["markdown_pending"])
+        self.assertIn("new after failure", Path(exported["path"]).read_text("utf-8"))
+        self.assertNotIn("new after failure", Path(exported["original_path"]).read_text("utf-8"))
+
+    def test_completed_task_replay_keeps_draft_and_revision_unchanged(self) -> None:
+        did = self.doc_a["id"]
+        task = self.store.ai_task_create(did, "mcp", anchor_page=1)["task"]
+        first = self.srv.pdf_add_note(comment="first answer", source_task_id=task["id"])
+        for pending in (False, True):
+            if pending:
+                self.srv.pdf_add_note(doc=did, page=1, comment="another page note")
+            before = self.store.notes_my_read(did)
+            status = self.store.mirror_status(did)
+            again = self.srv.pdf_add_note(comment="replay", source_task_id=task["id"])
+            self.assertTrue(again["already_done"])
+            self.assertEqual(again["note_id"], first["note_id"])
+            self.assertEqual(again["markdown_pending"], pending)
+            self.assertEqual(self.store.mirror_status(did), status)
+            self.assertEqual(self.store.notes_my_read(did), before)
+
     def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:
         did = self.doc_a["id"]
         original = self.store.markdown_path(self.doc_a)

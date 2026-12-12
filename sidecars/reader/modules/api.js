@@ -72,6 +72,7 @@ export const aiApi = {
 };
 
 export const notesMyApi = {
+  prepare: (doc) => apiPost('/api/export', { doc, format: 'markdown', open: 'none' }),
   read: (doc) => apiPost('/api/notes/my/read', { doc }),
   write: (doc, myNotes, baseVersion, expectedDraftVersion) => apiPost('/api/notes/my/write', {
     doc,

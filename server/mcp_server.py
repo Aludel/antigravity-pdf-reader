@@ -1511,7 +1511,7 @@ def pdf_add_note(
                 "task_status": "done",
                 "warning": None,
                 **(markdown_status(tdoc) if tdoc else {"notes_markdown": None}),
-                "markdown_pending": bool(res.get("markdown_pending")),
+                **{key: res[key] for key in ("markdown_pending", "markdown_revision") if key in res},
             }
 
         d = resolve_doc(doc)

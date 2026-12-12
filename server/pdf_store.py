@@ -1603,14 +1603,16 @@ def _publish_markdown(doc: dict, now: dt.datetime | None, rebuild: bool) -> Path
                 return md
             # Another writer may have created the file after our read.
             existing, _ = _read_original(md)
-        elif not rebuild:
-            if not row["draft_path"]:
-                return md
+        elif not rebuild and row["draft_path"]:
             proposal = _draft_proposal(doc, items, row, existing)
             if not draft.is_file() or draft.read_bytes() != proposal.encode("utf-8"):
                 _write_working_draft_file(doc_id, proposal)
             return draft
+        elif not rebuild and not mirror_status(doc_id).get("markdown_pending"):
+            return md
 
+        # A previous publication can fail after the annotation commit but
+        # before a draft row exists. Rebuild from SQLite on the next export.
         user = extract_user_section(existing or "") or ""
         text = row["draft_text"] if row["draft_text"] is not None else user
         base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user)
@@ -1625,9 +1627,7 @@ def notes_my_read(doc_id: str) -> dict:
     """Pure read-only lookup of `My Notes`, full Markdown preview, and any pending working draft."""
     doc = _require_doc(doc_id)
     md = markdown_path(doc)
-    items = load_items(doc["id"])
     existing, md_sig = _read_original(md)
-    full_md = existing if existing is not None else render_markdown(doc, items, "")
     ext = extract_user_section(existing) if existing is not None else ""
     markers_missing = ext is None
     my_notes = ext or ""
@@ -1643,9 +1643,16 @@ def notes_my_read(doc_id: str) -> dict:
     conn = _open_ro()
     if conn is not None:
         try:
+            # The displayed annotations and the version used to clear the
+            # proposal must come from the same SQLite read snapshot.
+            conn.execute("BEGIN")
+            items = pdf_db.load_items_ro(conn, doc["id"])
             draft = pdf_db.get_notes_draft_ro(conn, doc["id"])
         finally:
             conn.close()
+    else:
+        items = load_items(doc["id"])
+    full_md = existing if existing is not None else render_markdown(doc, items, "")
     draft = _recover_staged_draft(draft, existing)
     draft_text = draft["draft_text"]
     draft_path = str(draft["draft_path"] or "")
@@ -1653,6 +1660,7 @@ def notes_my_read(doc_id: str) -> dict:
     if draft_path and draft_text is not None:
         proposed = _draft_proposal(doc, items, draft, full_md)
     return {
+        **mirror_status(doc["id"]),
         "original_exists": existing is not None,
         "proposed_md": proposed,
         "proposed_hash": md_content_hash(proposed) if proposed else "",
@@ -2374,7 +2382,12 @@ def ai_task_complete(
     if result.get("ok"):
         task_doc_id = str((result.get("task") or {}).get("doc_id") or "")
         if task_doc_id:
-            after_items_changed(task_doc_id, result)
+            if result.get("already_done"):
+                # A lost response can be retried after the user has merged.
+                # Returning the previous note must not create another proposal.
+                result.update(mirror_status(task_doc_id))
+            else:
+                after_items_changed(task_doc_id, result)
     return result
 
 
