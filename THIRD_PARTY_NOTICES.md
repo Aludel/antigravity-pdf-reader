@@ -8,3 +8,7 @@
 - Location in this repository: `sidecars/reader/vendor/pdfjs/`
 
 Only the browser build, viewer components, cmaps, standard fonts, wasm decoders and ICC profiles are vendored, unmodified. The MIT license in the repository root covers the plugin's own code and does not apply to these files.
+
+## KaTeX
+
+The reader bundles KaTeX 0.16.21 JavaScript, CSS and WOFF2 fonts from the [KaTeX project](https://github.com/KaTeX/KaTeX) for offline formula rendering. See the [bundled MIT license](sidecars/reader/vendor/katex/LICENSE).
