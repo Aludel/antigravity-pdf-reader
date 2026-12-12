@@ -8,6 +8,7 @@
 import { on, emit } from './bus.js';
 import { M1State, setActiveTask, setAiConfig, tr } from './state.js';
 import { aiApi } from './api.js';
+import { copyChatPrompt } from './tray.js';
 import { renderMdMathInto } from './md-math.js';
 
 let initialized = false;
@@ -39,6 +40,7 @@ function isDocumentChangedTask(task) {
 
 function stageLabel(task) {
   if (!task) return '';
+  if (task.stalled && task.execution_mode === 'mcp') return tr('Waiting for host chat', '等待宿主对话处理');
   if (task.stalled) return tr('No progress. Cancel to retry.', '暂无进展，可取消后重试');
   if (isDocumentChangedTask(task)) return tr('Source PDF changed — answer preserved', '源 PDF 已变更，回答已保留');
   const st = task.status;
@@ -89,11 +91,15 @@ function openRecoveryModal(task) {
     }
   }
   if (copyBtn) {
-    copyBtn.onclick = () => {
-      const b = getBridge();
-      if (b && typeof b.copyText === 'function') b.copyText(text);
-      else if (navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-      toast(tr('Answer copied', '已复制回答'));
+    copyBtn.onclick = async () => {
+      const bridge = getBridge();
+      if (bridge?.copyText) return bridge.copyText(text);
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(tr('Answer copied', '已复制回答'));
+      } catch {
+        toast(tr('Select the answer to copy it manually.', '请选中回答手动复制。'));
+      }
     };
   }
   modal.classList.remove('hidden');
@@ -102,6 +108,21 @@ function openRecoveryModal(task) {
 function closeRecoveryModal() {
   const modal = document.getElementById('ai-recovery-modal');
   if (modal) modal.classList.add('hidden');
+}
+
+function isQueuedMcp(task) {
+  return task?.execution_mode === 'mcp' && task.status === 'queued'
+    && task.doc_id === M1State.doc?.id && task.id === M1State.activeTask?.id;
+}
+
+function copyTaskInstructions(task) {
+  if (!isQueuedMcp(task)) return;
+  const hint = tr(
+    `Please read the pending PDF annotation with pdf_current(task_id="${task.id}") and write the answer with pdf_add_note(comment=..., source_task_id="${task.id}").`,
+    `请调用 pdf_current(task_id="${task.id}") 读取待处理的 PDF 批注任务，并用 pdf_add_note(comment=..., source_task_id="${task.id}") 写回批注。`,
+  );
+  return copyChatPrompt(hint, () => isQueuedMcp(M1State.activeTask) && M1State.activeTask.id === task.id,
+    tr('Instructions copied. Paste them into your host chat.', '指令已复制，请粘贴到宿主对话中。'));
 }
 
 export function renderAiPill() {
@@ -113,6 +134,11 @@ export function renderAiPill() {
   if (!pill) return;
 
   const task = M1State.activeTask;
+  const copy = document.getElementById('ai-status-copy');
+  if (copy) {
+    copy.classList.toggle('hidden', !isQueuedMcp(task));
+    copy.textContent = tr('Copy instructions', '复制指令');
+  }
   const preview = document.getElementById('ai-preview');
   if (preview) {
     const partial = task?.partial_text || '';
@@ -239,20 +265,12 @@ export async function startAiAnnotationTask(payload) {
     if (!task) throw new Error('Failed to create AI task');
     lastLaunchPayload = { ...payload, taskId: task.id };
     lastProgress = Date.now();
+    // A replay may already have completed while the first response was lost.
+    if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
     setActiveTask(task);
-    if (res.execution_mode === 'mcp') {
-      const b = getBridge();
-      const hint = tr(
-        `Please complete pending PDF annotation task ${task.id} using pdf_current(task_id="${task.id}") and pdf_add_note(..., source_task_id="${task.id}").`,
-        `请调用 pdf_current(task_id="${task.id}") 读取待处理的 PDF 批注任务，并用 pdf_add_note(..., source_task_id="${task.id}") 写回批注。`,
-      );
-      if (b && typeof b.copyText === 'function') b.copyText(hint);
-      toast(tr(
-        'AI task queued for host MCP — prompt copied to clipboard',
-        'AI 批注任务已入队（MCP 模式），指令已复制，粘贴到对话即可触发写回',
-      ));
-    }
     schedulePoll(docId, task.id);
+    // Clipboard permission prompts must not block the tray or cancellation.
+    if (isQueuedMcp(task)) void copyTaskInstructions(task).catch(err => toast(err.message));
   } catch (err) {
     toast(err.message || String(err));
   } finally {
@@ -313,6 +331,7 @@ export function initAiAnnot() {
   const btnRecClose = document.getElementById('ai-recovery-close');
   const recModal = document.getElementById('ai-recovery-modal');
 
+  document.getElementById('ai-status-copy')?.addEventListener('click', () => copyTaskInstructions(M1State.activeTask));
   if (btnCancel) btnCancel.addEventListener('click', handleCancelOrDismiss);
   if (btnRetry) {
     btnRetry.addEventListener('click', () => {

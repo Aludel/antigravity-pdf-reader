@@ -51,6 +51,7 @@
 - **Dual-Column Clean Read, BM25 Multi-Doc Search & macOS Vision OCR**:
   - `pdf_read` reorders two-column academic layouts and strips repeating headers/footers; `pdf_search` ranks hits with pure-Python BM25 + exact-phrase boost + TOC section paths across the current PDF or all registered PDFs (`scope="all"`).
   - `pdf_crop_image` zooms into dense equations/subfigures at up to 280+ DPI in memory; `pdf_ocr` runs local Apple Vision OCR on scanned pages on macOS and caches results locally for `pdf_read` and `pdf_search`.
+- **Host annotations**. Select items in the tray, choose **MCP Note**, then paste the instructions into your host chat. If automatic copying fails, select the text in the dialog. While the task is queued, **Copy instructions** retrieves the same task ID even after a reload. Expired tasks require a new selection.
 - **Native PDF Annotations and Markdown Drafts**:
   - `pdf_notes` reads both plugin notes and native PDF `/Annot` highlights/comments (created in Preview, iPad, or Zotero).
   - Save notes manually or through `pdf_add_note`. The first save creates `~/Documents/PDF Notes/<Title>.md` if needed. For existing files, changes go to a single working draft per book. The proposal includes the `My Notes` section and legacy `qa` notes.

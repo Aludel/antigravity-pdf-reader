@@ -562,3 +562,25 @@ test('late tray polls cannot undo a selection or resurrect removed items', async
   setDoc({ id: 'window-b' });
   assert.equal(setTray([{ id: 'two' }], 'db:1'), true);
 });
+
+test('a completed MCP replay never copies a stale instruction or restarts polling', async (t) => {
+  const { M1State, setDoc } = await import('../sidecars/reader/modules/state.js');
+  const { aiApi } = await import('../sidecars/reader/modules/api.js');
+  const { startAiAnnotationTask } = await import('../sidecars/reader/modules/ai-annot.js');
+  const copies = [];
+  const focused = [];
+  globalThis.window = { __pdfReaderBridge: {
+    copyText: text => copies.push(text),
+    focusAnnotation: id => focused.push(id),
+  } };
+  t.after(() => { delete globalThis.window; });
+  setDoc({ id: 'replayed' });
+  t.mock.method(aiApi, 'annotate', async () => ({
+    execution_mode: 'mcp',
+    task: { id: 'tk_done', doc_id: 'replayed', execution_mode: 'mcp', status: 'done', result_note_id: 'n1' },
+  }));
+  await startAiAnnotationTask({ docId: 'replayed' });
+  assert.equal(M1State.activeTask, null);
+  assert.deepEqual(copies, []);
+  assert.deepEqual(focused, ['n1']);
+});

@@ -1661,7 +1661,7 @@ body.ns-resizing .split-resizer {
 }
 
 /* Keep the reviewed versions stable while the user edits the original externally. */
-#ns-merge {
+#prompt-copy, #ns-merge {
   width: min(1000px, 94vw);
   max-height: 92vh;
   padding: 20px;
@@ -1673,8 +1673,15 @@ body.ns-resizing .split-resizer {
   box-shadow: var(--shadow-pop);
   overflow: auto;
 }
-#ns-merge::backdrop { background: #10152466; }
-#ns-merge-title { font-size: 17px; margin: 0; }
+#prompt-copy { width: min(510px, 92vw); }
+#prompt-copy form { text-align: end; }
+#prompt-copy-text {
+  width: 100%; min-height: 9em; margin: 14px 0; padding: 10px;
+  border: 1px solid var(--ag-card-border); border-radius: 8px;
+  background: var(--ag-bg); color: var(--ag-fg); font: 13px/1.5 var(--ag-mono);
+}
+#prompt-copy::backdrop, #ns-merge::backdrop { background: #10152466; }
+#prompt-copy-title, #ns-merge-title { font-size: 17px; margin: 0; }
 #ns-merge p { font-size: 13px; margin: 10px 0; line-height: 1.5; overflow-wrap: anywhere; }
 .ns-merge-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ns-merge-columns label { display: grid; min-width: 0; gap: 6px; font-size: 12px; font-weight: 600; }

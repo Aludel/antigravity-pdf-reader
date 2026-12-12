@@ -82,6 +82,7 @@ const I18N = {
     copyBtn: '复制',
     copyImgBtn: '复制图片',
     copied: '已复制',
+    copyFailed: '无法自动复制，请手动复制。',
     copiedImg: '已复制截图到剪贴板',
     copyImgFail: '复制图片失败，请尝试设为提问上下文',
     highlighted: '✓ 已标注',
@@ -217,6 +218,7 @@ const I18N = {
     copyBtn: 'Copy',
     copyImgBtn: 'Copy Image',
     copied: 'Copied',
+    copyFailed: 'Could not copy automatically. Copy the text manually.',
     copiedImg: 'Image copied to clipboard',
     copyImgFail: 'Could not copy image; use Pin Context instead',
     highlighted: '✓ Highlighted',
@@ -484,18 +486,26 @@ function toast(msg, ms = 2600) {
 }
 
 async function copyText(text, silent = false) {
+  let copied = false;
   try {
     await navigator.clipboard.writeText(text);
+    copied = true;
   } catch {
     const ta = el('textarea');
     ta.value = text;
     ta.style.cssText = 'position:fixed;opacity:0';
     document.body.append(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
+    try {
+      ta.select();
+      copied = document.execCommand('copy');
+    } catch {
+      // Embedded hosts can disable both clipboard APIs.
+    } finally {
+      ta.remove();
+    }
   }
-  if (!silent) toast(T().copied);
+  if (!silent) toast(copied ? T().copied : T().copyFailed);
+  return copied;
 }
 
 async function copyPngDataUrl(dataUrl) {
@@ -3545,8 +3555,7 @@ $('update-modal').addEventListener('click', (e) => {
 });
 $('upd-copy').addEventListener('click', async () => {
   if (!updateModalState.cmd) return;
-  await copyText(updateModalState.cmd, true);
-  toast(T().copiedCmd);
+  toast(await copyText(updateModalState.cmd, true) ? T().copiedCmd : T().copyFailed);
 });
 $('upd-open').addEventListener('click', async () => {
   const url = updateModalState.releaseUrl;
@@ -3685,7 +3694,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge')) return;
+    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge, #prompt-copy')) return;
     if (closeTopmost()) stop();
     return;
   }
