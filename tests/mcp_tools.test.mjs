@@ -56,11 +56,13 @@ const TINY_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 function findPython(requiredImports) {
-  const pyCandidates = ['/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3', 'python3'];
-  return pyCandidates.find((bin) => {
+  const pyCandidates = [process.env.PDF_READER_PYTHON, 'python3', '/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3'].filter(Boolean);
+  const python = pyCandidates.find((bin) => {
     const check = spawnSync(bin, ['-c', `import ${requiredImports}`], { stdio: 'ignore', timeout: 4000 });
     return check.status === 0;
   });
+  if (!python && process.env.CI === 'true') assert.fail('Missing CI imports: ' + requiredImports);
+  return python;
 }
 
 function httpRequest(port, path, headers, payload = null) {
