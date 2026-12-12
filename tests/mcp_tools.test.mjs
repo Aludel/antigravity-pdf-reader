@@ -143,6 +143,9 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
   const skillA = readFileSync(join(ROOT, 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
   const skillB = readFileSync(join(ROOT, '.agents', 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
   assert.equal(skillA, skillB, 'skills/pdf-reader/SKILL.md and .agents/skills/pdf-reader/SKILL.md must be identical');
+  assert.match(skillA, /^## Snapshot requests\n\nFor an explicit .*?\n\n## Live reading questions/m);
+  const agentRules = readFileSync(join(ROOT, 'rules', 'AGENTS.md'), 'utf-8');
+  assert.match(agentRules, /snapshot\.\n\nOnly when no snapshot was requested/);
 });
 
 test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and JS passes node --check', () => {
