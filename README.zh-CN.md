@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
   <img src="https://img.shields.io/badge/Claude_Desktop-.mcpb-D97757?style=flat-square" alt="Claude Desktop">
   <img src="https://img.shields.io/badge/DeepSeek_Harness-dsh%20%2F%20Cordis-4F46E5?style=flat-square" alt="DeepSeek Harness">
-  <img src="https://img.shields.io/badge/Typora-Live%20Sync-10b981?style=flat-square" alt="Typora Live Sync">
+  <img src="https://img.shields.io/badge/Typora-Markdown%20drafts-10b981?style=flat-square" alt="Typora Markdown drafts">
 </p>
 
 <p align="center">
@@ -37,6 +37,9 @@
 | **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client`（`cordis.patch.yml`）+ `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 
 ---
+
+> **发布版与开发版**
+> v2.0.0 下载包尚未包含多截图托盘、宿主批注任务、SQLite 迁移、离线公式和半屏笔记。下文这些功能对应开发源码。请从同一提交安装阅读器和 MCP 服务。试用迁移前，请备份笔记文件夹，包括隐藏的 `.pdfnotes` 目录。
 
 ## ✨ 核心亮点
 

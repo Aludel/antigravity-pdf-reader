@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Aludel/antigravity-pdf-reader",
-  "title": "PDF Reader — Context Canvas, Area Crop, BM25 Search & Typora Sync",
-  "description": "Local pdf.js reader & 14-tool MCP: 1-step area crop, dual-column read, BM25, OCR & Typora sync.",
+  "title": "PDF Reader — Context Canvas, Area Crop, BM25 Search & Typora drafts",
+  "description": "Local pdf.js reader & 14-tool MCP: 1-step area crop, dual-column read, BM25, OCR & Typora drafts.",
   "version": "2.0.0",
   "websiteUrl": "https://github.com/Aludel/antigravity-pdf-reader",
   "icons": [
@@ -29,7 +29,7 @@
       "environmentVariables": [
         {
           "name": "PDF_READER_NOTES_DIR",
-          "description": "Optional directory for synced Markdown reading notes (defaults to ~/Documents/PDF Notes).",
+          "description": "Optional directory for Markdown reading notes (defaults to ~/Documents/PDF Notes).",
           "isRequired": false,
           "isSecret": false,
           "format": "filepath"

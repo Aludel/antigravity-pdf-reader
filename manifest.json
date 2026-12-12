@@ -3,8 +3,8 @@
   "name": "pdf-reader",
   "display_name": "PDF Reader",
   "version": "2.0.0",
-  "description": "Local pdf.js context canvas & 14-tool MCP server: 1-step area crop, dual-column read, BM25 search, native annotations, macOS OCR, and Typora sync.",
-  "long_description": "Read local PDFs side-by-side with Claude Desktop using Pure Context Supply Mode (no conflicting second chat box): select text or Option+drag to crop equations/figures and ask directly in Claude's native chat box. Includes 4-color text & area highlights, book page offset, jump history, link hover peek, Night Mode, dual-column clean extraction, BM25 + TOC section multi-doc search, native PDF annotation read & safe copy export, macOS Vision OCR, and real-time Markdown / Typora sync (~/Documents/PDF Notes/).",
+  "description": "Local pdf.js context canvas & 14-tool MCP server: 1-step area crop, dual-column read, BM25 search, native annotations, macOS OCR, and Typora drafts.",
+  "long_description": "Read local PDFs side-by-side with Claude Desktop using Pure Context Supply Mode (no conflicting second chat box): select text or Option+drag to crop equations/figures and ask directly in Claude's native chat box. Includes 4-color text & area highlights, book page offset, jump history, link hover peek, Night Mode, dual-column clean extraction, BM25 + TOC section multi-doc search, native PDF annotation read & safe copy export, macOS Vision OCR, and Markdown drafts for manual review in Typora (~/Documents/PDF Notes/).",
   "author": {
     "name": "Aludel",
     "url": "https://github.com/Aludel"
@@ -43,15 +43,15 @@
     { "name": "pdf_crop_image", "description": "Render a normalized [x, y, w, h] region of a PDF page in memory at high DPI (read-only) for dense equations or subfigures" },
     { "name": "pdf_ocr", "description": "Run local macOS Vision OCR on up to 20 scanned pages per call and cache recognized text and bounding boxes locally" },
     { "name": "pdf_notes", "description": "Read-only listing of plugin highlights, area captures, page notes, legacy Q&A, and native PDF annotations" },
-    { "name": "pdf_add_note", "description": "Append a text highlight, high-res area capture note (bbox), or page note and sync Markdown notes" },
-    { "name": "pdf_edit_note", "description": "Update or permanently delete an existing plugin highlight, area note, or page note and sync Markdown" },
-    { "name": "pdf_export_notes", "description": "Sync Markdown notes (and optionally open Typora/Finder) or export a separate copy with native PDF annotations" }
+    { "name": "pdf_add_note", "description": "Append a text highlight, high-res area capture note (bbox), or page note and prepare Markdown drafts" },
+    { "name": "pdf_edit_note", "description": "Update or permanently delete an existing plugin highlight, area note, or page note and prepare Markdown drafts" },
+    { "name": "pdf_export_notes", "description": "Export Markdown notes (and optionally open Typora/Finder) or export a separate copy with native PDF annotations" }
   ],
   "user_config": {
     "notes_dir": {
       "type": "directory",
       "title": "Notes Directory (Optional)",
-      "description": "Custom folder for synced Markdown reading notes. Defaults to ~/Documents/PDF Notes.",
+      "description": "Custom folder for Markdown reading notes. Defaults to ~/Documents/PDF Notes.",
       "required": false
     },
     "python_path": {

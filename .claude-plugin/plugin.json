@@ -1,7 +1,7 @@
 {
   "name": "pdf-reader",
   "version": "2.0.0",
-  "description": "Pure context supply pdf.js reader & 14-tool MCP server for local PDFs: 1-step area crop, book page offset, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and live Typora sync.",
+  "description": "Pure context supply pdf.js reader & 14-tool MCP server for local PDFs: 1-step area crop, book page offset, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.",
   "author": {
     "name": "Aludel",
     "url": "https://github.com/Aludel"

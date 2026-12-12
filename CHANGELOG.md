@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Added SQLite migration, selectable multi-capture snapshots, host annotation tasks and opt-in direct annotations.
+- Added offline KaTeX, editable annotations and a resizable half-width page and book notes panel.
+- Preserve existing Markdown originals and offer per-book drafts for manual merging.
+- Read cached OCR on mixed pages, reconcile pending Markdown after interruption and protect repeated tray actions.
+
 ## v2.0.0 - 2026-12-06
 
 Pure Context Supply Mode, single pure-stdlib Python storage kernel, 14 MCP tools, academic reading UX, on-demand update checker, and repository PR governance:
