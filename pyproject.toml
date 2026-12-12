@@ -49,7 +49,7 @@ packages = ["antigravity_pdf_reader_assets"]
 py-modules = ["mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_ocr_mac"]
 
 [tool.setuptools.package-data]
-antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "vendor/**/*"]
+antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "modules/*.js", "vendor/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

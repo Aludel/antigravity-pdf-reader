@@ -1,12 +1,13 @@
 /*
- * Classic-script loader for the reader.
+ * Classic-script topological blob: URL loader for the reader.
  *
  * Inside Antigravity the pane is served through the plugin:// proxy and a per-sidecar
  * gateway. The gateway authenticates with a cookie or the pane token, and the proxy
  * drops the cookie for requests that carry an Origin header, which module-script
  * requests always do: `<script type="module">` / `import()` of our files get 401 and
- * the pane stays blank. So fetch the ES module sources with the pane token and import
- * them from blob: URLs, which never touch the network.
+ * the pane stays blank. So fetch all ES module sources with the pane token, rewrite
+ * relative `./xxx.js` imports in strict topological DAG order to blob: URLs, and
+ * import them from blob: URLs so zero native ESM network requests ever happen.
  */
 (function () {
   'use strict';
@@ -16,11 +17,35 @@
     version = new URL(document.currentScript.src).searchParams.get('v') || '';
   } catch (e) {}
 
+  var MODULE_ORDER = [
+    'bus.js',
+    'state.js',
+    'api.js',
+    'md-math.js',
+    'tray.js',
+    'ai-annot.js',
+    'main.js',
+  ];
+
+  function fetchFn() {
+    return window.sidecar && window.sidecar.fetch
+      ? window.sidecar.fetch.bind(window.sidecar)
+      : window.fetch.bind(window);
+  }
+
   function get(path) {
-    var f = window.sidecar && window.sidecar.fetch ? window.sidecar.fetch.bind(window.sidecar) : window.fetch.bind(window);
-    return f(path, { method: 'GET' }).then(function (res) {
+    return fetchFn()(path, { method: 'GET' }).then(function (res) {
       if (!res.ok) throw new Error(path + ' → HTTP ' + res.status);
       return res.text();
+    });
+  }
+
+  function getOptional(path) {
+    return fetchFn()(path, { method: 'GET' }).then(function (res) {
+      if (!res.ok) return null;
+      return res.text();
+    }).catch(function () {
+      return null;
     });
   }
 
@@ -28,12 +53,39 @@
     return URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
   }
 
+  function loadClassicScript(code) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      var u = blobUrl(code);
+      s.src = u;
+      s.onload = function () { URL.revokeObjectURL(u); resolve(); };
+      s.onerror = function (err) { URL.revokeObjectURL(u); reject(err); };
+      document.head.appendChild(s);
+    });
+  }
+
+  function rewriteImports(code, blobMap) {
+    return code
+      .replace(/(from\s+['"])\.\/([A-Za-z0-9_.-]+\.js)(['"])/g, function (m, pre, file, post) {
+        var mapped = blobMap.get(file);
+        return mapped ? pre + mapped + post : m;
+      })
+      .replace(/(import\s+['"])\.\/([A-Za-z0-9_.-]+\.js)(['"])/g, function (m, pre, file, post) {
+        var mapped = blobMap.get(file);
+        return mapped ? pre + mapped + post : m;
+      });
+  }
+
   function report(level, message, stack) {
     try {
-      var f = window.sidecar && window.sidecar.fetch ? window.sidecar.fetch.bind(window.sidecar) : window.fetch.bind(window);
-      f('/api/client-log', {
+      fetchFn()('/api/client-log', {
         method: 'POST',
-        body: JSON.stringify({ level: level, message: String(message).slice(0, 2000), stack: String(stack || '').slice(0, 4000), href: location.href.replace(/token=[^&]+/, 'token=…') }),
+        body: JSON.stringify({
+          level: level,
+          message: String(message).slice(0, 2000),
+          stack: String(stack || '').slice(0, 4000),
+          href: location.href.replace(/token=[^&]+/, 'token=…'),
+        }),
       }).catch(function () {});
     } catch (e) {}
   }
@@ -70,19 +122,45 @@
     report('error', 'unhandledrejection: ' + (r && r.message ? r.message : String(r)), r && r.stack);
   });
 
-  Promise.all([
+  var q = version ? ('?v=' + encodeURIComponent(version)) : '';
+  var fetches = [
     get('/vendor/pdfjs/build/pdf.min.mjs'),
     get('/vendor/pdfjs/web/pdf_viewer.mjs'),
     get('/vendor/pdfjs/build/pdf.worker.min.mjs'),
-    get('/app.js?v=' + encodeURIComponent(version)),
-  ]).then(function (src) {
-    return import(blobUrl(src[0])).then(function (lib) {
-      globalThis.pdfjsLib = lib;
-      return import(blobUrl(src[1]));
-    }).then(function (viewer) {
-      globalThis.pdfjsViewer = viewer;
-      globalThis.__pdfReaderWorkerUrl = blobUrl(src[2]);
-      return import(blobUrl(src[3]));
+    get('/app.js' + q),
+    getOptional('/vendor/katex/katex.min.js'),
+  ].concat(MODULE_ORDER.map(function (name) {
+    return get('/modules/' + name + q);
+  }));
+
+  Promise.all(fetches).then(function (src) {
+    var pdfLibSrc = src[0];
+    var pdfViewerSrc = src[1];
+    var pdfWorkerSrc = src[2];
+    var appSrc = src[3];
+    var katexSrc = src[4];
+    var modSources = src.slice(5);
+
+    var katexReady = katexSrc ? loadClassicScript(katexSrc).catch(function () {}) : Promise.resolve();
+
+    return katexReady.then(function () {
+      var blobMap = new Map();
+      for (var i = 0; i < MODULE_ORDER.length; i++) {
+        var name = MODULE_ORDER[i];
+        var rewritten = rewriteImports(modSources[i], blobMap);
+        blobMap.set(name, blobUrl(rewritten));
+      }
+
+      return import(blobUrl(pdfLibSrc)).then(function (lib) {
+        globalThis.pdfjsLib = lib;
+        return import(blobUrl(pdfViewerSrc));
+      }).then(function (viewer) {
+        globalThis.pdfjsViewer = viewer;
+        globalThis.__pdfReaderWorkerUrl = blobUrl(pdfWorkerSrc);
+        return import(blobMap.get('main.js'));
+      }).then(function () {
+        return import(blobUrl(appSrc));
+      });
     });
   }).catch(showFatal);
 })();

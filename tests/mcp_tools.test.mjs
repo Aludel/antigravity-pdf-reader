@@ -152,7 +152,19 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
   assert.doesNotMatch(html, /id=["']ask-fab["']/, 'index.html must not contain #ask-fab');
   assert.doesNotMatch(html, /id=["']chat-input["']/, 'index.html must not contain #chat-input');
 
-  for (const rel of ['sidecars/reader/main.mjs', 'sidecars/reader/app.js']) {
+  const jsFiles = [
+    'sidecars/reader/main.mjs',
+    'sidecars/reader/loader.js',
+    'sidecars/reader/app.js',
+    'sidecars/reader/modules/bus.js',
+    'sidecars/reader/modules/state.js',
+    'sidecars/reader/modules/api.js',
+    'sidecars/reader/modules/md-math.js',
+    'sidecars/reader/modules/tray.js',
+    'sidecars/reader/modules/ai-annot.js',
+    'sidecars/reader/modules/main.js',
+  ];
+  for (const rel of jsFiles) {
     const chk = spawnSync(process.execPath, ['--check', join(ROOT, rel)], { encoding: 'utf-8', timeout: 8000 });
     assert.equal(chk.status, 0, `node --check failed for ${rel}:\n${chk.stderr}`);
   }
@@ -363,6 +375,84 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.ok(pyData.md.includes('Created via HTTP worker'), 'Markdown must include highlight comment');
     assert.ok(pyData.md.includes('Area note via HTTP worker'), 'Markdown must include area comment');
     assert.ok(pyData.md.includes(byId[areaItem.id].image), 'Markdown must link area capture image');
+
+    // 8. M1 PR #3 HTTP routes: /modules/*, /api/tray/*, /api/ai/*, /api/notes/my/*
+    const modRes = await httpRequest(port, '/modules/main.js', {});
+    assert.equal(modRes.status, 200, 'Expected /modules/main.js to be served');
+    assert.ok(modRes.body.includes('__pdfReaderM1'), 'modules/main.js should register __pdfReaderM1');
+
+    const trayAddRes = await httpRequest(port, '/api/tray/add', headers, {
+      doc: doc.id,
+      item: { page: 1, kind: 'selection', quote: 'Scaled dot-product attention' },
+    });
+    assert.equal(trayAddRes.status, 200, trayAddRes.body);
+    const trayItem = JSON.parse(trayAddRes.body).item;
+    assert.ok(trayItem && trayItem.id.startsWith('tr_'));
+
+    const trayUpdRes = await httpRequest(port, '/api/tray/update', headers, {
+      doc: doc.id,
+      id: trayItem.id,
+      selected: true,
+    });
+    assert.equal(trayUpdRes.status, 200, trayUpdRes.body);
+
+    const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
+      doc: doc.id,
+      prompt: 'Explain attention',
+    });
+    assert.equal(handoffRes.status, 200, handoffRes.body);
+    const handoffData = JSON.parse(handoffRes.body);
+    assert.ok(handoffData.handoff_id && handoffData.handoff_id.startsWith('ho_'));
+
+    const aiCfgRes = await httpRequest(port, '/api/ai/config', headers, {});
+    assert.equal(aiCfgRes.status, 200, aiCfgRes.body);
+    assert.equal(JSON.parse(aiCfgRes.body).ok, true);
+
+    const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
+      doc: doc.id,
+      prompt: 'Summarize this quote',
+      force_mode: 'mcp',
+    });
+    assert.equal(aiAnnRes.status, 200, aiAnnRes.body);
+    const aiAnnData = JSON.parse(aiAnnRes.body);
+    assert.equal(aiAnnData.mode, 'mcp');
+    assert.ok(aiAnnData.task_id && aiAnnData.task_id.startsWith('ai_'));
+
+    const aiStatusRes = await httpRequest(port, '/api/ai/task-status', headers, {
+      task_id: aiAnnData.task_id,
+    });
+    assert.equal(aiStatusRes.status, 200, aiStatusRes.body);
+    assert.equal(JSON.parse(aiStatusRes.body).task.status, 'pending_mcp');
+
+    const aiCancelRes = await httpRequest(port, '/api/ai/task-cancel', headers, {
+      task_id: aiAnnData.task_id,
+    });
+    assert.equal(aiCancelRes.status, 200, aiCancelRes.body);
+    assert.equal(JSON.parse(aiCancelRes.body).cancelled, true);
+
+    const trayClearRes = await httpRequest(port, '/api/tray/clear', headers, { doc: doc.id });
+    assert.equal(trayClearRes.status, 200, trayClearRes.body);
+
+    const myReadRes = await httpRequest(port, '/api/notes/my/read', headers, { doc: doc.id });
+    assert.equal(myReadRes.status, 200, myReadRes.body);
+    const myRead = JSON.parse(myReadRes.body);
+    assert.equal(myRead.ok, true);
+
+    const myWriteRes = await httpRequest(port, '/api/notes/my/write', headers, {
+      doc: doc.id,
+      content: 'My M1 note with $E=mc^2$.',
+      base_mtime_ns: myRead.mtime_ns,
+    });
+    assert.equal(myWriteRes.status, 200, myWriteRes.body);
+    assert.equal(JSON.parse(myWriteRes.body).ok, true);
+
+    const myConfirmRes = await httpRequest(port, '/api/notes/my/confirm', headers, {
+      doc: doc.id,
+      content: 'My M1 note confirmed.',
+      resolution: 'overwrite',
+    });
+    assert.equal(myConfirmRes.status, 200, myConfirmRes.body);
+    assert.equal(JSON.parse(myConfirmRes.body).ok, true);
   } finally {
     if (child && !child.killed) {
       child.kill('SIGTERM');

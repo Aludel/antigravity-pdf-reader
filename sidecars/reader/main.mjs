@@ -83,12 +83,18 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.gif': 'image/gif',
   '.png': 'image/png',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
   '.wasm': 'application/wasm',
   '.txt': 'text/plain; charset=utf-8',
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'main.js'];
 const SERVER_FILES = ['main.mjs'];
+const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
+const activeAiJobs = new Map();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
@@ -138,7 +144,9 @@ function writeJsonAtomic(path, obj) {
 }
 
 function uiVersion() {
-  return UI_FILES.map((f) => statSig(join(__dirname, f))).join('_');
+  const rootSigs = UI_FILES.map((f) => statSig(join(__dirname, f)));
+  const modSigs = MODULE_FILES.map((f) => statSig(join(__dirname, 'modules', f)));
+  return [...rootSigs, ...modSigs].join('_');
 }
 
 function clip(s, n) {
@@ -495,9 +503,12 @@ const app = SidecarApp ? new SidecarApp() : {
 
 app.page('/', () => {
   const v = encodeURIComponent(uiVersion());
-  const html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
+  let html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
     .replace('href="/styles.css"', `href="/styles.css?v=${v}"`)
     .replace('src="/loader.js"', `src="/loader.js?v=${v}"`);
+  if (existsSync(join(__dirname, 'vendor', 'katex', 'katex.min.css'))) {
+    html = html.replace('</head>', `  <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=${v}" />\n</head>`);
+  }
   return new ResponseClass(html, { contentType: MIME['.html'], headers: NO_CACHE });
 });
 
@@ -546,6 +557,13 @@ function registerStaticTree(urlPrefix, dir) {
   }
 }
 registerStaticTree('/vendor', join(__dirname, 'vendor'));
+for (const mf of MODULE_FILES) {
+  const abs = join(__dirname, 'modules', mf);
+  app.page(`/modules/${mf}`, () => {
+    if (!existsSync(abs)) return jsonError(404, `Module not found: ${mf}`);
+    return new ResponseClass(readFileSync(abs), { contentType: MIME['.js'], headers: NO_CACHE });
+  });
+}
 
 function api(urlPath, handler) {
   app.api(urlPath, async (data) => {
@@ -800,6 +818,14 @@ api('/api/poll', async (d) => {
       const res = await worker.call('load_items', { doc: docId });
       out.items = res?.items || [];
     }
+    const traySig = String(sigs?.traySig || '0:0');
+    out.traySig = traySig;
+    out.mdSig = String(sigs?.mdSig || '0:0');
+    out.activeTasks = Array.isArray(sigs?.activeTasks) ? sigs.activeTasks : [];
+    if (d.traySig !== undefined && d.traySig !== traySig) {
+      const tr = await worker.call('tray_list', { doc: docId });
+      out.tray = Array.isArray(tr?.items) ? tr.items : [];
+    }
   }
   return out;
 });
@@ -874,6 +900,10 @@ api('/api/state', async (d) => {
     }
   }
 
+  const trayPrompt = d.tray_prompt !== undefined
+    ? clip(String(d.tray_prompt || ''), 4000)
+    : (prev.doc_id && doc?.id && prev.doc_id === doc.id ? String(prev.tray_prompt || '') : '');
+
   const state = {
     updated_at: localISO(),
     mode: IS_STANDALONE ? 'standalone' : 'sidecar',
@@ -888,6 +918,7 @@ api('/api/state', async (d) => {
     visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
     selection: sel,
     active_context: activeContext,
+    tray_prompt: trayPrompt,
   };
   writeJsonAtomic(STATE_FILE, state);
   return { ok: true, active_context: activeContext };
@@ -1093,6 +1124,371 @@ api('/api/reveal', async (d) => {
     ? await openPathDefault(doc.path)
     : await openPathDefault(doc.path, { reveal: true });
   return { ok: res.ok, error: res.ok ? undefined : res.stderr.trim() };
+});
+
+// --- M1 Capture Tray APIs ---
+
+api('/api/tray/list', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('tray_list', {
+    doc: doc.id,
+    selected_only: Boolean(d.selected_only),
+  });
+  return { ok: true, items: Array.isArray(res?.items) ? res.items : [], sig: String(res?.sig || '0:0') };
+});
+
+api('/api/tray/add', async (d) => {
+  const doc = await requireDoc(d.doc);
+  let imageBase64 = d.image_base64 || d.image_data_url || '';
+  if (imageBase64) {
+    const pngBuf = decodePngDataUrl(imageBase64);
+    imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
+  }
+  const res = await worker.call('tray_add', {
+    doc: doc.id,
+    page: parseInt(d.page, 10) || 1,
+    kind: String(d.kind || 'area'),
+    quote: String(d.quote || ''),
+    ...(d.bbox !== undefined ? { bbox: d.bbox } : {}),
+    ...(imageBase64 ? { image_base64: imageBase64 } : {}),
+  });
+  return {
+    ok: true,
+    item: res?.item || null,
+    items: Array.isArray(res?.items) ? res.items : [],
+    sig: String(res?.sig || '0:0'),
+  };
+});
+
+api('/api/tray/update', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const params = { doc: doc.id, id: String(d.id || '') };
+  if (d.selected !== undefined) params.selected = Boolean(d.selected);
+  if (d.sort_order !== undefined && d.sort_order !== null) params.sort_order = parseInt(d.sort_order, 10);
+  const res = await worker.call('tray_update', params);
+  return { ok: true, item: res?.item || null, sig: String(res?.sig || '0:0') };
+});
+
+api('/api/tray/remove', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('tray_remove', { doc: doc.id, id: String(d.id || '') });
+  return { ok: Boolean(res?.ok), sig: String(res?.sig || '0:0') };
+});
+
+api('/api/tray/clear', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('tray_clear', {
+    doc: doc.id,
+    only_selected: Boolean(d.only_selected),
+  });
+  return { ok: true, removed: Number(res?.removed || 0), sig: String(res?.sig || '0:0') };
+});
+
+api('/api/tray/handoff', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('tray_handoff', {
+    doc: doc.id,
+    prompt: String(d.prompt || ''),
+    ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
+    ...(d.ttl_seconds ? { ttl_seconds: parseInt(d.ttl_seconds, 10) } : {}),
+  });
+  return {
+    ok: true,
+    handoff_id: String(res?.handoff_id || ''),
+    task: res?.task || null,
+    expires_at: String(res?.expires_at || ''),
+  };
+});
+
+// --- M1 Direct / MCP Dual-Channel AI Annotation APIs ---
+
+function detectDirectAiProvider() {
+  const preferred = String(process.env.PDF_READER_AI_PROVIDER || '').trim().toLowerCase();
+  const geminiKey = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  const anthropicKey = String(process.env.ANTHROPIC_API_KEY || '').trim();
+  const openaiKey = String(process.env.OPENAI_API_KEY || '').trim();
+  const deepseekKey = String(process.env.DEEPSEEK_API_KEY || '').trim();
+  const modelOverride = String(process.env.PDF_READER_AI_MODEL || '').trim();
+
+  const providers = {
+    gemini: geminiKey ? {
+      provider: 'gemini',
+      apiKey: geminiKey,
+      model: modelOverride || 'gemini-2.5-flash',
+    } : null,
+    anthropic: anthropicKey ? {
+      provider: 'anthropic',
+      apiKey: anthropicKey,
+      model: modelOverride || 'claude-sonnet-4-20250514',
+    } : null,
+    openai: (openaiKey || deepseekKey) ? {
+      provider: openaiKey ? 'openai' : 'deepseek',
+      apiKey: openaiKey || deepseekKey,
+      baseUrl: String(process.env.OPENAI_BASE_URL || (openaiKey ? 'https://api.openai.com/v1' : 'https://api.deepseek.com/v1')).replace(/\/+$/, ''),
+      model: modelOverride || (openaiKey ? 'gpt-4o-mini' : 'deepseek-chat'),
+    } : null,
+  };
+
+  if (preferred && providers[preferred]) return providers[preferred];
+  if (preferred === 'deepseek' && providers.openai) return providers.openai;
+  return providers.gemini || providers.anthropic || providers.openai || null;
+}
+
+function loadTaskImagesBase64(task) {
+  const snap = task?.snapshot && typeof task.snapshot === 'object' ? task.snapshot : {};
+  const items = Array.isArray(snap.tray_items) ? snap.tray_items : [];
+  const images = [];
+  for (const it of items) {
+    if (images.length >= 8) break;
+    const rel = String(it?.image_rel || '').trim();
+    if (!rel) continue;
+    const abs = resolveCapturePath(rel);
+    if (!abs || !existsSync(abs)) continue;
+    try {
+      images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
+    } catch {}
+  }
+  return images;
+}
+
+function buildDirectAiPrompt(task) {
+  const snap = task?.snapshot && typeof task.snapshot === 'object' ? task.snapshot : {};
+  const items = Array.isArray(snap.tray_items) ? snap.tray_items : [];
+  const parts = [
+    'You are an expert academic reading assistant writing a concise, high-signal PDF annotation note in Markdown (with LaTeX math using $...$ or $$...$$ when helpful).',
+    `Document: ${snap.doc_name || task.doc_id}`,
+  ];
+  if (items.length) {
+    parts.push('Selected captures / excerpts:');
+    items.forEach((it, idx) => {
+      const pageLbl = it.book_page ? `p.${it.page} (book p.${it.book_page})` : `p.${it.page}`;
+      parts.push(`[${idx + 1}] (${pageLbl}, ${it.kind}) ${it.quote || '(cropped region image attached)'}`);
+    });
+  } else if (task.anchor_quote) {
+    parts.push(`Selected quote (p.${task.anchor_page || 1}): ${task.anchor_quote}`);
+  }
+  const userPrompt = String(task.prompt || '').trim();
+  if (userPrompt) parts.push(`User request: ${userPrompt}`);
+  else parts.push('User request: Explain the key idea, formula, or figure clearly and concisely.');
+  parts.push('Reply directly with the Markdown annotation body (no meta-commentary).');
+  return parts.join('\n\n');
+}
+
+async function callDirectAiProvider(cfg, promptText, images, signal) {
+  if (cfg.provider === 'gemini') {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    const parts = [{ text: promptText }];
+    for (const img of images) {
+      parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
+    }
+    const res = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
+    });
+    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+    const data = await res.json();
+    const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('').trim();
+    if (!text) throw new Error('Gemini returned empty response');
+    return text;
+  }
+  if (cfg.provider === 'anthropic') {
+    const content = [{ type: 'text', text: promptText }];
+    for (const img of images) {
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
+    }
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      signal,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': cfg.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      body: JSON.stringify({ model: cfg.model, max_tokens: 2048, messages: [{ role: 'user', content }] }),
+    });
+    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+    const data = await res.json();
+    const text = (data?.content || []).filter((b) => b?.type === 'text').map((b) => b.text).join('').trim();
+    if (!text) throw new Error('Anthropic returned empty response');
+    return text;
+  }
+  const content = [{ type: 'text', text: promptText }];
+  for (const img of images) {
+    content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
+  }
+  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    signal,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiKey}`,
+    },
+    body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content }] }),
+  });
+  if (!res.ok) throw new Error(`${cfg.provider} API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+  const data = await res.json();
+  const text = String(data?.choices?.[0]?.message?.content || '').trim();
+  if (!text) throw new Error(`${cfg.provider} returned empty response`);
+  return text;
+}
+
+function runDirectAiJob(task, cfg) {
+  const taskId = task.id;
+  const controller = new AbortController();
+  const timeoutTimer = setTimeout(() => controller.abort(new Error('AI request timed out (90s)')), 90000);
+  let currentStage = 'thinking';
+  const renewTimer = setInterval(() => {
+    worker.call('ai_task_update', {
+      id: taskId,
+      owner_id: GATEWAY_OWNER_ID,
+      expected_status: currentStage,
+      stage: currentStage,
+      lease_seconds: 90,
+    }).catch(() => {});
+  }, 30000);
+  renewTimer.unref?.();
+  activeAiJobs.set(taskId, { controller, renewTimer, timeoutTimer });
+
+  (async () => {
+    try {
+      await worker.call('ai_task_update', {
+        id: taskId,
+        owner_id: GATEWAY_OWNER_ID,
+        expected_status: 'thinking',
+        stage: 'streaming',
+        lease_seconds: 90,
+      });
+      currentStage = 'streaming';
+      const promptText = buildDirectAiPrompt(task);
+      const images = loadTaskImagesBase64(task);
+      const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal);
+      if (controller.signal.aborted) return;
+      await worker.call('ai_task_update', {
+        id: taskId,
+        owner_id: GATEWAY_OWNER_ID,
+        expected_status: 'streaming',
+        stage: 'writing',
+        lease_seconds: 90,
+      });
+      currentStage = 'writing';
+      await worker.call('ai_task_complete', {
+        id: taskId,
+        comment: answer,
+        owner_id: GATEWAY_OWNER_ID,
+        author: 'ai_direct',
+      });
+    } catch (err) {
+      if (controller.signal.aborted && String(controller.signal.reason || '') === 'user_cancelled') return;
+      const msg = err?.message || String(err || 'AI annotation failed');
+      await worker.call('ai_task_fail', {
+        id: taskId,
+        owner_id: GATEWAY_OWNER_ID,
+        error_msg: clip(msg, 600),
+      }).catch(() => {});
+    } finally {
+      clearTimeout(timeoutTimer);
+      clearInterval(renewTimer);
+      activeAiJobs.delete(taskId);
+    }
+  })();
+}
+
+api('/api/ai/config', () => {
+  const cfg = detectDirectAiProvider();
+  return {
+    ok: true,
+    directAvailable: Boolean(cfg),
+    provider: cfg ? cfg.provider : null,
+    model: cfg ? cfg.model : null,
+    maxImages: 8,
+  };
+});
+
+api('/api/ai/annotate', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const cfg = detectDirectAiProvider();
+  const requestedMode = String(d.execution_mode || '').trim().toLowerCase();
+  const executionMode = (requestedMode === 'mcp' || !cfg) ? 'mcp' : 'direct';
+  const res = await worker.call('ai_task_create', {
+    doc: doc.id,
+    execution_mode: executionMode,
+    target_mode: 'pdf_annotation',
+    prompt: String(d.prompt || ''),
+    ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
+    anchor_page: parseInt(d.anchor_page, 10) || 0,
+    ...(d.anchor_bbox !== undefined ? { anchor_bbox: d.anchor_bbox } : {}),
+    anchor_quote: String(d.anchor_quote || ''),
+    ...(executionMode === 'direct' ? { owner_id: GATEWAY_OWNER_ID, lease_seconds: 90 } : {}),
+  });
+  const task = res?.task || null;
+  if (executionMode === 'direct' && task && cfg) {
+    runDirectAiJob(task, cfg);
+  }
+  return {
+    ok: true,
+    task,
+    execution_mode: executionMode,
+    provider: executionMode === 'direct' && cfg ? cfg.provider : null,
+    model: executionMode === 'direct' && cfg ? cfg.model : null,
+  };
+});
+
+api('/api/ai/task-status', async (d) => {
+  if (d.id) {
+    const res = await worker.call('ai_task_get', { id: String(d.id) });
+    return { ok: true, task: res?.task || null };
+  }
+  const res = await worker.call('ai_task_list', {
+    doc: String(d.doc || ''),
+    active_only: d.active_only !== false,
+    target_mode: String(d.target_mode || 'pdf_annotation'),
+  });
+  return { ok: true, tasks: Array.isArray(res?.tasks) ? res.tasks : [] };
+});
+
+api('/api/ai/task-cancel', async (d) => {
+  const id = String(d.id || '').trim();
+  if (!id) throw new Error('Missing task id');
+  const job = activeAiJobs.get(id);
+  if (job) {
+    clearTimeout(job.timeoutTimer);
+    clearInterval(job.renewTimer);
+    job.controller.abort('user_cancelled');
+    activeAiJobs.delete(id);
+  }
+  const res = await worker.call('ai_task_cancel', { id });
+  return { ok: true, task: res?.task || null, already_terminal: Boolean(res?.already_terminal) };
+});
+
+// --- M1 Markdown My Notes Sync APIs ---
+
+api('/api/notes/my/read', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('notes_my_read', { doc: doc.id });
+  return { ok: true, ...(res || {}) };
+});
+
+api('/api/notes/my/write', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('notes_my_write', {
+    doc: doc.id,
+    my_notes: String(d.my_notes ?? ''),
+    base_my_notes_version: String(d.base_my_notes_version || ''),
+    expected_draft_version: parseInt(d.expected_draft_version, 10) || 0,
+  });
+  return res || { ok: false, error: 'Empty notes_my_write response' };
+});
+
+api('/api/notes/my/confirm', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('notes_my_confirm', {
+    doc: doc.id,
+    expected_draft_version: parseInt(d.expected_draft_version, 10) || 0,
+    expected_merged_md_hash: String(d.expected_merged_md_hash || ''),
+  });
+  return res || { ok: false, error: 'Empty notes_my_confirm response' };
 });
 
 // ---------------------------------------------------------------------------

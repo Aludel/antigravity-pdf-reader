@@ -78,6 +78,7 @@ const I18N = {
     noteBtn: '批注',
     pinBtn: '📌 引用提问',
     areaPinBtn: '📌 设为提问上下文',
+    addTrayBtn: '＋ 托盘',
     copyBtn: '复制',
     copyImgBtn: '复制图片',
     copied: '已复制',
@@ -212,6 +213,7 @@ const I18N = {
     noteBtn: 'Note',
     pinBtn: '📌 Pin Context',
     areaPinBtn: '📌 Pin Context',
+    addTrayBtn: '＋ Tray',
     copyBtn: 'Copy',
     copyImgBtn: 'Copy Image',
     copied: 'Copied',
@@ -535,11 +537,13 @@ function applyI18n() {
   $('drawer-add-note').textContent = t.addNoteChip;
   $('sel-comment').textContent = t.noteBtn;
   $('sel-pin').textContent = t.pinBtn;
+  if ($('sel-tray')) $('sel-tray').textContent = t.addTrayBtn;
   $('sel-copy').textContent = t.copyBtn;
   $('sel-followup-label').textContent = t.highlighted;
   $('sel-followup-comment').textContent = t.addComment;
   $('sel-followup-undo').textContent = t.undo;
   $('area-pin').textContent = t.areaPinBtn;
+  if ($('area-tray')) $('area-tray').textContent = t.addTrayBtn;
   $('area-copy').textContent = t.copyImgBtn;
   $('pop-pin').textContent = t.pinCtx;
   $('pop-copy').textContent = t.copyBtn;
@@ -577,6 +581,7 @@ function applyI18n() {
   updateNavHistoryUI();
   renderContextChip();
   if (drawerOpen()) renderDrawer();
+  window.__pdfReaderM1?.onLangChanged?.(S.lang);
 }
 
 // ---------------------------------------------------------------------------
@@ -784,6 +789,7 @@ eventBus.on('pagechanging', ({ pageNumber }) => {
   updatePageUI();
   reportState();
   saveLastPage();
+  window.__pdfReaderM1?.onPageChanged?.(S.page);
 });
 
 eventBus.on('scalechanging', ({ scale, presetValue }) => {
@@ -1322,6 +1328,7 @@ async function openDoc(doc, { page = 0 } = {}) {
   hideEmpty();
   hideLoading();
   updateDocUI();
+  window.__pdfReaderM1?.onDocOpened?.(S.doc);
   container.focus({ preventScroll: true });
 
   try {
@@ -2333,6 +2340,16 @@ $('area-toolbar').addEventListener('click', async (e) => {
     });
     return;
   }
+  if (act === 'tray') {
+    cancelAreaDraft();
+    window.__pdfReaderM1?.requestAddToTray?.({
+      page: draft.page,
+      kind: 'area',
+      bbox: draft.bbox,
+      image_data_url: draft.dataUrl,
+    });
+    return;
+  }
   if (act === 'copy') {
     cancelAreaDraft();
     await copyPngDataUrl(draft.dataUrl);
@@ -2559,6 +2576,16 @@ $('sel-toolbar').addEventListener('click', async (e) => {
     window.getSelection()?.removeAllRanges();
     hideSelToolbar();
     await setActiveContext({ kind: 'selection', page: q.page, quote: q.quote });
+  }
+  if (act === 'tray') {
+    window.getSelection()?.removeAllRanges();
+    hideSelToolbar();
+    window.__pdfReaderM1?.requestAddToTray?.({
+      page: q.page,
+      kind: 'selection',
+      quote: q.quote,
+      bbox: q.rects?.[0] || null,
+    });
   }
 });
 
@@ -2960,6 +2987,7 @@ function parseList(lines, start) {
 }
 
 function renderMd(src) {
+  if (window.__pdfReaderM1?.renderMdMath) return window.__pdfReaderM1.renderMdMath(src);
   const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
   let html = '';
   let i = 0;
@@ -3110,7 +3138,9 @@ function noteCard(it) {
       card.append(shot);
     }
     const commentText = it.comment || '';
-    const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || (isNative ? '' : T().addCommentHint));
+    const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
+    if (commentText) cm.innerHTML = renderMd(commentText);
+    else cm.textContent = isNative ? '' : T().addCommentHint;
     if (!isNative) {
       cm.addEventListener('click', () => {
         const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
@@ -3135,7 +3165,9 @@ function noteCard(it) {
     }
     const commentText = it.comment || '';
     if (commentText || !isNative) {
-      const cm = el('div', `card-comment${commentText ? '' : ' placeholder'}${isNative ? ' readonly' : ''}`, commentText || ((it.kind === 'note' || it.kind === 'ai_note') ? '' : T().addCommentHint));
+      const cm = el('div', `card-comment${commentText ? ' md' : ' placeholder'}${isNative ? ' readonly' : ''}`);
+      if (commentText) cm.innerHTML = renderMd(commentText);
+      else cm.textContent = (it.kind === 'note' || it.kind === 'ai_note') ? '' : T().addCommentHint;
       if (!isNative) {
         cm.addEventListener('click', () => {
           const ta = inlineEditor(card, it, 'comment', T().commentPlaceholder);
@@ -3696,6 +3728,7 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
     pdf_offset: Number(S.doc?.pdf_offset) || 0,
     visible: S.pdf ? visiblePages() : [],
     selection: lastSelection,
+    ...(window.__pdfReaderM1?.getStateParams?.() || {}),
   };
 
   if (sendActiveContext) {
@@ -3787,7 +3820,7 @@ async function poll() {
   try {
     const { pdf, sig, libSig } = S;
     const docId = S.doc?.id || '';
-    const r = await api('/api/poll', { doc: docId, sig, libSig });
+    const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
       else if (r.uiVersion !== bootUi && !S.popId) {
@@ -3804,6 +3837,7 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    window.__pdfReaderM1?.onPollUpdate?.(r);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
       S.doc = { ...S.doc, ...r.doc };
@@ -3832,6 +3866,24 @@ async function poll() {
 // ---------------------------------------------------------------------------
 
 async function boot() {
+  window.__pdfReaderBridge = {
+    get doc() { return S.doc; },
+    get page() { return S.page; },
+    get lang() { return S.lang; },
+    toast,
+    copyText,
+    refreshItems,
+    goToPage,
+    focusAnnotation(id, page) {
+      const it = itemById(id);
+      if (it) {
+        openDrawer('notes', id);
+        goToItem(it);
+      } else if (page) {
+        goToPage(page);
+      }
+    },
+  };
   loadPrefs();
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);

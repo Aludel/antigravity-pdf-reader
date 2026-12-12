@@ -1,0 +1,355 @@
+/*
+ * Top Multi-Capture Tray (`#capture-tray`).
+ * Sits directly below `#topbar` (height 0 when empty, compact 56px bar when populated, zero topbar jitter).
+ */
+
+import { on, emit } from './bus.js';
+import { M1State, setTray, setTrayPrompt, tr } from './state.js';
+import { trayApi, fetchCaptureObjectUrl } from './api.js';
+
+const thumbCache = new Map();
+let initialized = false;
+let busy = false;
+
+function getBridge() {
+  return window.__pdfReaderBridge || null;
+}
+
+function toast(msg) {
+  const b = getBridge();
+  if (b && typeof b.toast === 'function') b.toast(msg);
+}
+
+function copyText(text) {
+  const b = getBridge();
+  if (b && typeof b.copyText === 'function') return b.copyText(text);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(() => {});
+  }
+  return Promise.resolve();
+}
+
+function revokeUnusedThumbs(items) {
+  const keep = new Set(items.map((it) => it.image_rel).filter(Boolean));
+  for (const [rel, url] of thumbCache.entries()) {
+    if (!keep.has(rel)) {
+      try { URL.revokeObjectURL(url); } catch {}
+      thumbCache.delete(rel);
+    }
+  }
+}
+
+async function ensureThumbUrl(imageRel) {
+  if (!imageRel) return '';
+  if (thumbCache.has(imageRel)) return thumbCache.get(imageRel);
+  const url = await fetchCaptureObjectUrl(imageRel);
+  thumbCache.set(imageRel, url);
+  return url;
+}
+
+function openPreviewModal(item) {
+  const modal = document.getElementById('tray-preview-modal');
+  const title = document.getElementById('tray-preview-title');
+  const img = document.getElementById('tray-preview-img');
+  const quote = document.getElementById('tray-preview-quote');
+  if (!modal) return;
+  if (title) {
+    title.textContent = tr(
+      `Page ${item.page} · ${item.kind === 'area' ? 'Area Capture' : 'Text Excerpt'}`,
+      `第 ${item.page} 页 · ${item.kind === 'area' ? '区域截图' : '文本摘录'}`,
+    );
+  }
+  if (img) {
+    if (item.image_rel) {
+      img.classList.remove('hidden');
+      ensureThumbUrl(item.image_rel).then((u) => { if (u) img.src = u; }).catch(() => {});
+    } else {
+      img.classList.add('hidden');
+      img.removeAttribute('src');
+    }
+  }
+  if (quote) {
+    if (item.quote) {
+      quote.classList.remove('hidden');
+      quote.textContent = item.quote;
+    } else {
+      quote.classList.add('hidden');
+      quote.textContent = '';
+    }
+  }
+  modal.classList.remove('hidden');
+}
+
+function closePreviewModal() {
+  const modal = document.getElementById('tray-preview-modal');
+  if (modal) modal.classList.add('hidden');
+}
+
+export function renderTray() {
+  const root = document.getElementById('capture-tray');
+  const listEl = document.getElementById('tray-cards');
+  const promptInput = document.getElementById('tray-prompt');
+  const btnChat = document.getElementById('tray-send-chat');
+  const btnAi = document.getElementById('tray-ai-note');
+  const btnClear = document.getElementById('tray-clear');
+  if (!root || !listEl) return;
+
+  const items = M1State.trayItems;
+  revokeUnusedThumbs(items);
+
+  if (!items.length) {
+    root.classList.add('tray-empty');
+    document.body.classList.remove('tray-open');
+    listEl.innerHTML = '';
+    return;
+  }
+
+  root.classList.remove('tray-empty');
+  document.body.classList.add('tray-open');
+
+  const selectedItems = items.filter((it) => it.selected !== false);
+  const selectedCount = selectedItems.length;
+  const imgCount = selectedItems.filter((it) => Boolean(it.image_rel)).length;
+
+  listEl.innerHTML = '';
+  for (const item of items) {
+    const card = document.createElement('div');
+    card.className = `tray-card${item.selected === false ? ' unselected' : ''}`;
+    card.dataset.id = item.id;
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'tray-cb';
+    cb.checked = item.selected !== false;
+    cb.title = tr('Include in submission', '勾选参与发送');
+    cb.addEventListener('change', async () => {
+      if (!M1State.doc) return;
+      try {
+        const res = await trayApi.update(M1State.doc.id, item.id, { selected: cb.checked });
+        const next = M1State.trayItems.map((x) => (x.id === item.id ? { ...x, selected: cb.checked } : x));
+        setTray(next, res.sig);
+      } catch (err) {
+        cb.checked = !cb.checked;
+        toast(err.message || String(err));
+      }
+    });
+
+    const thumb = document.createElement('button');
+    thumb.type = 'button';
+    thumb.className = 'tray-thumb';
+    thumb.title = tr('Click to preview', '点击预览大图');
+    thumb.addEventListener('click', () => openPreviewModal(item));
+
+    if (item.image_rel) {
+      const img = document.createElement('img');
+      img.alt = `p.${item.page}`;
+      thumb.appendChild(img);
+      ensureThumbUrl(item.image_rel).then((u) => { if (u) img.src = u; }).catch(() => {});
+    } else {
+      const txt = document.createElement('span');
+      txt.className = 'tray-thumb-text';
+      txt.textContent = (item.quote || 'Text').slice(0, 26);
+      thumb.appendChild(txt);
+    }
+
+    const pg = document.createElement('span');
+    pg.className = 'tray-pg';
+    pg.textContent = `p.${item.page}`;
+    thumb.appendChild(pg);
+
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'tray-rm';
+    rm.textContent = '×';
+    rm.title = tr('Remove', '移除');
+    rm.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!M1State.doc) return;
+      try {
+        const res = await trayApi.remove(M1State.doc.id, item.id);
+        setTray(M1State.trayItems.filter((x) => x.id !== item.id), res.sig);
+      } catch (err) {
+        toast(err.message || String(err));
+      }
+    });
+
+    card.appendChild(cb);
+    card.appendChild(thumb);
+    card.appendChild(rm);
+    listEl.appendChild(card);
+  }
+
+  if (promptInput) {
+    promptInput.placeholder = tr('Ask about selected captures…', '对已选截图提问或写批注要求…');
+    if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
+  }
+
+  if (btnChat) {
+    btnChat.disabled = busy || selectedCount === 0;
+    btnChat.textContent = tr(`Send to Chat (${selectedCount})`, `发给对话 (${selectedCount})`);
+  }
+
+  if (btnAi) {
+    btnAi.disabled = busy || selectedCount === 0;
+    const cfg = M1State.aiConfig;
+    const label = tr('Write AI Note', '写入 AI 批注');
+    btnAi.textContent = label;
+    btnAi.title = cfg.directAvailable
+      ? tr(
+        `Direct AI (${cfg.provider}${cfg.model ? ` / ${cfg.model}` : ''}) · ${imgCount} image(s)`,
+        `直连模式 (${cfg.provider}${cfg.model ? ` / ${cfg.model}` : ''}) · 将发送 ${imgCount} 张截图`,
+      )
+      : tr(
+        'Host MCP mode (queues task for your AI chat agent)',
+        '宿主 MCP 模式（入队等待当前对话 AI 写回批注）',
+      );
+  }
+
+  if (btnClear) {
+    btnClear.disabled = busy;
+    btnClear.title = tr('Clear tray', '清空托盘');
+  }
+}
+
+export async function refreshTray(docId) {
+  if (!docId) {
+    setTray([], '0:0');
+    return;
+  }
+  try {
+    const res = await trayApi.list(docId);
+    if (M1State.doc && M1State.doc.id === docId) {
+      setTray(res.items || [], res.sig || '0:0');
+    }
+  } catch {}
+}
+
+export async function addToTray(payload) {
+  if (!M1State.doc) return null;
+  try {
+    const res = await trayApi.add(M1State.doc.id, payload);
+    setTray(res.items || [], res.sig || '0:0');
+    toast(tr('Added to capture tray', '已加入截图托盘'));
+    return res.item || null;
+  } catch (err) {
+    toast(err.message || String(err));
+    return null;
+  }
+}
+
+async function handleSendToChat() {
+  if (busy || !M1State.doc) return;
+  const selected = M1State.trayItems.filter((it) => it.selected !== false);
+  if (!selected.length) return;
+  const imgCount = selected.filter((it) => Boolean(it.image_rel)).length;
+  if (imgCount > M1State.aiConfig.maxImages) {
+    toast(tr(
+      `At most ${M1State.aiConfig.maxImages} images can be sent at once (currently ${imgCount})`,
+      `单次最多发送 ${M1State.aiConfig.maxImages} 张截图（当前已选 ${imgCount} 张）`,
+    ));
+    return;
+  }
+  busy = true;
+  renderTray();
+  try {
+    const prompt = M1State.trayPrompt.trim();
+    const res = await trayApi.handoff(M1State.doc.id, prompt, selected.map((it) => it.id));
+    const handoffId = res.handoff_id;
+    const hint = prompt
+      ? `${prompt}\n\n[pdf_current handoff_id="${handoffId}"]`
+      : tr(
+        `Please review my ${selected.length} PDF capture(s) using pdf_current(handoff_id="${handoffId}").`,
+        `请调用 pdf_current(handoff_id="${handoffId}") 查看我刚截取的 ${selected.length} 处 PDF 内容并解答。`,
+      );
+    await copyText(hint);
+    toast(tr(
+      `Ready for chat (${selected.length} items) — handoff prompt copied`,
+      `已生成对话快照（${selected.length} 项），提示词已复制，直接粘贴到对话即可`,
+    ));
+  } catch (err) {
+    toast(err.message || String(err));
+  } finally {
+    busy = false;
+    renderTray();
+  }
+}
+
+async function handleWriteAiNote() {
+  if (busy || !M1State.doc) return;
+  const selected = M1State.trayItems.filter((it) => it.selected !== false);
+  if (!selected.length) return;
+  const imgCount = selected.filter((it) => Boolean(it.image_rel)).length;
+  if (imgCount > M1State.aiConfig.maxImages) {
+    toast(tr(
+      `At most ${M1State.aiConfig.maxImages} images can be sent at once (currently ${imgCount})`,
+      `单次最多发送 ${M1State.aiConfig.maxImages} 张截图（当前已选 ${imgCount} 张）`,
+    ));
+    return;
+  }
+  emit('ai:start-task', {
+    docId: M1State.doc.id,
+    prompt: M1State.trayPrompt.trim(),
+    trayIds: selected.map((it) => it.id),
+    anchorPage: selected[0].page || M1State.page,
+    anchorBbox: selected[0].bbox || undefined,
+    anchorQuote: selected[0].quote || '',
+  });
+}
+
+async function handleClearTray() {
+  if (busy || !M1State.doc) return;
+  busy = true;
+  renderTray();
+  try {
+    const res = await trayApi.clear(M1State.doc.id, false);
+    setTray([], res.sig || '0:0');
+    setTrayPrompt('');
+  } catch (err) {
+    toast(err.message || String(err));
+  } finally {
+    busy = false;
+    renderTray();
+  }
+}
+
+export function initTray() {
+  if (initialized) return;
+  initialized = true;
+
+  const promptInput = document.getElementById('tray-prompt');
+  const btnChat = document.getElementById('tray-send-chat');
+  const btnAi = document.getElementById('tray-ai-note');
+  const btnClear = document.getElementById('tray-clear');
+  const btnPreviewClose = document.getElementById('tray-preview-close');
+  const previewModal = document.getElementById('tray-preview-modal');
+
+  if (promptInput) {
+    promptInput.addEventListener('input', () => setTrayPrompt(promptInput.value));
+    promptInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleWriteAiNote();
+      }
+    });
+  }
+  if (btnChat) btnChat.addEventListener('click', handleSendToChat);
+  if (btnAi) btnAi.addEventListener('click', handleWriteAiNote);
+  if (btnClear) btnClear.addEventListener('click', handleClearTray);
+  if (btnPreviewClose) btnPreviewClose.addEventListener('click', closePreviewModal);
+  if (previewModal) {
+    previewModal.addEventListener('click', (e) => {
+      if (e.target === previewModal) closePreviewModal();
+    });
+  }
+
+  on('state:tray', renderTray);
+  on('state:lang', renderTray);
+  on('state:ai-config', renderTray);
+  on('state:doc', ({ doc, changed }) => {
+    renderTray();
+    if (changed && doc && doc.id) refreshTray(doc.id);
+  });
+  on('tray:add-request', (payload) => addToTray(payload));
+
+  renderTray();
+}
