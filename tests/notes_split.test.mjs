@@ -1,0 +1,209 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate as tick } from 'node:timers/promises';
+import { notesMyApi } from '../sidecars/reader/modules/api.js';
+import { M1State, setDoc, setPage } from '../sidecars/reader/modules/state.js';
+import {
+  initNotesSplit, openNotesSplit, flushNotes, onMdSigChanged, onItemsChanged,
+} from '../sidecars/reader/modules/notes-split.js';
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+// Exercise the real state bus, editor events and asynchronous persistence code.
+function element() {
+  const classes = new Set();
+  const handlers = {};
+  return {
+    classList: {
+      add: name => classes.add(name),
+      remove: name => classes.delete(name),
+      toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
+      contains: name => classes.has(name),
+    },
+    style: { setProperty() {} }, focus() {}, setAttribute() {},
+    replaceChildren(...children) { this.children = children; },
+    addEventListener(type, fn) { handlers[type] = fn; },
+    fire(type = 'click') { return handlers[type]({ target: this }); },
+  };
+}
+
+const ids = ['stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
+  'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
+  'ns-mode-overview', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
+const ui = Object.fromEntries(ids.map(id => [id, element()]));
+globalThis.document = { getElementById: id => ui[id], createElement: element };
+globalThis.requestAnimationFrame = fn => fn();
+const bridge = { items: [] };
+globalThis.window = { __pdfReaderBridge: bridge };
+const editor = ui['ns-textarea'];
+const status = () => ui['ns-status-badge'].textContent;
+const type = value => {
+  editor.value = value;
+  editor.fire('input');
+};
+const note = (id, comment, page = 1) => ({ id, comment, page, kind: 'note' });
+initNotesSplit();
+
+test('slow first insert, newer edits and competing tab clicks share one save', async () => {
+  setDoc({ id: 'a' });
+  openNotesSplit();
+  const first = deferred();
+  const calls = [];
+  bridge.saveItem = async item => {
+    calls.push(item);
+    if (calls.length === 1) await first.promise;
+    bridge.items = [{ ...item, id: 'created' }];
+    return bridge.items[0];
+  };
+  type('one');
+  const switching = ui['ns-tab-book'].fire();
+  type('two');
+  const saving = flushNotes();
+  await ui['ns-tab-page'].fire();
+  assert.equal(calls.length, 1);
+  first.resolve();
+  await switching;
+  assert.equal(await saving, true);
+  assert.deepEqual(calls[1], note('created', 'two'));
+  assert.equal(editor.value, 'two');
+  assert.equal(ui['ns-tab-page'].classList.contains('active'), true);
+});
+
+test('failed deletion blocks tab, export and navigation until retry on the original page', async () => {
+  setPage(1);
+  openNotesSplit();
+  bridge.items = [note('a', 'first'), note('b', 'second'), note('c', 'third', 2)];
+  setDoc({ id: 'b' });
+  const picker = ui['ns-page-note'];
+  assert.equal(picker.children.length, 2);
+  picker.value = 'b';
+  picker.fire('change');
+  await tick();
+  assert.equal(editor.value, 'second');
+  const deletes = [];
+  bridge.deleteItems = async ids => { deletes.push(ids); return false; };
+  let exports = 0;
+  bridge.exportNotes = () => exports++;
+  type('');
+  await ui['ns-tab-book'].fire();
+  await ui['ns-typora'].fire();
+  setPage(2);
+  assert.equal(await flushNotes(), false);
+  onItemsChanged();
+  assert.equal(status(), 'Save failed');
+  assert.equal(exports, 0);
+  assert.equal(editor.value, '');
+  bridge.deleteItems = async ids => { deletes.push(ids); return true; };
+  assert.equal(await flushNotes(), true);
+  assert.ok(deletes.length >= 3);
+  for (const ids of deletes) assert.deepEqual(ids, ['b']);
+  assert.equal(editor.value, 'third');
+});
+
+test('book read locks input, page changes preserve debounce and writes use fresh versions', { timeout: 5000 }, async () => {
+  openNotesSplit();
+  setPage(1);
+  setDoc({ id: 'book' });
+  const read = deferred();
+  notesMyApi.read = () => read.promise;
+  const switching = ui['ns-tab-book'].fire();
+  await tick();
+  assert.equal(editor.disabled, true);
+  read.resolve({ my_notes: 'old', my_notes_version: 'v0', draft_version: 0 });
+  await switching;
+  assert.equal(editor.disabled, false);
+  const calls = [];
+  const first = deferred();
+  const started = deferred();
+  notesMyApi.write = async (...args) => {
+    calls.push(args);
+    started.resolve();
+    if (calls.length === 1) await first.promise;
+    const n = calls.length;
+    return { my_notes_version: 'v' + n, draft_version: n, md_sig: n + ':1' };
+  };
+  type('one');
+  setPage(3);
+  await started.promise;
+  type('two');
+  const pending = flushNotes();
+  first.resolve();
+  assert.equal(await pending, true);
+  assert.deepEqual(calls, [['book', 'one', 'v0', 0], ['book', 'two', 'v1', 1]]);
+  assert.equal(M1State.mdSig, '2:1');
+  assert.equal(status(), 'File synced');
+  assert.ok(ui['ns-confirm-btn'].classList.contains('hidden'));
+  notesMyApi.read = async () => ({ my_notes: 'two', my_notes_version: 'v2', draft_version: 2 });
+  await onMdSigChanged('2:1');
+  assert.equal(status(), 'File synced');
+});
+
+test('conflict blocks overview, export and document replacement until explicitly resolved', async () => {
+  let exports = 0;
+  bridge.exportNotes = () => exports++;
+  notesMyApi.read = async () => ({ my_notes: 'disk', my_notes_version: 'v3', draft_version: 3 });
+  setDoc({ id: 'conflict' });
+  await ui['ns-tab-book'].fire();
+  notesMyApi.write = async () => ({ conflict: true, reason: 'external_modified' });
+  type('mine');
+  await ui['ns-mode-overview'].fire();
+  await ui['ns-typora'].fire();
+  assert.equal(await flushNotes(), false);
+  assert.equal(exports, 0);
+  assert.equal(status(), 'Sync conflict');
+  assert.equal(editor.value, 'mine');
+  assert.ok(!ui['ns-mode-overview'].classList.contains('active'));
+  ui['ns-conflict-reload'].fire();
+  await tick();
+  assert.equal(editor.value, 'disk');
+  assert.equal(await flushNotes(), true);
+});
+
+test('repeated draft confirmation runs once and restores the confirmed disk text', async () => {
+  notesMyApi.read = async () => ({
+    my_notes: 'file', draft_path: 'draft.md', draft_text: 'draft', draft_version: 4,
+    my_notes_version: 'v4', merged_md_hash: 'hash',
+  });
+  setDoc({ id: 'draft' });
+  await ui['ns-tab-book'].fire();
+  assert.equal(editor.value, 'draft');
+  let calls = 0;
+  const confirm = deferred();
+  notesMyApi.confirm = () => { calls++; return confirm.promise; };
+  const button = ui['ns-confirm-btn'];
+  button.fire();
+  button.fire();
+  confirm.resolve({ draft_version: 5 });
+  assert.equal(await flushNotes(), true);
+  button.fire();
+  assert.equal(calls, 1);
+  assert.equal(editor.value, 'file');
+  assert.ok(button.classList.contains('hidden'));
+});
+
+test('failed page upsert preserves the text until a retry follows the latest PDF page', async () => {
+  setDoc({ id: 'retry' });
+  setPage(1);
+  bridge.items = [note('last', 'final page', 4)];
+  openNotesSplit();
+  await ui['ns-tab-page'].fire();
+  bridge.saveItem = async () => { throw new Error('offline'); };
+  type('pending');
+  setPage(2);
+  setPage(4);
+  assert.equal(await flushNotes(), false);
+  assert.equal(editor.value, 'pending');
+  assert.equal(ui['ns-tab-page'].textContent, 'Page 1');
+  let payload;
+  bridge.saveItem = async item => {
+    payload = item;
+    return { ...item, id: 'new' };
+  };
+  assert.equal(await flushNotes(), true);
+  assert.deepEqual(payload, { kind: 'note', page: 1, comment: 'pending' });
+  assert.equal(editor.value, 'final page');
+});

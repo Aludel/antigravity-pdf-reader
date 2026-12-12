@@ -151,6 +151,8 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
   assert.doesNotMatch(html, /id=["']composer["']/, 'index.html must not contain #composer');
   assert.doesNotMatch(html, /id=["']ask-fab["']/, 'index.html must not contain #ask-fab');
   assert.doesNotMatch(html, /id=["']chat-input["']/, 'index.html must not contain #chat-input');
+  assert.match(html, /id=["']notes-split["']/, 'index.html must contain #notes-split');
+  assert.match(html, /id=["']split-resizer["']/, 'index.html must contain #split-resizer');
 
   const jsFiles = [
     'sidecars/reader/main.mjs',
@@ -162,6 +164,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
     'sidecars/reader/modules/md-math.js',
     'sidecars/reader/modules/tray.js',
     'sidecars/reader/modules/ai-annot.js',
+    'sidecars/reader/modules/notes-split.js',
     'sidecars/reader/modules/main.js',
   ];
   for (const rel of jsFiles) {

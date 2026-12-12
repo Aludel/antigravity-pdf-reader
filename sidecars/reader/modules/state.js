@@ -27,6 +27,7 @@ export function setDoc(doc) {
   const nextId = doc ? doc.id : '';
   M1State.doc = doc || null;
   if (prevId !== nextId) {
+    M1State.mdSig = '0:0';
     M1State.trayItems = [];
     M1State.traySig = '0:0';
     M1State.trayPrompt = '';
@@ -37,7 +38,9 @@ export function setDoc(doc) {
 }
 
 export function setPage(page) {
+  const prev = M1State.page;
   M1State.page = Number(page) || 1;
+  emit('state:page', { page: M1State.page, changed: prev !== M1State.page });
 }
 
 export function setLang(lang) {
