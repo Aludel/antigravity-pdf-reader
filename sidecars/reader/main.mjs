@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'knowledge.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -1027,6 +1027,11 @@ api('/api/doc/meta', async (d) => {
   });
   const doc = cacheDoc(res?.doc);
   return { ok: Boolean(doc), doc: publicDoc(doc) };
+});
+
+api('/api/book-index', async (d) => {
+  const doc = await requireDoc(d.doc);
+  return worker.call('book_index', { ...d, doc: doc.id }, 60000);
 });
 
 api('/api/knowledge', async (d) => {

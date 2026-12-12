@@ -46,7 +46,7 @@ Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
 [tool.setuptools]
 package-dir = { "" = "server", antigravity_pdf_reader_assets = "sidecars/reader" }
 packages = ["antigravity_pdf_reader_assets"]
-py-modules = ["mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_ocr_mac"]
+py-modules = ["mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_index", "pdf_ocr_mac"]
 
 [tool.setuptools.package-data]
 antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "modules/*.js", "vendor/**/*"]

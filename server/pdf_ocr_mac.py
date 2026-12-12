@@ -225,7 +225,10 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
     path = str(doc.get("path") or "")
     if not path or not os.path.exists(path):
         raise PdfError(f"PDF file not found on disk: {path}")
+    before = os.stat(path)
     fp = pdf_store.fingerprint(path)
+    if doc.get("fp") and doc["fp"] != fp:
+        raise PdfError("Document changed before OCR. Reopen the PDF.")
     clean_lang = ",".join(s.strip() for s in str(lang or "zh-Hans,en-US").split(",") if s.strip()) or "zh-Hans,en-US"
 
     results: dict[int, dict[str, Any]] = {}
@@ -246,6 +249,9 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
                 "at": pdf_store.local_iso(),
             }
 
+    after = os.stat(path)
+    if not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns or before.st_size != after.st_size:
+        raise PdfError("Document changed during OCR. Reopen the PDF.")
     cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, results)
 
     return {

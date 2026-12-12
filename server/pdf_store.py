@@ -665,6 +665,8 @@ def forget_doc(doc_id: str) -> bool:
                 "INSERT OR REPLACE INTO forgotten_documents(id, fp, md_name, pdf_offset) VALUES (?, ?, ?, ?)",
                 (did, fp, doc.get("md_name"), get_pdf_offset(doc)),
             )
+            conn.execute("DELETE FROM index_pages WHERE doc_id = ?", (did,))
+            conn.execute("DELETE FROM index_jobs WHERE doc_id = ?", (did,))
             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
@@ -2550,12 +2552,20 @@ def _require_doc(doc_id: str) -> dict:
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
 
+    if method == "book_index":
+        import pdf_index
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or doc["fp"] != p.get("fp"):
+            raise PdfError("Document changed. Reopen the PDF.")
+        with contextlib.closing(_open_rw()) as conn:
+            return pdf_index.request(conn, doc, p)
+
     if method == "knowledge":
         import pdf_knowledge
         doc = _require_doc(str(p.get("doc") or ""))
         if not doc.get("fp") or p.get("fp") != doc["fp"] or fingerprint(doc["path"]) != doc["fp"]:
             raise PdfError("Document changed. Reopen the PDF.")
-        if p.get("op") in ("add", "edit") and p.get("origin") != "supplement":
+        if (p.get("op") in ("pin", "unpin") or (p.get("op") in ("add", "edit") and p.get("origin") != "supplement")):
             p["page"] = _validate_doc_page(doc, p.get("page"))
         if p.get("bbox") is not None:
             rects = clean_rects([p["bbox"]])

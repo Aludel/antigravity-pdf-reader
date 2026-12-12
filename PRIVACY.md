@@ -16,7 +16,7 @@
 All files read or created by the plugin remain strictly on your local filesystem under your user account:
 
 - **Source PDFs:** Opened in-place from the local file paths you specify; original PDF files are never modified.
-- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside the SQLite database `.pdfnotes/knowledge.db`, captures and working drafts. The database also stores tray selections, task snapshots, results and per-edition knowledge cards, evidence, links and study progress. Knowledge map actions stay local.
+- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside the SQLite database `.pdfnotes/knowledge.db`, captures and working drafts. The database also stores tray selections, task snapshots, results and per-edition knowledge cards, evidence, links and study progress. Initializing a book stores extracted page text, progress and review choices in the local database. Removing a book from the library clears its text index and job, retaining saved notes, cards, evidence and review choices. Indexing stays local. OCR runs on demand.
 - **Runtime State:** Ephemeral viewer state (`state.json`, `open_request.json`, `standalone.json`) is stored locally under the plugin's `run/` directory (or `PDF_READER_RUN_DIR`).
 
 ## 3. Interaction with Your AI Host

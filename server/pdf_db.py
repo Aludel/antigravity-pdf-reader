@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-TARGET_SCHEMA_VERSION = "3.2"
+TARGET_SCHEMA_VERSION = "3.3"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
 TERMINAL_TASK_STATUSES = frozenset(ACTIVE_TASK_EXCLUDED_STATUSES)
@@ -244,9 +244,32 @@ def _apply_schema_3_2(conn: sqlite3.Connection) -> None:
         FOREIGN KEY(doc_id, fp, target) REFERENCES knowledge_nodes(doc_id, fp, id) ON DELETE CASCADE)""")
 
 
+def _apply_schema_3_3(conn: sqlite3.Connection) -> None:
+    # Disposable text cache and job cursor. No FK to the replaceable documents row.
+    conn.execute("""CREATE TABLE IF NOT EXISTS index_jobs (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL,
+        version INTEGER NOT NULL, token TEXT NOT NULL, status TEXT NOT NULL,
+        first_page INTEGER NOT NULL, last_page INTEGER NOT NULL, next_page INTEGER NOT NULL,
+        signature TEXT NOT NULL, total INTEGER NOT NULL, PRIMARY KEY(doc_id, fp))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS index_pages (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL,
+        version INTEGER NOT NULL, page INTEGER NOT NULL, text TEXT NOT NULL,
+        status TEXT NOT NULL, PRIMARY KEY(doc_id, fp, page))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS index_reviews (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL,
+        candidate TEXT NOT NULL, node_id TEXT, PRIMARY KEY(doc_id, fp, candidate),
+        FOREIGN KEY(doc_id,fp,node_id) REFERENCES knowledge_nodes(doc_id,fp,id) ON DELETE CASCADE)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_evidence (
+        doc_id TEXT NOT NULL, fp TEXT NOT NULL, node_id TEXT NOT NULL,
+        page INTEGER NOT NULL, quote TEXT NOT NULL, bbox TEXT NOT NULL, role TEXT NOT NULL,
+        PRIMARY KEY(doc_id,fp,node_id,page,quote),
+        FOREIGN KEY(doc_id,fp,node_id) REFERENCES knowledge_nodes(doc_id,fp,id) ON DELETE CASCADE)""")
+
+
 SCHEMA_UPGRADES: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
     ("3.1", _apply_schema_3_1),
     ("3.2", _apply_schema_3_2),
+    ("3.3", _apply_schema_3_3),
 ]
 
 
@@ -437,6 +460,10 @@ def check_schema_version_ro(conn: sqlite3.Connection) -> str | None:
             "Please upgrade antigravity-pdf-reader before opening this library."
         )
     return ver
+
+
+def has_index_schema_ro(conn: sqlite3.Connection) -> bool:
+    return (_parse_version(check_schema_version_ro(conn)) or ()) >= (3, 3)
 
 
 def has_knowledge_schema_ro(conn: sqlite3.Connection) -> bool:
@@ -1353,6 +1380,8 @@ def save_ocr_pages_rw(
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if not conn.execute("SELECT 1 FROM documents WHERE id=? AND fp=?", (doc_id, fp)).fetchone():
+            raise PdfError("Document changed during OCR. Reopen the PDF.")
         _ensure_doc_key_tx(conn, doc_id)
         conn.execute("DELETE FROM ocr_pages WHERE doc_id = ? AND fp <> ?", (doc_id, fp))
         for pno, entry in pages.items():
