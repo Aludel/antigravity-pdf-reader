@@ -207,6 +207,11 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
   assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.equal(readFileSync(md, 'utf8'), merged);
+  const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
+  const removal = page.waitForRequest(req => req.url().endsWith('/api/tray/remove'));
+  await page.locator('.tray-rm').click();
+  assert.equal((await removal).postDataJSON().expected_sig, removeSig);
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 0);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

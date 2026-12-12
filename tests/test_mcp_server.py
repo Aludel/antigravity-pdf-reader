@@ -2253,6 +2253,23 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(current["sig"], latest["sig"])
         self.assertFalse(current["items"][0]["selected"])
 
+    def test_stale_remove_preserves_other_window_capture_and_version(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)
+        item = first["item"]
+        latest = self.store.tray_update(did, item["id"], selected=False, expected_sig=first["sig"])
+        params = {"doc": did, "id": item["id"]}
+        with self.assertRaisesRegex(self.store.PdfError, "tray changed"):
+            self.store._dispatch_rpc("tray_remove", {**params, "expected_sig": first["sig"]})
+        current = self.store.tray_list(did)
+        self.assertEqual(current["items"], latest["items"])
+        self.assertEqual(current["sig"], latest["sig"])
+        self.assertTrue((self.notes_dir / item["image_rel"]).is_file())
+        removed = self.store._dispatch_rpc("tray_remove", {**params, "expected_sig": latest["sig"]})
+        self.assertTrue(removed["ok"])
+        self.assertEqual(removed["items"], [])
+        self.assertNotEqual(removed["sig"], current["sig"])
+
     def test_stale_clear_protects_other_window_selection(self) -> None:
         did = self.doc_a["id"]
         first = self.store.tray_add(did, page=1, kind="selection", quote="one")

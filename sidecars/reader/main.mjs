@@ -1187,7 +1187,9 @@ api('/api/tray/update', async (d) => {
 
 api('/api/tray/remove', async (d) => {
   const doc = await requireDoc(d.doc);
-  const res = await worker.call('tray_remove', { doc: doc.id, id: String(d.id || '') });
+  const res = await worker.call('tray_remove', {
+    doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig,
+  });
   return { ok: Boolean(res?.ok), items: res.items, sig: res.sig };
 });
 

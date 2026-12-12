@@ -115,6 +115,8 @@ export function renderTray() {
   if (!root || !listEl) return;
 
   const items = M1State.trayItems;
+  const renderedSig = M1State.traySig;
+  const renderedDoc = M1State.doc?.id;
   revokeUnusedThumbs(items);
 
   if (!items.length) {
@@ -145,12 +147,12 @@ export function renderTray() {
     cb.title = tr('Include in submission', '勾选参与发送');
     cb.addEventListener('change', async () => {
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || busy || launching) return;
+      if (!docId || docId !== renderedDoc || busy || launching) return;
       const selected = cb.checked;
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.update(docId, item.id, { selected, expected_sig: M1State.traySig });
+        const res = await trayApi.update(docId, item.id, { selected, expected_sig: renderedSig });
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(res.items, res.sig);
       } catch (err) {
@@ -195,15 +197,17 @@ export function renderTray() {
     rm.addEventListener('click', async (e) => {
       e.stopPropagation();
       const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || busy || launching) return;
+      if (!docId || docId !== renderedDoc || busy || launching) return;
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.remove(docId, item.id);
+        const res = await trayApi.remove(docId, item.id, renderedSig);
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(res.items, res.sig);
       } catch (err) {
+        if (M1State.doc?.id !== docId) return;
         toast(err.message || String(err));
+        await refreshTray(docId);
       } finally {
         busy = false;
         renderTray();

@@ -1472,9 +1472,13 @@ def tray_update_rw(
         raise
 
 
-def tray_remove_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple[bool, list[dict[str, Any]], str]:
+def tray_remove_rw(
+    conn: sqlite3.Connection, doc_id: str, item_id: str, expected_sig: str | None = None,
+) -> tuple[bool, list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
+            raise PdfError("The tray changed. Review the current selection before removing.")
         cur = conn.execute(
             "DELETE FROM capture_tray WHERE doc_id = ? AND id = ?",
             (doc_id, item_id),

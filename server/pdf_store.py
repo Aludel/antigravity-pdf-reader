@@ -2019,11 +2019,11 @@ def tray_update(doc_id: str, item_id: str, selected: bool | None = None, sort_or
         conn.close()
 
 
-def tray_remove(doc_id: str, item_id: str) -> dict:
+def tray_remove(doc_id: str, item_id: str, expected_sig: str | None = None) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""))
+        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""), expected_sig=expected_sig)
         return {"ok": ok, "items": items, "sig": sig}
     finally:
         conn.close()
@@ -2665,7 +2665,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         )
 
     if method == "tray_remove":
-        return tray_remove(str(p.get("doc") or ""), str(p.get("id") or ""))
+        return tray_remove(str(p.get("doc") or ""), str(p.get("id") or ""), expected_sig=p.get("expected_sig"))
 
     if method == "tray_clear":
         return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)),

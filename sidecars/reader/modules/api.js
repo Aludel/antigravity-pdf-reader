@@ -55,7 +55,7 @@ export const trayApi = {
   list: (doc, selectedOnly = false) => apiPost('/api/tray/list', { doc, selected_only: selectedOnly }),
   add: (doc, payload) => apiPost('/api/tray/add', { doc, ...payload }),
   update: (doc, id, patch) => apiPost('/api/tray/update', { doc, id, ...patch }),
-  remove: (doc, id) => apiPost('/api/tray/remove', { doc, id }),
+  remove: (doc, id, expectedSig) => apiPost('/api/tray/remove', { doc, id, expected_sig: expectedSig }),
   clear: (doc, onlySelected, expectedSig) => apiPost('/api/tray/clear', {
     doc, only_selected: onlySelected, expected_sig: expectedSig,
   }),
