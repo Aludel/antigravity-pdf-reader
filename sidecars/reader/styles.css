@@ -1215,11 +1215,15 @@ body.tray-open .toast { top: 102px; }
 .tray-rm:hover { background: var(--ag-hover); color: #e11d48; }
 
 .tray-controls {
+  max-width: 75%;
+  overflow-x: auto;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: 5px;
   flex: none;
 }
+.tray-controls > * { flex-shrink: 0; }
 .tray-prompt {
   width: clamp(120px, 18vw, 220px);
   height: 28px;

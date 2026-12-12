@@ -194,11 +194,13 @@ function schedulePoll(docId, taskId, delayMs = 1200, errCount = 0) {
 }
 
 export async function startAiAnnotationTask(payload) {
-  if (!payload || !payload.docId) return;
+  if (!payload?.docId || payload.docId !== M1State.doc?.id) return;
   const docId = payload.docId;
   lastLaunchPayload = payload;
   try {
     const res = await aiApi.annotate(docId, {
+      execution_mode: payload.executionMode || 'mcp',
+      recipient: payload.recipient,
       prompt: payload.prompt || '',
       ...(Array.isArray(payload.trayIds) ? { tray_ids: payload.trayIds } : {}),
       anchor_page: payload.anchorPage || 0,
@@ -288,7 +290,11 @@ export function initAiAnnot() {
   on('state:active-task', renderAiPill);
   on('state:lang', renderAiPill);
   on('state:doc', ({ changed }) => {
-    if (changed) stopPolling();
+    if (changed) {
+      lastLaunchPayload = null;
+      stopPolling();
+      closeRecoveryModal();
+    }
     renderAiPill();
   });
   on('ai:start-task', (payload) => startAiAnnotationTask(payload));

@@ -255,6 +255,9 @@ doc.close()`,
         PDF_READER_NOTES_DIR: notesDir,
         PDF_READER_RUN_DIR: runDir,
         PDF_READER_PYTHON: py,
+        PDF_READER_AI_PROVIDER: 'deepseek',
+        OPENAI_API_KEY: 'test-only-openai',
+        DEEPSEEK_API_KEY: 'test-only-deepseek',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -412,12 +415,17 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
 
     const aiCfgRes = await httpRequest(port, '/api/ai/config', headers, {});
     assert.equal(aiCfgRes.status, 200, aiCfgRes.body);
-    assert.equal(JSON.parse(aiCfgRes.body).ok, true);
+    const cfg = JSON.parse(aiCfgRes.body);
+    assert.equal(cfg.directAvailable, true);
+    assert.equal(cfg.recipient, 'api.deepseek.com');
+    assert.equal(cfg.provider, 'deepseek');
+    assert.ok(!aiCfgRes.body.includes('test-only'));
+
+    // Even a configured gateway must never infer consent from an API key.
 
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
       doc: doc.id,
       prompt: 'Summarize this quote',
-      execution_mode: 'mcp',
     });
     assert.equal(aiAnnRes.status, 200, aiAnnRes.body);
     const aiAnnData = JSON.parse(aiAnnRes.body);

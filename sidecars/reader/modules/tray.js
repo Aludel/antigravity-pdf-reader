@@ -91,6 +91,7 @@ export function renderTray() {
   const promptInput = document.getElementById('tray-prompt');
   const btnChat = document.getElementById('tray-send-chat');
   const btnAi = document.getElementById('tray-ai-note');
+  const btnDirect = document.getElementById('tray-direct');
   const btnClear = document.getElementById('tray-clear');
   if (!root || !listEl) return;
 
@@ -195,18 +196,18 @@ export function renderTray() {
 
   if (btnAi) {
     btnAi.disabled = busy || selectedCount === 0;
-    const cfg = M1State.aiConfig;
-    const label = tr('Write AI Note', '写入 AI 批注');
-    btnAi.textContent = label;
-    btnAi.title = cfg.directAvailable
-      ? tr(
-        `Direct AI (${cfg.provider}${cfg.model ? ` / ${cfg.model}` : ''}) · ${imgCount} image(s)`,
-        `直连模式 (${cfg.provider}${cfg.model ? ` / ${cfg.model}` : ''}) · 将发送 ${imgCount} 张截图`,
-      )
-      : tr(
-        'Host MCP mode (queues task for your AI chat agent)',
-        '宿主 MCP 模式（入队等待当前对话 AI 写回批注）',
-      );
+    btnAi.textContent = tr('MCP Note', '宿主批注');
+    btnAi.title = tr('Queue for the current AI host', '提交给当前宿主处理');
+  }
+  if (btnDirect) {
+    const { directAvailable, recipient, model } = M1State.aiConfig;
+    btnDirect.classList.toggle('hidden', !directAvailable);
+    btnDirect.disabled = !directAvailable || busy || !selectedCount;
+    btnDirect.textContent = tr(`Send to ${recipient} · ${imgCount} images`, `直连 ${recipient} · ${imgCount} 张图`);
+    btnDirect.title = tr(
+      `Send document name, question and selected items to ${recipient} (${model})`,
+      `向 ${recipient}（${model}）发送文档名、问题和勾选的内容`,
+    );
   }
 
   if (btnClear) {
@@ -284,7 +285,8 @@ async function handleSendToChat() {
   }
 }
 
-async function handleWriteAiNote() {
+function handleWriteAiNote(mode = 'mcp') {
+  if (mode === 'direct' && !M1State.aiConfig.directAvailable) return;
   if (busy || !M1State.doc) return;
   const selected = M1State.trayItems.filter((it) => it.selected !== false);
   if (!selected.length) return;
@@ -297,6 +299,8 @@ async function handleWriteAiNote() {
     return;
   }
   emit('ai:start-task', {
+    executionMode: mode,
+    recipient: mode === 'direct' ? M1State.aiConfig.recipient : undefined,
     docId: M1State.doc.id,
     prompt: M1State.trayPrompt.trim(),
     trayIds: selected.map((it) => it.id),
@@ -333,6 +337,7 @@ export function initTray() {
   const promptInput = document.getElementById('tray-prompt');
   const btnChat = document.getElementById('tray-send-chat');
   const btnAi = document.getElementById('tray-ai-note');
+  const btnDirect = document.getElementById('tray-direct');
   const btnClear = document.getElementById('tray-clear');
   const btnPreviewClose = document.getElementById('tray-preview-close');
   const previewModal = document.getElementById('tray-preview-modal');
@@ -350,7 +355,8 @@ export function initTray() {
     });
   }
   if (btnChat) btnChat.addEventListener('click', handleSendToChat);
-  if (btnAi) btnAi.addEventListener('click', handleWriteAiNote);
+  if (btnAi) btnAi.addEventListener('click', () => handleWriteAiNote());
+  btnDirect?.addEventListener('click', () => handleWriteAiNote('direct'));
   if (btnClear) btnClear.addEventListener('click', handleClearTray);
   if (btnPreviewClose) btnPreviewClose.addEventListener('click', closePreviewModal);
   if (previewModal) {

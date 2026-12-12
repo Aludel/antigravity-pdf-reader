@@ -1228,17 +1228,30 @@ function detectDirectAiProvider() {
       apiKey: anthropicKey,
       model: modelOverride || 'claude-sonnet-4-20250514',
     } : null,
-    openai: (openaiKey || deepseekKey) ? {
-      provider: openaiKey ? 'openai' : 'deepseek',
-      apiKey: openaiKey || deepseekKey,
-      baseUrl: String(process.env.OPENAI_BASE_URL || (openaiKey ? 'https://api.openai.com/v1' : 'https://api.deepseek.com/v1')).replace(/\/+$/, ''),
-      model: modelOverride || (openaiKey ? 'gpt-4o-mini' : 'deepseek-chat'),
+    openai: openaiKey ? {
+      provider: 'openai', apiKey: openaiKey,
+      baseUrl: String(process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+      model: modelOverride || 'gpt-4o-mini',
+    } : null,
+    deepseek: deepseekKey ? {
+      provider: 'deepseek', apiKey: deepseekKey,
+      baseUrl: 'https://api.deepseek.com/v1',
+      model: modelOverride || 'deepseek-chat',
     } : null,
   };
 
-  if (preferred && providers[preferred]) return providers[preferred];
-  if (preferred === 'deepseek' && providers.openai) return providers.openai;
-  return providers.gemini || providers.anthropic || providers.openai || null;
+  const cfg = preferred ? (Object.hasOwn(providers, preferred) && providers[preferred])
+    : providers.gemini || providers.anthropic || providers.openai || providers.deepseek;
+  if (!cfg) return null;
+  if (cfg.baseUrl) {
+    try {
+      cfg.recipient = new URL(cfg.baseUrl).host;
+    } catch { return null; }
+    if (!cfg.recipient) return null;
+  } else {
+    cfg.recipient = cfg.provider;
+  }
+  return cfg;
 }
 
 function loadTaskImagesBase64(task) {
@@ -1250,10 +1263,8 @@ function loadTaskImagesBase64(task) {
     const rel = String(it?.image_rel || '').trim();
     if (!rel) continue;
     const abs = resolveCapturePath(rel);
-    if (!abs || !existsSync(abs)) continue;
-    try {
-      images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
-    } catch {}
+    if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
+    images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
   }
   return images;
 }
@@ -1289,12 +1300,12 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
       parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
     }
     const res = await fetch(url, {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
     });
-    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+    if (!res.ok) throw new Error(`Gemini API HTTP ${res.status}`);
     const data = await res.json();
     const text = (data?.candidates?.[0]?.content?.parts || []).map((p) => p?.text || '').join('').trim();
     if (!text) throw new Error('Gemini returned empty response');
@@ -1306,7 +1317,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
       content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
     }
     const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
+      method: 'POST', redirect: 'error',
       signal,
       headers: {
         'Content-Type': 'application/json',
@@ -1315,7 +1326,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
       },
       body: JSON.stringify({ model: cfg.model, max_tokens: 2048, messages: [{ role: 'user', content }] }),
     });
-    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+    if (!res.ok) throw new Error(`Anthropic API HTTP ${res.status}`);
     const data = await res.json();
     const text = (data?.content || []).filter((b) => b?.type === 'text').map((b) => b.text).join('').trim();
     if (!text) throw new Error('Anthropic returned empty response');
@@ -1326,7 +1337,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
   }
   const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
+    method: 'POST', redirect: 'error',
     signal,
     headers: {
       'Content-Type': 'application/json',
@@ -1334,7 +1345,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal) {
     },
     body: JSON.stringify({ model: cfg.model, messages: [{ role: 'user', content }] }),
   });
-  if (!res.ok) throw new Error(`${cfg.provider} API HTTP ${res.status}: ${clip(await res.text(), 300)}`);
+  if (!res.ok) throw new Error(`${cfg.provider} API HTTP ${res.status}`);
   const data = await res.json();
   const text = String(data?.choices?.[0]?.message?.content || '').trim();
   if (!text) throw new Error(`${cfg.provider} returned empty response`);
@@ -1408,6 +1419,7 @@ api('/api/ai/config', () => {
     ok: true,
     directAvailable: Boolean(cfg),
     provider: cfg ? cfg.provider : null,
+    recipient: cfg?.recipient || null,
     model: cfg ? cfg.model : null,
     maxImages: 8,
   };
@@ -1416,8 +1428,11 @@ api('/api/ai/config', () => {
 api('/api/ai/annotate', async (d) => {
   const doc = await requireDoc(d.doc);
   const cfg = detectDirectAiProvider();
-  const requestedMode = String(d.execution_mode || '').trim().toLowerCase();
-  const executionMode = (requestedMode === 'mcp' || !cfg) ? 'mcp' : 'direct';
+  const executionMode = d.execution_mode ?? d.mode ?? 'mcp';
+  if (!['mcp', 'direct'].includes(executionMode)) throw new Error('Invalid AI execution mode');
+  if (executionMode === 'direct' && (!cfg || (d.recipient && d.recipient !== cfg.recipient))) {
+    throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
+  }
   const res = await worker.call('ai_task_create', {
     doc: doc.id,
     execution_mode: executionMode,
