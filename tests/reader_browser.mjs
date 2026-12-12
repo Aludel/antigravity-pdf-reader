@@ -54,6 +54,8 @@ doc.save(sys.argv[1])
   await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   assert.ok(await page.evaluate(() => window.__pdfReaderM1.state.doc?.id));
   await page.click('#btn-page-note');
+  await page.fill('#ns-textarea', 'Count \\(42\\)');
+  await page.waitForSelector('#ns-preview .katex');
   await page.fill('#ns-textarea', 'Energy $E=mc^2$');
   await page.waitForSelector('#ns-preview .katex');
   await page.keyboard.press('Control+s');

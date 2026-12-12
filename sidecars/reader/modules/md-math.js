@@ -3,7 +3,7 @@
  *
  * Pipeline:
  *  1. Protect fenced code blocks (```...```) and inline code (`...`) first.
- *  2. Normalize \[...\] -> $$...$$ and \(...\) -> $...$ outside code.
+ *  2. Render explicit \[...\] and \(...\) outside code before dollar delimiters.
  *  3. Extract display math ($$...$$) and inline math ($...$), rendering via
  *     globalThis.katex.renderToString when vendored, or a clean styled math fallback.
  *  4. Escape all remaining HTML, render Markdown blocks/inline formatting safely,
@@ -90,9 +90,9 @@ export function renderMdMath(src) {
   // 2. Protect inline code
   work = work.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
 
-  // 3. Normalize \[...\] and \(...\)
-  work = work.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => `\n$$\n${expr.trim()}\n$$\n`);
-  work = work.replace(/\\\((.+?)\\\)/g, (_, expr) => `$${expr.trim()}$`);
+  // Explicit delimiters are unambiguous, even for numeric expressions.
+  work = work.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => '\n' + stash(renderLatex(expr, true)) + '\n');
+  work = work.replace(/\\\((.+?)\\\)/g, (_, expr) => stash(renderLatex(expr, false)));
 
   // 4. Extract display math $$...$$
   work = work.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => stash(renderLatex(expr, true)));
