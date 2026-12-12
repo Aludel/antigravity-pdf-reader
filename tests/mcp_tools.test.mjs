@@ -601,3 +601,29 @@ test('a completed MCP replay never copies a stale instruction or restarts pollin
   assert.deepEqual(copies, []);
   assert.deepEqual(focused, ['n1']);
 });
+
+test('map orders prerequisites and treats examples as weak evidence without changing learning progress', async () => {
+  const { ranks, candidates, lookup } = await import('../sidecars/reader/modules/knowledge.js');
+  const nodes = ['b','a','c'].map(id => ({ id }));
+  const edges = [
+    { source: 'a', target: 'b', relation: 'requires' },
+    { source: 'b', target: 'c', relation: 'requires' },
+    { source: 'c', target: 'a', relation: 'related' },
+  ];
+  assert.equal(ranks(nodes, edges).get('c'), 2);
+  const pages = [
+    { page: 1, text: '例如梯度下降可用于这里。' },
+    { page: 2, text: '梯度下降是指沿负梯度更新参数的方法。' },
+    { page: 3, text: 'Gradient descent is defined as an optimization method.' },
+    { page: 4, text: '我们认为，反馈的延迟影响学习。' },
+  ];
+  const cards = candidates(pages);
+  assert.ok(cards.some(n => n.name === '梯度下降' && n.page === 2));
+  assert.ok(cards.some(n => n.origin === 'author'));
+  assert.ok(!cards.some(n => n.page === 1));
+  const evidence = lookup(pages, { name: '梯度下降', aliases: 'gradient descent' });
+  assert.deepEqual(evidence.map(h => h.page), [2, 3, 1]);
+  assert.equal(evidence.at(-1).role, 'passing');
+  assert.equal(lookup([{ page: 1, text: 'C++' }], { name: 'C++' }).length, 1);
+  assert.equal(lookup([{ page: 1, text: 'apple' }], { name: 'app' }).length, 0);
+});

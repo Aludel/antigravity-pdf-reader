@@ -2664,6 +2664,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         except (TypeError, ValueError):
             page = 1
         fp = doc.get("fp") if doc else None
+        if p.get("fp") is not None and p["fp"] != fp:
+            raise PdfError("Document changed. Reopen the PDF.")
         return read_ocr_cache_page(doc_id, page, fp=fp)
 
     if method == "read_native_annots":

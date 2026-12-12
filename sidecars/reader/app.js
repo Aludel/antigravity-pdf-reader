@@ -3975,6 +3975,13 @@ async function boot() {
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get pageCount() { return S.pages; },
+    async pageText(page) {
+      const pdf = S.pdf;
+      const source = await pdf.getPage(page);
+      const content = await source.getTextContent();
+      if (S.pdf !== pdf) throw new Error('Document changed');
+      return content.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : '')).join('');
+    },
     locateEvidence({ page, quote, bbox }) { return handleNavRequest({ page, quote, bbox }); },
     get typora() { return S.typora; },
     toast,

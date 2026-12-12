@@ -71,6 +71,70 @@ export function ranks(nodes, edges) {
   return rank;
 }
 
+function statements(text) {
+  return text.normalize('NFKC').split(/(?:[。！？；\n]|[.?!]\s+)/u)
+    .map(s => s.trim().replace(/\s+/g, ' ')).filter(Boolean);
+}
+
+const passing = /例如|比如|举例|举个例子|\b(?:for example|e\.g\.|for instance)\b/i;
+const definition = /定义为|是指|称为|定义[：:]|\b(?:is defined as|refers to|is called)\b/i;
+const author = /^(?:本文认为|作者认为|我认为|我们认为|本书主张|I argue that|we propose that)[，, ]*/i;
+const normalize = text => text.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+
+// Local suggestions only. Do not infer edges or progress from co-occurrence.
+export function candidates(pages) {
+  const found = new Map();
+  for (const { page, text, bbox } of pages) {
+    for (const sentence of statements(text)) {
+      if (passing.test(sentence)) continue;
+      const thesis = author.test(sentence);
+      const heading = sentence.match(/^(?:第[一二三四五六七八九十百\d]+[章节]|\d+(?:\.\d+)+)\s*(.{2,48})$/);
+      let name = thesis ? sentence.replace(author, '').slice(0, 48)
+        : heading?.[1] || (definition.test(sentence) ? sentence.split(definition)[0] : '');
+      name = name.trim().replace(/^(?:所谓|定义[:： ]*|the )|[，,：:]$/gi, '').trim();
+      if (name.length < 2 || name.length > 64) continue;
+      const key = normalize(name);
+      if (!found.has(key) || (found.get(key).heading && !heading)) {
+        found.set(key, { name, page, bbox, quote: sentence.slice(0, 1000), heading: !!heading,
+          origin: thesis ? 'author' : 'concept' });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+function includesTerm(text, term) {
+  let start = text.indexOf(term);
+  while (start >= 0) {
+    const end = start + term.length;
+    const left = /^[a-z0-9]/.test(term) && /[a-z0-9_]/.test(text[start - 1] || '');
+    const right = /[a-z0-9]$/.test(term) && /[a-z0-9_]/.test(text[end] || '');
+    if (!left && !right) return true;
+    start = text.indexOf(term, start + 1);
+  }
+  return false;
+}
+
+export function lookup(pages, node) {
+  const terms = [node.name, ...(node.aliases || '').split(/[,，;；]/)].map(normalize).filter(Boolean);
+  const byPage = new Map();
+  const order = ['definition', 'derivation', 'application', 'mention', 'passing'];
+  for (const { page, text, bbox } of pages) {
+    for (const sentence of statements(text)) {
+      const normalized = normalize(sentence);
+      if (!terms.some(term => includesTerm(normalized, term))) continue;
+      const role = passing.test(sentence) ? 'passing' : definition.test(sentence) ? 'definition'
+        : /推导|可得|由此|\bderiv(?:e|ed|ation)\b/i.test(sentence) ? 'derivation'
+        : /应用|用于|利用|\b(?:apply|using|applied)\b/i.test(sentence) ? 'application' : 'mention';
+      const priority = order.indexOf(role);
+      if (!byPage.has(page) || byPage.get(page).priority > priority) {
+        byPage.set(page, { page, quote: sentence.slice(0, 500), bbox, role, priority });
+      }
+    }
+  }
+  return [...byPage.values()].sort((a, b) => a.priority - b.priority || a.page - b.page);
+}
+
 export async function openKnowledge() {
   const bridge = window.__pdfReaderBridge;
   const doc = bridge.doc;
@@ -117,6 +181,7 @@ export async function openKnowledge() {
   }, 'kg-mode');
   const filter = button(tr('Isolated', '孤立点'), () => { isolated = !isolated; draw(); }, 'kg-isolated');
   bar.append(el('strong', '', tr('Knowledge map', '知识导图')), stats, search, mode, filter,
+    button(tr('Scan book', '提取全书候选'), () => inspect(), 'kg-scan'),
     button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add'),
     button(tr('Close', '关闭'), () => dialog.close(), 'kg-close'));
 
@@ -261,6 +326,90 @@ export async function openKnowledge() {
     name.focus();
   }
 
+  const pages = [];
+  let processed = 0, unreadable = 0, size = 0;
+  let scanning = false;
+  async function inspect(node = null) {
+    if (scanning || !current()) return;
+    error.textContent = '';
+    const section = el('section', 'kg-results');
+    const progress = el('p');
+    const results = el('div');
+    const stopButton = button(tr('Pause', '暂停'), () => { stopped = true; });
+    let stopped = false;
+    section.append(el('h3', '', node ? node.name : tr('Review suggestions', '审核候选知识点')), progress, stopButton, results);
+    details.replaceChildren(section);
+    details.scrollTop = 0;
+    scanning = true;
+    const total = bridge.pageCount;
+    const active = () => current() && section.isConnected;
+    const status = () => {
+      progress.textContent = processed + '/' + total + tr(' pages checked · ', ' 页已检查 · ')
+        + unreadable + tr(' without usable text', ' 页缺少有效文字');
+    };
+    try {
+      while (processed < total && active() && !stopped && size < 12000000) {
+        status();
+        const page = processed + 1;
+        const text = await bridge.pageText(page);
+        if (!active()) return;
+        const ocr = await apiPost('/api/doc/ocr', { doc: doc.id, fp: doc.fp, page });
+        if (!active()) return;
+        if (text) pages.push({ page, text });
+        size += text.length + ocr.text.length;
+        if (ocr.blocks.length) {
+          for (const block of ocr.blocks) {
+            if (typeof block.text !== 'string') continue;
+            pages.push({ page, text: block.text, bbox: block.bbox || block.rect });
+            size += block.text.length;
+          }
+        }
+        if (ocr.text) pages.push({ page, text: ocr.text });
+        if (!/[\p{L}]/u.test(text + ocr.text)) unreadable++;
+        processed++;
+        if (processed % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+      }
+    } catch (err) {
+      if (active()) error.textContent = err.message;
+    } finally {
+      scanning = false;
+    }
+    if (!active()) return;
+    status();
+    stopButton.remove();
+    if (processed < total) {
+      if (size < 12000000) section.append(button(tr('Resume', '继续'), () => inspect(node)));
+      else section.append(el('p', '', tr('Memory limit reached. Results cover checked pages only.', '已达内存上限，仅展示已检查页。')));
+    }
+    if (unreadable) section.append(el('p', '', tr('For scans, run pdf_ocr or attach a crop manually. Reopen the map after OCR.',
+      '扫描件可先调用 pdf_ocr 再重新打开图谱，也可直接引用截图。')));
+    const existing = new Set(data.nodes.map(n => normalize(n.name)));
+    const hits = node ? lookup(pages, node) : candidates(pages).filter(n => !existing.has(normalize(n.name)));
+    results.append(el('p', '', node
+      ? tr('Possible matches by name or alias. Roles are estimates.', '按名称和别名匹配，角色为初步判断。')
+      : tr('Check headings, definitions and author claims before saving.', '从标题、定义和作者观点提取，请核对原文后保存。')));
+    const roles = { definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
+      application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及') };
+    const secondary = el('details');
+    secondary.append(el('summary', '', tr('Other mentions and examples', '次要提及和举例')));
+    let offset = 0;
+    const more = button(tr('Show more', '查看更多'), renderBatch);
+    function renderBatch() {
+      for (const hit of hits.slice(offset, offset + 50)) {
+        const label = (hit.name || roles[hit.role]) + ' · p.' + hit.page;
+        const row = button('', () => node ? jump(hit) : edit({}, hit), 'kg-hit');
+        row.append(el('strong', '', label), el('span', '', hit.quote));
+        (['passing', 'mention'].includes(hit.role) ? secondary : results).append(row);
+      }
+      offset += 50;
+      more.hidden = offset >= hits.length;
+      secondary.hidden = secondary.childElementCount <= 1;
+    }
+    renderBatch();
+    if (!hits.length) results.append(el('p', '', tr('No new matches. You can add a card manually.', '没有新匹配，可手动添加知识点。')));
+    section.append(secondary, more, button(tr('Back', '返回'), showCard));
+  }
+
   function jump(n) {
     if (!current()) return;
     dialog.close();
@@ -284,6 +433,7 @@ export async function openKnowledge() {
     details.append(summary);
     if (n.quote) details.append(el('blockquote', '', n.quote));
     if (n.page) details.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+    details.append(button(tr('Find in book', '反查课本'), () => inspect(n), 'kg-lookup'));
     details.append(button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '记录再次提及')][n.stage],
       () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'));
     details.append(button(tr('Edit', '编辑'), () => edit(n)), button(tr('Remove', '移除'), e => {

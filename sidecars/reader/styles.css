@@ -1760,3 +1760,7 @@ body.ns-resizing .split-resizer {
   .kg-graph { min-height: 125px; }
   .kg-details { border-top: 1px solid var(--ag-border); }
 }
+.kg-results .kg-hit { display: grid; gap: 6px; text-align: left; width: 100%; margin-bottom: 6px; line-height: 1.5; }
+.kg-results details { margin: 10px 0; }
+.kg-results summary { cursor: pointer; padding: 6px 0; }
+.kg-results > button { margin-right: 6px; }

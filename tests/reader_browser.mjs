@@ -28,7 +28,7 @@ try {
   execFileSync(python, ['-c', `
 import pymupdf, sys
 doc = pymupdf.open()
-doc.new_page().insert_text((72, 72), "Reader test")
+doc.new_page().insert_text((72, 72), "Gradient descent is defined as an optimization method.")
 doc.new_page()
 doc.save(sys.argv[1])
 `, pdf]);
@@ -323,6 +323,15 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.equal(await page.locator('.kg-connection').count(), 1);
   await page.click('.kg-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
+  await openMap();
+  await page.click('.kg-scan');
+  await page.click('.kg-hit');
+  assert.equal(await page.inputValue('.kg-form [name=name]'), 'Gradient descent');
+  await page.click('.kg-save');
+  await page.locator('.kg-details h2').filter({ hasText: 'Gradient descent' }).waitFor();
+  await page.click('.kg-lookup');
+  await page.click('.kg-hit');
+  await page.waitForFunction(() => window.__pdfReaderBridge.page === 1);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

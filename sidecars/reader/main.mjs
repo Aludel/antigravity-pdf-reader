@@ -1037,7 +1037,7 @@ api('/api/knowledge', async (d) => {
 api('/api/doc/ocr', async (d) => {
   const doc = await requireDoc(d.doc);
   const page = parseInt(d.page, 10) || 1;
-  const res = await worker.call('read_ocr_cache', { doc: doc.id, page });
+  const res = await worker.call('read_ocr_cache', { doc: doc.id, page, fp: d.fp });
   return {
     ok: true,
     cached: Boolean(res?.cached),
