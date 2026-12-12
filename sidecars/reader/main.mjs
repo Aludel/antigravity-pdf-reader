@@ -93,7 +93,7 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'main.js'];
-const SERVER_FILES = ['main.mjs'];
+const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -822,6 +822,7 @@ api('/api/poll', async (d) => {
     const traySig = String(sigs?.traySig || '0:0');
     out.traySig = traySig;
     out.mdSig = String(sigs?.mdSig || '0:0');
+    out.draftSig = String(sigs?.draftSig || '0:0');
     out.activeTasks = Array.isArray(sigs?.activeTasks) ? sigs.activeTasks : [];
     if (d.traySig !== undefined && d.traySig !== traySig) {
       const tr = await worker.call('tray_list', { doc: docId });
@@ -1102,7 +1103,7 @@ api('/api/export', async (d) => {
   }
 
   const res = await worker.call('write_markdown', { doc: doc.id });
-  const md = String(res?.path || '');
+  const md = String(res?.original && res.markdown_pending ? res.original : res?.path || '');
   if (!md) return { ok: false, error: 'No notes yet for this PDF — highlight a passage or crop an area first' };
   if (openMode === 'typora') {
     const openRes = await openPathDefault(md, { app: TYPORA_APP });
@@ -1110,7 +1111,8 @@ api('/api/export', async (d) => {
   } else if (openMode === 'finder') {
     await openPathDefault(md, { reveal: true });
   }
-  return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown' };
+  return { ok: true, path: md, typora: Boolean(TYPORA_APP), format: 'markdown',
+    markdown_pending: Boolean(res?.markdown_pending) };
 });
 
 api('/api/reveal', async (d) => {
@@ -1532,6 +1534,12 @@ api('/api/ai/task-cancel', async (d) => {
 
 // --- M1 Markdown My Notes Sync APIs ---
 
+api('/api/notes/my/sync-mode', async (d) => {
+  const doc = await requireDoc(d.doc);
+  const res = await worker.call('notes_sync_mode', { doc: doc.id, automatic: d.automatic });
+  return { ok: true, ...res };
+});
+
 api('/api/notes/my/read', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('notes_my_read', { doc: doc.id });
@@ -1555,6 +1563,7 @@ api('/api/notes/my/confirm', async (d) => {
     doc: doc.id,
     expected_draft_version: parseInt(d.expected_draft_version, 10) || 0,
     expected_merged_md_hash: String(d.expected_merged_md_hash || ''),
+    merged_text: d.merged_text,
   });
   return res || { ok: false, error: 'Empty notes_my_confirm response' };
 });

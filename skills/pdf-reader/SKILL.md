@@ -32,7 +32,7 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
    - **Scanned pages on macOS (`pdf_ocr`)**: If `pdf_read` reports a page has no native text layer (and no OCR cache yet), call `pdf_ocr(pages=...)` on macOS (local Apple Vision framework, up to 20 pages per call) or inspect visually with `pdf_page_image` / `pdf_crop_image`. Subsequent `pdf_read` and `pdf_search` calls automatically reuse the local OCR cache read-only.
    - **On-demand curated notes (`pdf_add_note` & `pdf_export_notes`)**: Chat messages are no longer auto-dumped into notes. Call `pdf_add_note` only when the user asks to save takeaways, text highlights (`quote`), or area captures (`bbox`) into Markdown notes. Use `pdf_export_notes(format="annotated_pdf")` to export a separate PDF copy with standard PDF annotations (never overwrites the original PDF).
 4. **Live Markdown Storage**:
-   - Synced per PDF under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and preserving legacy `kind: "qa"` notes.
+   - Each PDF has a Markdown file under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and legacy `kind: "qa"` notes. Existing files default to a working draft. When `markdown_pending` is true, tell the user to review the proposal in the reader, save the merged text externally to the original, then verify it in the reader. Auto-sync is opt-in per book.
    - Raw JSON metadata and captures live in `.pdfnotes/` — **never hand-edit `.pdfnotes/`**; always use the MCP tools.
 
 ## MCP Tools (`pdf_reader_mcp` — 14 Tools)
@@ -50,9 +50,9 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
 | `pdf_crop_image(bbox, page=0, doc="", dpi=280, use_book_page=False)` | Read-Only | Render a normalized `[x, y, w, h]` (`0..1`) sub-region in memory at high DPI (up to 2400px longest side) for dense equations or subfigures. |
 | `pdf_ocr(pages="current", doc="", lang="zh-Hans,en-US")` | Write (Non-destructive) | macOS only: run local Vision.framework OCR on up to 20 scanned pages per call, cache text + bounding boxes in `.pdfnotes/cache/`, and return recognized text. |
 | `pdf_notes(doc="", page=0, kind="", include_native=True)` | Read-Only | List plugin notes (`highlight`, `area`, `note`, legacy `qa`) and read-only native PDF `/Annot` annotations (`source: "pdf_native"`, `id: "pdf_p{page}_{idx}"`). |
-| `pdf_add_note(page=0, comment="", quote="", bbox=None, color="yellow", use_book_page=False, doc="")` | Write (Append) | Save a text highlight (`quote`), high-res area capture note (`bbox=[x, y, w, h]`), or page note (`comment` only) and sync Markdown. |
+| `pdf_add_note(page=0, comment="", quote="", bbox=None, color="yellow", use_book_page=False, doc="")` | Write (Append) | Save a text highlight (`quote`), high-res area capture note (`bbox=[x, y, w, h]`), or page note (`comment` only) and report pending Markdown drafts. |
 | `pdf_edit_note(note_id, comment=None, color=None, delete=False, doc="")` | Destructive | Edit comment/color or delete a plugin note (confirm with the user before deleting; `pdf_*` native PDF annotations are read-only). |
-| `pdf_export_notes(doc="", format="markdown", output_path="", open_in="typora")` | Destructive (Overwrite) | `format="markdown"` syncs Markdown and opens `typora`/`finder`/`none`; `format="annotated_pdf"` writes a separate annotated PDF copy (refuses to overwrite the source PDF). |
+| `pdf_export_notes(doc="", format="markdown", output_path="", open_in="typora")` | Destructive (Overwrite) | `format="markdown"` exports the working draft when pending or the original otherwise and opens `typora`/`finder`/`none`; `format="annotated_pdf"` writes a separate annotated PDF copy (refuses to overwrite the source PDF). |
 
 ## Guidelines for Answering PDF Questions
 

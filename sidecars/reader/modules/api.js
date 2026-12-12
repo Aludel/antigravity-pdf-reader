@@ -72,6 +72,7 @@ export const aiApi = {
 };
 
 export const notesMyApi = {
+  mode: (doc, automatic) => apiPost('/api/notes/my/sync-mode', { doc, automatic }),
   read: (doc) => apiPost('/api/notes/my/read', { doc }),
   write: (doc, myNotes, baseVersion, expectedDraftVersion) => apiPost('/api/notes/my/write', {
     doc,
@@ -79,9 +80,9 @@ export const notesMyApi = {
     base_my_notes_version: baseVersion,
     expected_draft_version: expectedDraftVersion,
   }),
-  confirm: (doc, expectedDraftVersion, expectedMergedMdHash) => apiPost('/api/notes/my/confirm', {
+  confirm: (doc, expectedDraftVersion, mergedText) => apiPost('/api/notes/my/confirm', {
     doc,
     expected_draft_version: expectedDraftVersion,
-    expected_merged_md_hash: expectedMergedMdHash,
+    merged_text: mergedText,
   }),
 };

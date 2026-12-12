@@ -2,7 +2,7 @@
 // PyMuPDF installed: node tests/reader_browser.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -72,7 +72,7 @@ doc.save(sys.argv[1])
   await page.keyboard.press('Control+Enter');
   await card.locator('.m1-md-preview .katex-display').waitFor();
   const md = join(notes, readdirSync(notes).find(name => name.endsWith('.md')));
-  assert.match(readFileSync(md, 'utf8'), /Saved \$\$x\^2\$\$/);
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /Saved \$\$x\^2\$\$/);
   await page.reload();
   await page.waitForFunction(() => window.__pdfReaderBridge?.items[0]?.comment === 'Saved $$x^2$$');
   await page.setViewportSize({ width: 630, height: 780 });
@@ -80,8 +80,27 @@ doc.save(sys.argv[1])
   await page.waitForSelector('#stage.split-vertical.notes-split-open');
   await page.click('#ns-tab-book');
   await page.fill('#ns-textarea', 'Book summary');
+  writeFileSync(md, readFileSync(md, 'utf8').replace(/<!-- My Notes:start[^\n]*\n/, '$&External edit\n'));
   await page.keyboard.press('Control+s');
+  await page.waitForSelector('#ns-status-badge.is-draft');
+  assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
+  await page.click('#ns-confirm-btn');
+  await page.waitForSelector('#ns-merge:visible');
+  const proposal = await page.inputValue('#ns-proposal');
+  assert.match(proposal, /Saved \$\$x\^2\$\$/);
+  assert.match(proposal, /Book summary/);
+  await page.click('#ns-merge-confirm');
+  await page.waitForFunction(() => /retained|保留/.test(document.querySelector('#ns-merge-status').textContent));
+  assert.match(await page.inputValue('#ns-original'), /External edit/);
+  const merged = proposal.replace('Book summary', 'External edit\nBook summary');
+  await page.fill('#ns-proposal', merged);
+  writeFileSync(md, merged);
+  await page.click('#ns-merge-confirm');
+  await page.waitForSelector('#ns-merge', { state: 'hidden' });
   await page.waitForSelector('#ns-status-badge.is-synced');
+  const modeChanged = page.waitForResponse(r => r.url().endsWith('/api/notes/my/sync-mode'));
+  await page.check('#ns-automatic');
+  assert.equal((await (await modeChanged).json()).automatic, true);
   assert.match(readFileSync(md, 'utf8'), /Book summary/);
   await page.click('#ns-close');
   await page.setViewportSize({ width: 1180, height: 800 });

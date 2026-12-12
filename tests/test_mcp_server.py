@@ -900,6 +900,7 @@ class TestMcpEndToEnd(unittest.TestCase):
     def test_area_note_capture_and_legacy_qa_compatibility(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=1, launch_browser=False)
         doc_id = opened["doc_id"]
+        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
 
         area = self.srv.pdf_add_note(
             page=1,
@@ -1182,6 +1183,7 @@ class TestMcpEndToEnd(unittest.TestCase):
     def test_full_lifecycle_highlight_edit_and_delete_cleanup(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=2, launch_browser=False)
         doc_id = opened["doc_id"]
+        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
         self.assertEqual(opened["pages"], 2)
         self.assertEqual(opened["page"], 2)
         self.assertIn("sidecar://pdf-reader/reader/", opened["link"])
@@ -2067,8 +2069,74 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(expired_row["status"], "error")
         self.assertEqual(expired_row["error_msg"], "lease_expired")
 
+    def test_default_merge_preserves_original_and_rejects_stale_confirmation(self) -> None:
+        did = self.doc_a["id"]
+        original = self.store.markdown_path(self.doc_a)
+        original.write_text(self.store.render_markdown(self.doc_a, [], "external"), "utf-8")
+        before = original.read_bytes()
+        state = self.store.notes_my_read(did)
+        self.assertFalse(state["automatic"])
+        for i in range(10):
+            result = self.store.notes_my_write(did, f"draft {i}", state["my_notes_version"], i)
+            self.assertTrue(result["ok"])
+            self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(len(list(self.store.DRAFTS_DIR.glob("*.md"))), 1)
+        preview = self.store.notes_my_read(did)
+        self.assertEqual(preview["draft_text"], "draft 9")
+        self.assertIn("draft 9", preview["proposed_md"])
+        self.assertFalse(self.store.notes_my_confirm(did, 10, preview["merged_md_hash"])["ok"])
+        with self.assertRaises(self.store.PdfError):
+            self.store.set_markdown_sync(did, True)
+        note = self.store.upsert_item(did, {"page": 1, "kind": "note", "comment": "page edit"})
+        self.assertEqual(original.read_bytes(), before)
+        export = self.srv.pdf_export_notes(doc=did, open_in="none")
+        self.assertTrue(export["markdown_pending"])
+        self.assertIn("page edit", Path(export["path"]).read_text("utf-8"))
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_export_notes(doc=did, open_in="none", output_path=str(original))
+        self.assertEqual(original.read_bytes(), before)
+        original.write_text(preview["proposed_md"], "utf-8")
+        stale = self.store.notes_my_confirm(did, 10, preview["proposed_hash"])
+        self.assertEqual(stale["reason"], "stale_draft_version")
+        current = self.store.notes_my_read(did)
+        self.assertIn("page edit", current["proposed_md"])
+        self.assertIn("draft 9", current["proposed_md"])
+        original.write_text(current["proposed_md"], "utf-8")
+        self.assertTrue(self.store.notes_my_confirm(did, 11, current["proposed_hash"])["ok"])
+        self.assertFalse(Path(current["draft_path"]).exists())
+        self.store.delete_item(did, note["id"])
+        self.assertIn("page edit", original.read_text("utf-8"))
+        self.assertNotIn("page edit", self.store.notes_my_read(did)["proposed_md"])
+
+    def test_recover_interrupted_draft_mirror_without_losing_new_annotations(self) -> None:
+        did = self.doc_a["id"]
+        original = self.store.markdown_path(self.doc_a)
+        original.write_text(self.store.render_markdown(self.doc_a, [], "summary"), "utf-8")
+        first = self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.assertTrue(first["markdown_pending"])
+        draft = Path(first["working_draft"])
+        before = draft.read_bytes()
+        self.store.upsert_item(did, {"page": 1, "kind": "note", "comment": "second edit"})
+        draft.write_bytes(before)  # Simulate loss of the final file replacement.
+        state = self.store.notes_my_read(did)
+        self.assertIn("second edit", state["proposed_md"])
+        self.assertNotIn("second edit", original.read_text("utf-8"))
+        self.assertEqual(self.store.write_markdown(did), draft)
+        self.assertEqual(draft.read_text("utf-8"), state["proposed_md"])
+        self.assertEqual(self.store.notes_my_read(did)["draft_version"], state["draft_version"])
+
+    def test_default_final_deletion_does_not_unlink_markdown(self) -> None:
+        did = self.doc_a["id"]
+        note = self.store.upsert_item(did, {"page": 1, "kind": "note", "comment": "persist"})
+        original = self.store.markdown_path(self.doc_a)
+        before = original.read_bytes()
+        self.store.delete_item(did, note["id"])
+        self.assertEqual(original.read_bytes(), before)
+        self.assertTrue(self.store.notes_my_read(did)["draft_path"])
+
     def test_notes_my_dual_tab_draft_conflict_external_edit_and_confirm(self) -> None:
         doc_a = self.doc_a["id"]
+        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
         r0 = self.store.notes_my_read(doc_a)
         self.assertEqual(r0["draft_version"], 0)
         self.assertIsNone(r0["draft_text"])
@@ -2212,6 +2280,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
     def test_annotation_mirror_preserves_external_file_and_reports_pending(self) -> None:
         doc_id = self.doc_a["id"]
+        self.store.set_markdown_sync(doc_id, True)  # legacy automatic sync
         md = self.store.markdown_path(self.doc_a)
         md.write_text("Handwritten without markers", "utf-8")
         saved = self.store._dispatch_rpc("upsert_item", {
@@ -2238,6 +2307,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
     def test_notes_my_missing_markers_backup_and_draft_file_cleanup(self) -> None:
         doc_a = self.doc_a["id"]
+        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
         md_path = self.store.markdown_path(self.doc_a)
         original_content = "# Custom handwritten notes\n\nNo markers here, must never be lost.\n"
         md_path.write_text(original_content, "utf-8")
@@ -2414,6 +2484,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
     def test_notes_my_write_crash_after_disk_replace_does_not_leave_stale_prior_draft(self) -> None:
         doc_a = self.doc_a["id"]
+        self.store.set_markdown_sync(doc_a, True)  # legacy automatic sync
         r0 = self.store.notes_my_read(doc_a)
         w1 = self.store.notes_my_write(
             doc_a,

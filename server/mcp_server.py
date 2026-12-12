@@ -82,6 +82,8 @@ from pdf_store import (  # noqa: E402
     local_iso,
     local_now,
     markdown_path,
+    markdown_auto_sync,
+    markdown_status,
     match_doc,
     modify_item,
     new_doc_id,
@@ -1428,7 +1430,7 @@ def pdf_add_note(
 ):
     """Create and append a new highlight (`quote`), area capture note (`bbox=[x,y,w,h]`, automatically rendered & saved
     under `.pdfnotes/captures/ar_....png`), page note (`comment` only), or complete an MCP `source_task_id` AI annotation task
-    atomically, and sync live to Markdown."""
+    atomically, and report pending Markdown drafts."""
     check_rate_limit()
     try:
         clean_quote = one_line(quote)
@@ -1509,7 +1511,7 @@ def pdf_add_note(
                 "source_task_id": task_id,
                 "task_status": "done",
                 "warning": None,
-                "notes_markdown": str(markdown_path(tdoc)) if tdoc else None,
+                **(markdown_status(tdoc) if tdoc else {"notes_markdown": None}),
             }
 
         d = resolve_doc(doc)
@@ -1566,7 +1568,7 @@ def pdf_add_note(
             "label": label,
             "image": item.get("image") or None,
             "warning": warning,
-            "notes_markdown": str(markdown_path(d)),
+            **markdown_status(d),
         }
     except PdfError:
         raise
@@ -1680,7 +1682,14 @@ def pdf_export_notes(
         if str(output_path or "").strip():
             custom = Path(normalize_input_path(output_path))
             if os.path.realpath(str(custom)) != os.path.realpath(str(md)):
-                write_text_atomic(custom, md.read_text("utf-8"))
+                if not markdown_auto_sync(d["id"]):
+                    try:
+                        with custom.open("x", encoding="utf-8") as output:
+                            output.write(md.read_text("utf-8"))
+                    except FileExistsError as exc:
+                        raise PdfError("Choose a new export path. Existing Markdown is protected.") from exc
+                else:
+                    write_text_atomic(custom, md.read_text("utf-8"))
             target_path = custom
 
         opened = False
@@ -1694,6 +1703,8 @@ def pdf_export_notes(
         return {
             "ok": True,
             "format": "markdown",
+            "markdown_pending": md != markdown_path(d),
+            "original_path": str(markdown_path(d)),
             "path": str(target_path),
             "file_link": f"[{target_path.name}]({file_url(str(target_path))})",
             "opened": opened,

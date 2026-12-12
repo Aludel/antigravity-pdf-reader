@@ -309,6 +309,8 @@ doc.close()`,
     assert.equal(JSON.parse(metaRes.body).ok, true);
 
     // 6. Add highlight + area note via /api/annot/upsert
+    const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
+    assert.equal(JSON.parse(mode.body).automatic, true);
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
       doc: doc.id,
       item: {

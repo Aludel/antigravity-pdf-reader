@@ -20,6 +20,7 @@ export const M1State = {
   activeTask: null,
   activeTasks: [],
   mdSig: '0:0',
+  draftSig: '0:0',
 };
 
 export function setDoc(doc) {
@@ -28,6 +29,7 @@ export function setDoc(doc) {
   M1State.doc = doc || null;
   if (prevId !== nextId) {
     M1State.mdSig = '0:0';
+    M1State.draftSig = '0:0';
     M1State.trayItems = [];
     M1State.traySig = '0:0';
     M1State.trayPrompt = '';

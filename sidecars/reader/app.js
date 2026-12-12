@@ -56,7 +56,7 @@ const I18N = {
     openNotesFolder: '打开笔记目录',
     noRecent: '暂无最近打开的 PDF',
     emptyTitle: '边读 PDF，边无感同步上下文',
-    emptyDesc: '选词高亮、按住 Option 框选公式或图表，直接在主对话框自然提问；笔记实时同步为 Markdown。',
+    emptyDesc: '选词高亮，按住 Option 框选公式或图表，在主对话框提问。笔记保存在本地，已有 Markdown 文件默认等待合并。',
     emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
     dropLabel: '松开鼠标打开 PDF',
     opening: (n) => `正在打开 ${n}…`,
@@ -191,7 +191,7 @@ const I18N = {
     openNotesFolder: 'Open Notes Folder',
     noRecent: 'No recent PDFs yet',
     emptyTitle: 'Read PDFs with Live Context',
-    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — notes sync live to Markdown.',
+    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.',
     emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
     dropLabel: 'Drop PDF to Open',
     opening: (n) => `Opening ${n}…`,
@@ -1987,8 +1987,8 @@ function pushHistory(entry) {
 function reportMirrorStatus(result) {
   S.markdownPending = Boolean(result.markdown_pending);
   if (S.markdownPending) {
-    toast(S.lang === 'zh' ? '批注已保存，Markdown 待同步。请检查外部修改和笔记标记。'
-      : 'Annotation saved. Markdown pending. Check external changes and note markers.');
+    toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
+      : 'Annotation saved. Review the Markdown merge in Notes.');
   }
 }
 
@@ -3325,7 +3325,7 @@ async function exportNotes(format = 'markdown', open = 'typora') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
-      S.markdownPending = false;
+      S.markdownPending = Boolean(r.markdown_pending);
       window.__pdfReaderM1?.onItemsChanged?.();
       toast(r.typora ? T().exportTyporaOk : T().exportDefaultOk);
     }
@@ -3671,7 +3671,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (e.target?.closest?.('.m1-dual-textarea')) return;
+    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge')) return;
     if (closeTopmost()) stop();
     return;
   }
@@ -3888,6 +3888,9 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    if (r.draftSig !== undefined && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
+      S.markdownPending = r.draftSig !== '0:0';
+    }
     window.__pdfReaderM1?.onPollUpdate?.(r);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
@@ -3923,6 +3926,7 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
+    set markdownPending(value) { S.markdownPending = value; },
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get typora() { return S.typora; },

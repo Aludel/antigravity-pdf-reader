@@ -1659,3 +1659,34 @@ body.ns-resizing .split-resizer {
   font-size: 12px;
   padding: 12px 0;
 }
+
+/* Keep the reviewed versions stable while the user edits the original externally. */
+#ns-merge {
+  width: min(1000px, 94vw);
+  max-height: 92vh;
+  padding: 20px;
+  margin: auto;
+  color: var(--ag-fg);
+  background: var(--ag-card);
+  border: 1px solid var(--ag-card-border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+  overflow: auto;
+}
+#ns-merge::backdrop { background: #10152466; }
+#ns-merge-title { font-size: 17px; margin: 0; }
+#ns-merge p { font-size: 13px; margin: 10px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.ns-merge-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ns-merge-columns label { display: grid; min-width: 0; gap: 6px; font-size: 12px; font-weight: 600; }
+.ns-merge-columns textarea {
+  width: 100%; height: 50vh; padding: 12px; resize: none;
+  border: 1px solid var(--ag-card-border); border-radius: 8px;
+  font: 13px/1.55 var(--ag-mono); color: var(--ag-fg); background: var(--ag-bg);
+}
+#ns-original { background: var(--ag-muted); }
+.ns-merge-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
+#ns-sync-mode { display: inline-flex; gap: 4px; align-items: center; }
+@media (max-width: 700px) {
+  .ns-merge-columns { grid-template-columns: minmax(0, 1fr); }
+  .ns-merge-columns textarea { height: 23vh; }
+}

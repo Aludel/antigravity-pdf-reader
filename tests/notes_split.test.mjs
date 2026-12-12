@@ -24,6 +24,7 @@ function element() {
       toggle: (name, on) => on ? classes.add(name) : classes.delete(name),
       contains: name => classes.has(name),
     },
+    showModal() { this.open = true; }, close() { this.open = false; },
     style: { setProperty() {} }, focus() {}, setAttribute() {},
     replaceChildren(...children) { this.children = children; },
     addEventListener(type, fn) { handlers[type] = fn; },
@@ -31,9 +32,11 @@ function element() {
   };
 }
 
-const ids = ['stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
+const ids = ['ns-merge', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
+  'ns-merge-copy', 'ns-proposal', 'ns-original', 'ns-merge-title', 'ns-merge-help', 'ns-original-label',
+  'ns-proposal-label', 'ns-automatic', 'ns-sync-mode', 'ns-sync-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
   'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
-  'ns-mode-overview', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
+  'ns-mode-overview', 'ns-conflict-comparison', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
 const ui = Object.fromEntries(ids.map(id => [id, element()]));
 globalThis.document = { getElementById: id => ui[id], createElement: element };
 globalThis.requestAnimationFrame = fn => fn();
@@ -163,26 +166,50 @@ test('conflict blocks overview, export and document replacement until explicitly
   assert.equal(await flushNotes(), true);
 });
 
+test('a concurrent draft is shown and reloaded instead of the older disk text', async () => {
+  notesMyApi.read = async () => ({ my_notes: 'disk', my_notes_version: 'v1', draft_version: 1 });
+  setDoc({ id: 'concurrent' });
+  await ui['ns-tab-book'].fire();
+  const latest = { my_notes: 'disk', my_notes_version: 'v1', draft_version: 2,
+    draft_path: 'draft.md', draft_text: 'another window' };
+  notesMyApi.write = async () => ({ ...latest, conflict: true, reason: 'stale_draft_version' });
+  type('local');
+  assert.equal(await flushNotes(), false);
+  assert.equal(ui['ns-conflict-comparison'].textContent, latest.draft_text);
+  assert.equal(editor.value, 'local');
+  notesMyApi.read = async () => latest;
+  ui['ns-conflict-reload'].fire();
+  await tick();
+  assert.equal(editor.value, latest.draft_text);
+  assert.equal(await flushNotes(), true);
+});
+
 test('repeated draft confirmation runs once and restores the confirmed disk text', async () => {
   notesMyApi.read = async () => ({
     my_notes: 'file', draft_path: 'draft.md', draft_text: 'draft', draft_version: 4,
-    my_notes_version: 'v4', merged_md_hash: 'hash',
+    my_notes_version: 'v4', merged_md_hash: 'hash', proposed_md: 'merged',
   });
   setDoc({ id: 'draft' });
   await ui['ns-tab-book'].fire();
   assert.equal(editor.value, 'draft');
   let calls = 0;
   const confirm = deferred();
-  notesMyApi.confirm = () => { calls++; return confirm.promise; };
-  const button = ui['ns-confirm-btn'];
+  notesMyApi.confirm = (doc, version, text) => {
+    assert.deepEqual([doc, version, text], ['draft', 4, 'merged']);
+    calls++;
+    return confirm.promise;
+  };
+  await ui['ns-confirm-btn'].fire();
+  const button = ui['ns-merge-confirm'];
+  const saving = button.fire();
   button.fire();
-  button.fire();
+  notesMyApi.read = async () => ({ my_notes: 'merged', draft_version: 5 });
   confirm.resolve({ draft_version: 5 });
-  assert.equal(await flushNotes(), true);
+  await saving;
   button.fire();
   assert.equal(calls, 1);
-  assert.equal(editor.value, 'file');
-  assert.ok(button.classList.contains('hidden'));
+  assert.equal(editor.value, 'merged');
+  assert.ok(ui['ns-confirm-btn'].classList.contains('hidden'));
 });
 
 test('failed page upsert preserves the text until a retry follows the latest PDF page', async () => {

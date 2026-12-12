@@ -161,7 +161,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
             </div>
             <h2 id="empty-title">Read PDFs with Live Context</h2>
-            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat — highlights and notes sync live to Markdown.</p>
+            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.</p>
             <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
             <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.</p>
             <div id="empty-recent" class="empty-recent"></div>
@@ -337,6 +337,21 @@
       </div>
 
       <!-- ===== draggable split resizer & half-screen Typora-like notes panel ===== -->
+      <dialog id="ns-merge" aria-labelledby="ns-merge-title">
+        <h2 id="ns-merge-title"></h2>
+        <p id="ns-merge-help"></p>
+        <div class="ns-merge-columns">
+          <label><span id="ns-original-label"></span><textarea id="ns-original" readonly spellcheck="false"></textarea></label>
+          <label><span id="ns-proposal-label"></span><textarea id="ns-proposal" spellcheck="false"></textarea></label>
+        </div>
+        <p id="ns-merge-status" role="status"></p>
+        <div class="ns-merge-actions">
+          <button id="ns-merge-close" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-open" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-copy" class="ghost-btn small" type="button"></button>
+          <button id="ns-merge-confirm" class="primary-btn small" type="button"></button>
+        </div>
+      </dialog>
       <div id="split-resizer" class="split-resizer hidden" role="separator" aria-orientation="vertical" tabindex="0"></div>
       <section id="notes-split" class="notes-split hidden" aria-label="Notes split panel">
         <div class="ns-head">
@@ -357,7 +372,8 @@
         <div class="ns-subbar">
           <select id="ns-page-note" class="ns-tab hidden" aria-label="Page note"></select>
           <span id="ns-status-badge" class="ns-status">Ready</span>
-          <button id="ns-confirm-btn" type="button" class="pill-act hidden">Keep file &amp; discard draft</button>
+          <button id="ns-confirm-btn" type="button" class="pill-act hidden">Review merge</button>
+          <label id="ns-sync-mode" class="hidden"><input type="checkbox" id="ns-automatic"><span id="ns-sync-label"></span></label>
           <span id="ns-shortcut-hint" class="ns-shortcut-hint">⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save</span>
         </div>
         <div id="ns-conflict-banner" class="ns-conflict hidden" role="alert">
