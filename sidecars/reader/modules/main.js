@@ -65,7 +65,7 @@ export function initM1() {
     onItemsChanged,
     onDocOpened(doc) {
       setDoc(doc);
-      setPage(bridge.page);
+      setPage(window.__pdfReaderBridge?.page || 1);
     },
     onPageChanged(page) {
       setPage(page);

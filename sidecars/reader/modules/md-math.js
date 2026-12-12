@@ -246,10 +246,15 @@ export function mountDualModeEditor(container, {
   placeholder = 'Add a comment…',
   onSave,
   onCancel,
+  onInput,
+  draft,
+  zh = false,
   autoEdit = false,
 } = {}) {
   let current = String(value ?? '');
-  let editing = Boolean(autoEdit);
+  let editing = Boolean(autoEdit || draft !== undefined);
+  let source = draft ?? current;
+  let saving = null;
 
   const renderView = () => {
     container.replaceChildren();
@@ -263,12 +268,17 @@ export function mountDualModeEditor(container, {
         preview.classList.add('placeholder');
         preview.textContent = placeholder;
       }
-      preview.title = 'Click to edit (Markdown + LaTeX)';
-      preview.addEventListener('click', () => {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'tbtn m1-edit';
+      edit.textContent = zh ? '编辑' : 'Edit';
+      const startEdit = () => {
         editing = true;
         renderView();
-      });
-      container.appendChild(preview);
+      };
+      preview.addEventListener(current.trim() ? 'dblclick' : 'click', startEdit);
+      edit.addEventListener('click', startEdit);
+      container.append(preview, edit);
       return;
     }
 
@@ -278,7 +288,7 @@ export function mountDualModeEditor(container, {
     const ta = document.createElement('textarea');
     ta.className = 'pop-comment m1-dual-textarea';
     ta.rows = Math.max(3, Math.min(10, current.split('\n').length + 1));
-    ta.value = current;
+    ta.value = source;
     ta.placeholder = placeholder;
 
     const live = document.createElement('div');
@@ -293,39 +303,56 @@ export function mountDualModeEditor(container, {
         live.replaceChildren();
       }
     };
-    ta.addEventListener('input', updateLive);
+    ta.addEventListener('input', () => {
+      source = ta.value;
+      onInput?.(source);
+      updateLive();
+    });
 
     const actions = document.createElement('div');
     actions.className = 'm1-dual-actions';
     const btnCancel = document.createElement('button');
     btnCancel.type = 'button';
     btnCancel.className = 'ghost-btn small';
-    btnCancel.textContent = 'Cancel';
+    btnCancel.textContent = zh ? '取消' : 'Cancel';
     const btnSave = document.createElement('button');
     btnSave.type = 'button';
     btnSave.className = 'primary-btn small';
-    btnSave.textContent = 'Save';
+    btnSave.textContent = zh ? '保存' : 'Save';
 
-    const finishSave = async () => {
-      const next = ta.value;
-      current = next;
-      editing = false;
-      renderView();
-      if (typeof onSave === 'function') await onSave(next);
+    const finishSave = () => {
+      if (saving) return saving;
+      ta.readOnly = btnSave.disabled = btnCancel.disabled = true;
+      saving = Promise.resolve().then(() => onSave?.(source)).then(ok => {
+        if (ok === false) return false;
+        current = source;
+        editing = false;
+        renderView();
+        return true;
+      }).finally(() => {
+        saving = null;
+        ta.readOnly = btnSave.disabled = btnCancel.disabled = false;
+      });
+      return saving;
     };
     const finishCancel = () => {
+      if (saving) return;
+      source = current;
       editing = false;
       renderView();
-      if (typeof onCancel === 'function') onCancel();
+      onCancel?.();
     };
 
     btnSave.addEventListener('click', finishSave);
     btnCancel.addEventListener('click', finishCancel);
     ta.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        e.stopPropagation();
         e.preventDefault();
         finishSave();
       } else if (e.key === 'Escape') {
+        e.stopPropagation();
         e.preventDefault();
         finishCancel();
       }
@@ -338,13 +365,13 @@ export function mountDualModeEditor(container, {
     wrap.appendChild(actions);
     container.appendChild(wrap);
     updateLive();
-    ta.focus();
+    if (container.isConnected) ta.focus();
   };
 
   renderView();
   return {
-    getValue: () => current,
-    setValue: (v) => { current = String(v ?? ''); renderView(); },
+    getValue: () => source,
+    setValue: (v) => { source = current = String(v ?? ''); renderView(); },
     startEdit: () => { editing = true; renderView(); },
   };
 }

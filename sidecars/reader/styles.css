@@ -1301,25 +1301,21 @@ body.tray-open .toast { top: 102px; }
   background: var(--ag-bg);
   overflow: hidden;
 }
-.m1-dual-bar {
+.m1-dual-actions {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  border-bottom: 1px solid var(--ag-border);
-  background: var(--ag-muted);
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 5px;
 }
-.m1-dual-tab {
-  height: 22px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ag-fg-muted);
-  font-size: 11px;
-  font-weight: 600;
+.m1-edit { margin: 0 6px 4px; font-size: 12px; }
+.m1-md-preview, .m1-dual-live {
+  padding: 7px 9px;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
-.m1-dual-tab.active { background: var(--ag-card); color: var(--ag-fg); }
+.m1-dual-live { border-top: 1px solid var(--ag-border); max-height: 170px; }
+#hl-popover { max-height: calc(100% - 56px); overflow-y: auto; }
+#hl-popover .m1-md-preview { max-height: 240px; }
 .m1-dual-textarea {
   display: block;
   width: 100%;
