@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'knowledge.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -305,7 +305,7 @@ class StoreWorker {
     const id = this.nextId++;
     const payload = `${JSON.stringify({ id, method, params })}\n`;
     return new Promise((resolveCall, rejectCall) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs === null ? null : setTimeout(() => {
         this.pending.delete(id);
         rejectCall(new Error(`Storage RPC timeout: ${method}`));
       }, timeoutMs);
@@ -332,7 +332,11 @@ class StoreWorker {
 }
 
 const worker = new StoreWorker();
-process.on('exit', () => worker.shutdown());
+let visionWorker = null;
+process.on('exit', () => {
+  visionWorker?.shutdown();
+  worker.shutdown();
+});
 
 // ---------------------------------------------------------------------------
 // doc cache & helper functions
@@ -1027,6 +1031,21 @@ api('/api/doc/meta', async (d) => {
   });
   const doc = cacheDoc(res?.doc);
   return { ok: Boolean(doc), doc: publicDoc(doc) };
+});
+
+api('/api/book-index', async (d) => {
+  const doc = await requireDoc(d.doc);
+  if (d.op !== 'ocr') return worker.call('book_index', { ...d, doc: doc.id }, 60000);
+  // Vision has its own bounded lock, compilation and recognition waits. Keep
+  // notes and navigation responsive, and release the extra process when done.
+  if (visionWorker) throw new Error('Local OCR is busy. Retry when it finishes.');
+  visionWorker = new StoreWorker();
+  try {
+    return await visionWorker.call('book_index', { ...d, doc: doc.id }, null);
+  } finally {
+    visionWorker.shutdown();
+    visionWorker = null;
+  }
 });
 
 api('/api/knowledge', async (d) => {

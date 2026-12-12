@@ -570,6 +570,7 @@ function applyI18n() {
   $('find-input').placeholder = t.findPlaceholder;
   $('crop-hint').textContent = t.cropHint;
   $('link-peek-cta').textContent = t.linkPeekCta;
+  $('mi-initialize').textContent = S.lang === 'zh' ? 'PDF 初始化' : 'Initialize PDF';
   $('mi-knowledge').textContent = S.lang === 'zh' ? '知识导图与星图' : 'Knowledge map';
   $('mi-night').textContent = t.darkPages;
   $('mi-autohide').textContent = t.autoHideBar;
@@ -2783,6 +2784,7 @@ $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   closeFloating();
+  if (act === 'initialize') return window.__pdfReaderM1.openKnowledge(true);
   if (act === 'knowledge') return window.__pdfReaderM1.openKnowledge();
   if (act === 'night') {
     S.night = !S.night;

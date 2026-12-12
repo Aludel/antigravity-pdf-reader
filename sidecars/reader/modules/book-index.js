@@ -1,0 +1,392 @@
+import { apiPost } from './api.js';
+import { tr } from './state.js';
+import { on } from './bus.js';
+
+function statements(text) {
+  return text.normalize('NFKC').split(/(?:[。！？；\n]|[.?!]\s+)/u)
+    .map(s => s.trim().replace(/\s+/g, ' ')).filter(Boolean);
+}
+
+const passing = /例如|比如|举例|举个例子|\b(?:for example|e\.g\.|for instance)\b/i;
+const definition = /定义为|是指|称为|定义[：:]|\b(?:is defined as|refers to|is called)\b/i;
+const author = /^(?:本文认为|作者认为|我认为|我们认为|本书主张|I argue that|we propose that)[，, ]*/i;
+const normalize = text => text.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
+
+// Local suggestions only. Do not infer edges or progress from co-occurrence.
+export function candidates(pages) {
+  const found = new Map();
+  for (const { page, text, bbox, source } of pages) {
+    for (const sentence of statements(text)) {
+      if (passing.test(sentence)) continue;
+      const thesis = author.test(sentence);
+      const heading = sentence.match(/^(?:第[一二三四五六七八九十百\d]+[章节]|\d+(?:\.\d+)+)\s*(.{2,48})$/);
+      let name = thesis ? sentence.replace(author, '').slice(0, 48)
+        : heading?.[1] || (definition.test(sentence) ? sentence.split(definition)[0] : '');
+      name = name.trim().replace(/^(?:所谓|定义[:： ]*|the )|[，,：:]$/gi, '').trim();
+      if (name.length < 2 || name.length > 64) continue;
+      const key = normalize(name);
+      if (!found.has(key) || (found.get(key).heading && !heading)) {
+        found.set(key, { name, page, bbox, source, candidate: key, quote: sentence.slice(0, 1000), heading: !!heading,
+          origin: thesis ? 'author' : 'concept' });
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+function includesTerm(text, term) {
+  let start = text.indexOf(term);
+  while (start >= 0) {
+    const end = start + term.length;
+    const left = /^[a-z0-9]/.test(term) && /[a-z0-9_]/.test(text[start - 1] || '');
+    const right = /[a-z0-9]$/.test(term) && /[a-z0-9_]/.test(text[end] || '');
+    if (!left && !right) return true;
+    start = text.indexOf(term, start + 1);
+  }
+  return false;
+}
+
+export function lookup(pages, node) {
+  const terms = [node.name, ...(node.aliases || '').split(/[,，;；]/)].map(normalize).filter(Boolean);
+  const byPage = new Map();
+  const order = ['definition', 'derivation', 'application', 'mention', 'passing'];
+  for (const { page, text, bbox, source } of pages) {
+    for (const sentence of statements(text)) {
+      const normalized = normalize(sentence);
+      if (!terms.some(term => includesTerm(normalized, term))) continue;
+      const role = passing.test(sentence) ? 'passing' : definition.test(sentence) ? 'definition'
+        : /推导|可得|由此|\bderiv(?:e|ed|ation)\b/i.test(sentence) ? 'derivation'
+        : /应用|用于|利用|\b(?:apply|using|applied)\b/i.test(sentence) ? 'application' : 'mention';
+      const priority = order.indexOf(role);
+      if (!byPage.has(page) || byPage.get(page).priority > priority) {
+        byPage.set(page, { page, quote: sentence.slice(0, 500), bbox, source, role, priority });
+      }
+    }
+  }
+  return [...byPage.values()].sort((a, b) => a.priority - b.priority || a.page - b.page);
+}
+
+export function roleName(role) {
+  return { definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
+    application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及') }[role];
+}
+
+const request = (doc, op, fields = {}) => apiPost('/api/book-index', { doc: doc.id, fp: doc.fp, op, ...fields });
+const cursor = job => ({ token: job.token, next_page: job.next_page });
+const matches = (a, b) => a?.id === b?.id && a?.fp === b?.fp;
+let running = null;
+
+// One foreground reader owns at most one serial batch loop. Closing the dialog
+// leaves reading available. Changing the book or closing the reader stops scheduling.
+async function run(doc, state, update) {
+  const task = { doc, state, update, pause: false };
+  running = task;
+  const bridge = window.__pdfReaderBridge;
+  const cancel = on('state:doc', ({ doc: current }) => {
+    if (!matches(doc, current)) task.pause = true;
+  });
+  try {
+    while (state.job.status === 'running') {
+      task.update(state, true);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      if (running !== task || !matches(doc, bridge.doc)) task.pause = true;
+      Object.assign(state, await request(doc, task.pause ? 'pause' : 'advance', cursor(state.job)));
+    }
+    if (running === task && matches(doc, bridge.doc)) {
+      running = null;
+      if (!task.update(state, false)) bridge.toast(state.job.status === 'done'
+        ? tr('PDF indexing finished. Open Initialize PDF to review.', 'PDF 初始化完成，可打开「PDF 初始化」审核。')
+        : tr('Index paused', '已暂停初始化'));
+    }
+  } catch (err) {
+    if (matches(doc, bridge.doc) && !task.update(state, false, err)) bridge.toast(err.message);
+  } finally {
+    cancel();
+    if (running === task) running = null;
+  }
+}
+
+function pageSources(row) {
+  const parts = [];
+  if (row.text) parts.push({ page: row.page, text: row.text, source: 'PDF' });
+  for (const block of row.ocr.blocks) {
+    if (typeof block?.text === 'string') parts.push({
+      page: row.page, text: block.text, bbox: block.bbox || block.rect, source: 'OCR',
+    });
+  }
+  if (row.ocr.text) parts.push({ page: row.page, text: row.ocr.text, source: 'OCR' });
+  return parts;
+}
+
+export async function collectIndex(state, node, fetchPages, active) {
+  const hits = new Map();
+  const empty = [], failed = [];
+  let first = 1, count = 0;
+  while (first <= state.total && count < state.indexed && active()) {
+    const rows = await fetchPages(first);
+    if (!active()) return null;
+    if (!rows.length || rows[0].page < first) throw new Error(tr('Index changed. Refresh.', '索引已变化，请刷新。'));
+    const sources = [];
+    for (const row of rows) {
+      const parts = pageSources(row);
+      if (row.status === 'failed' && !row.ocr.text?.trim()) failed.push(row.page);
+      else if (!parts.some(part => /\p{L}/u.test(part.text))) empty.push(row.page);
+      sources.push(...parts);
+    }
+    for (const hit of node ? lookup(sources, node) : candidates(sources)) {
+      const key = node ? hit.page : hit.candidate;
+      if (!hits.has(key) || (hits.get(key).heading && !hit.heading)) hits.set(key, hit);
+    }
+    count += rows.length;
+    first = rows.at(-1).page + 1;
+  }
+  const results = [...hits.values()];
+  if (node) results.sort((a, b) => a.priority - b.priority || a.page - b.page);
+  return { results, empty, failed, count };
+}
+
+export async function inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button }) {
+  const section = el('section', 'kg-results');
+  details.replaceChildren(section);
+  details.scrollTop = 0;
+  error.textContent = '';
+  const active = () => current() && section.isConnected;
+  const title = el('h3', '', node ? node.name : tr('Initialize PDF', 'PDF 初始化'));
+  const progress = el('progress', 'kg-meter');
+  const status = el('p', 'kg-coverage', tr('Reading document outline…', '读取文档目录…'));
+  status.setAttribute('role', 'status');
+  const actions = el('div', 'kg-actions');
+  const results = el('div', 'kg-index-results');
+  const refresh = () => inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button });
+  section.append(title, progress, status, actions, results, button(tr('Back', '返回'), showCard));
+  let state, seq = 0;
+  function fail(err) {
+    if (!active()) return;
+    error.textContent = err.message;
+    actions.replaceChildren(button(tr('Refresh', '刷新'), refresh));
+    progress.removeAttribute('value');
+    status.textContent = tr('Index unavailable', '暂时无法读取索引');
+  }
+  async function start(op, fields) {
+    if (!active()) return;
+    if (running) {
+      error.textContent = tr('Another scan is finishing. Refresh to continue.', '上一次扫描正在结束，请刷新后继续。');
+      return;
+    }
+    const turn = ++seq;
+    actions.replaceChildren();
+    results.replaceChildren();
+    try {
+      const res = await request(doc, op, { ...cursor(state.job), ...fields });
+      if (turn !== seq) return;
+      if (!active()) {
+        await request(doc, 'pause', cursor(res.job));
+        return;
+      }
+      Object.assign(state, res);
+      run(doc, state, render);
+    } catch (err) { fail(err); }
+  }
+
+  function options() {
+    const range = el('form', 'kg-range');
+    const select = el('select', 'kg-chapter');
+    select.setAttribute('aria-label', tr('Chapter or range', '章节或页码范围'));
+    select.add(new Option(tr('Whole PDF', '全书'), 'all'));
+    const chapters = state.chapters;
+    for (const [i, c] of chapters.entries()) select.add(new Option('p.' + c.page + '  ' + c.title, String(i)));
+    select.add(new Option(tr('Custom range', '自定义页码'), 'custom'));
+    const pageInput = (value, name) => {
+      const input = el('input');
+      Object.assign(input, { type: 'number', name, min: 1, max: state.total, value, required: true });
+      input.setAttribute('aria-label', name === 'first' ? tr('First page', '起始页') : tr('Last page', '结束页'));
+      input.oninput = () => { select.value = 'custom'; };
+      return input;
+    };
+    const first = pageInput(1, 'first'), last = pageInput(state.total, 'last');
+    select.onchange = () => {
+      if (select.value === 'custom') return first.focus();
+      const i = Number(select.value);
+      first.value = chapters[i]?.page || 1;
+      last.value = chapters[i + 1] ? chapters[i + 1].page - 1 : state.total;
+    };
+    const submit = el('button', 'kg-start', state.indexed ? tr('Index range', '索引此范围') : tr('Start', '开始初始化'));
+    range.append(select, first, el('span', '', '–'), last, submit);
+    range.onsubmit = e => {
+      e.preventDefault();
+      if (first.valueAsNumber > last.valueAsNumber) {
+        error.textContent = tr('Start page exceeds end page.', '起始页不能大于结束页。');
+        return;
+      }
+      error.textContent = '';
+      start('start', { first: first.valueAsNumber, last: last.valueAsNumber });
+    };
+    actions.append(range);
+  }
+
+  function render(snapshot, busy, err) {
+    if (!active()) return false;
+    if (err) { fail(err); return true; }
+    state = snapshot;
+    const { job, total, indexed } = state;
+    const unfinished = job.status && job.status !== 'done';
+    progress.max = total;
+    progress.value = indexed;
+    status.textContent = indexed + '/' + total + tr(' pages indexed', ' 页已索引')
+      + (unfinished ? ' · ' + (busy ? tr('Processing', '处理中') : tr('Pending', '待继续'))
+        + ' ' + job.next_page + '–' + job.last_page : '');
+    actions.replaceChildren();
+    if (busy) {
+      const pause = button(tr('Pause', '暂停'), () => {
+        if (running) running.pause = true;
+        pause.disabled = true;
+      }, 'kg-pause');
+      pause.disabled = !!running?.pause;
+      actions.append(pause, el('small', '', tr('Close the map to read while indexing.', '可关闭图谱继续阅读，初始化会在本窗口继续。')));
+      return true;
+    }
+    if (unfinished) actions.append(button(tr('Resume', '继续初始化'), () => start('resume'), 'kg-resume'));
+    if (!node || !indexed) options();
+    if (!indexed) {
+      results.append(el('p', '', tr('Choose a range. Local text and cached OCR only. Suggestions need your approval.',
+        '选择页码范围。仅使用本地文字和已有 OCR，候选经确认才加入图谱。')));
+    } else {
+      const turn = ++seq;
+      readResults(turn).catch(err => { if (active() && turn === seq) fail(err); });
+    }
+    return true;
+  }
+
+  async function readResults(turn) {
+    const cached = state;
+    const valid = () => active() && turn === seq;
+    const report = await collectIndex(cached, node, async first => {
+      const res = await request(doc, 'pages', { ...cursor(cached.job), signature: cached.signature, first, last: cached.total });
+      return res.pages;
+    }, valid);
+    if (!valid() || !report) return;
+    const { empty, failed, count } = report;
+    results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
+      + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
+    function ocrButton(getPage) {
+      const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
+        const page = getPage();
+        if (!page) return;
+        error.textContent = '';
+        section.inert = true;
+        ocr.textContent = tr('Recognizing…', '识别中…');
+        try {
+          const answer = await request(doc, 'ocr', { page });
+          if (valid()) {
+            if (answer.recognized) refresh();
+            else ocr.textContent = tr('No text · retry', '无文字 · 重试');
+          }
+        } catch (err) {
+          if (valid()) { error.textContent = err.message; ocr.textContent = tr('Retry OCR', '重试 OCR'); }
+        } finally { section.inert = false; }
+      }, 'kg-ocr');
+      return ocr;
+    }
+    if (state.can_ocr) {
+      const manual = el('details', 'kg-ocr-page');
+      const input = el('input');
+      Object.assign(input, { type: 'number', min: 1, max: state.total, required: true,
+        value: window.__pdfReaderBridge.page || 1 });
+      input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
+      manual.append(el('summary', '', tr('OCR any indexed page', '指定已索引页进行 OCR')),
+        el('p', '', tr('For scans with selectable headers, enter the PDF page number.',
+          '若扫描页只有页眉可选，可输入 PDF 物理页码识别正文。')),
+        input, ocrButton(() => input.reportValidity() ? input.valueAsNumber : null));
+      results.append(manual);
+    }
+    if (empty.length || failed.length) {
+      const gaps = el('details', 'kg-gaps');
+      gaps.append(el('summary', '', tr('Pages to check', '查看待检查页')), el('p', '', state.can_ocr
+        ? tr('Use local Vision OCR one page at a time. Blank pages may have no text.', '可按页运行本机 Vision OCR。空白页可能没有文字。')
+        : tr('Open a page and attach a crop manually.', '可打开原页并手动框选。')));
+      const pages = [...failed, ...empty];
+      let offset = 0;
+      const next = button(tr('More pages', '更多页'), renderPages);
+      gaps.append(next);
+      function renderPages() {
+        for (const page of pages.slice(offset, offset + 20)) {
+          const row = el('div', 'kg-gap');
+          row.append(button('p.' + page + (failed.includes(page) ? tr(' · Failed', ' · 失败') : ''), () => jump({ page })));
+          if (state.can_ocr) row.append(ocrButton(() => page));
+          next.before(row);
+        }
+        offset += 20;
+        next.hidden = offset >= pages.length;
+      }
+      renderPages();
+      results.append(gaps);
+    }
+    if (node) {
+      results.append(el('p', '', tr('Roles are estimates. Pin verified evidence.', '按名称和别名反查。核实后可保存为依据。')));
+    }
+    const existing = new Set(data.nodes.flatMap(n => [n.name, ...n.aliases.split(/[,，;；]/)]).map(normalize));
+    const reviewed = hit => existing.has(hit.candidate) || Boolean(state.reviews[hit.candidate]);
+    const skipped = hit => Object.hasOwn(state.reviews, hit.candidate) && state.reviews[hit.candidate] === null;
+    const hits = node ? report.results : report.results.filter(hit => !reviewed(hit));
+    const list = el('div');
+    const foot = el('details', 'kg-other');
+    const summary = el('summary');
+    foot.append(summary);
+    const counter = el('p', 'kg-review-count');
+    let offset = 0;
+    const more = button(tr('Show more', '查看更多'), batch);
+    function drawCounts() {
+      const ignored = hits.filter(skipped).length;
+      if (!node) counter.textContent = tr('Pending ', '待审核 ') + (hits.length - ignored)
+        + tr(' · In map ', ' · 已入图 ') + (report.results.length - hits.length)
+        + tr(' · Skipped ', ' · 已跳过 ') + ignored;
+      summary.textContent = node ? tr('Other mentions and examples', '次要提及和举例') : tr('Skipped', '已跳过');
+      foot.hidden = foot.childElementCount <= 1;
+    }
+    function rowFor(hit) {
+      const wrap = el('div', 'kg-result');
+      const row = button('', () => node ? jump(hit) : edit({}, hit), 'kg-hit');
+      const label = (hit.name || roleName(hit.role)) + ' · p.' + hit.page + ' · ' + hit.source;
+      row.append(el('strong', '', label), el('span', '', hit.quote));
+      wrap.append(row);
+      if (node) {
+        if (!node.evidence?.some(e => e.page === hit.page && e.quote === hit.quote)) {
+          wrap.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
+        }
+      } else {
+        const skip = skipped(hit);
+        wrap.append(button(tr('Source', '原文'), () => jump(hit)), button(skip ? tr('Restore', '恢复') : tr('Skip', '跳过'), async () => {
+          if (!await change(skip ? 'restore' : 'skip', { candidate: hit.candidate }) || !valid()) return;
+          if (skip) delete state.reviews[hit.candidate];
+          else state.reviews[hit.candidate] = null;
+          wrap.remove();
+          (skip ? list : foot).append(rowFor(hit));
+          drawCounts();
+        }, skip ? 'kg-restore' : 'kg-skip'));
+      }
+      return wrap;
+    }
+    function batch() {
+      for (const hit of hits.slice(offset, offset + 40)) {
+        const other = node ? ['passing', 'mention'].includes(hit.role) : skipped(hit);
+        (other ? foot : list).append(rowFor(hit));
+      }
+      offset += 40;
+      more.hidden = offset >= hits.length;
+      drawCounts();
+    }
+    batch();
+    if (!hits.length) list.append(el('p', '', tr('No new matches in indexed pages.', '已索引页没有新匹配。')));
+    results.append(counter, list, foot, more, button(tr('Refresh', '刷新'), refresh, 'kg-refresh'));
+  }
+
+  try {
+    state = await request(doc, 'status');
+    if (!active()) return;
+    state.reviews = Object.assign(Object.create(null), state.reviews);
+    if (running && matches(doc, running.doc)) {
+      running.update = render;
+      render(running.state, true);
+    } else render(state, false);
+  } catch (err) { fail(err); }
+}

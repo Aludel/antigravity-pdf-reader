@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Added per-edition knowledge maps with study and review progress, user-confirmed candidates, weighted connections and page lookup. This upgrades the application schema to 3.2. Back up the complete notes directory before upgrading both reader and MCP server together.
+- Added per-edition knowledge maps with study and review progress, user-confirmed candidates, weighted connections and page lookup. Added resumable local PDF indexing, candidate review, per-page OCR, neighbor exploration and multiple pinned sources. This upgrades the application schema to 3.3. Back up the complete notes directory before upgrading both reader and MCP server together.
 - Added SQLite migration, selectable multi-capture snapshots, host annotation tasks and opt-in direct annotations.
 - Added offline KaTeX, editable annotations and a resizable half-width page and book notes panel.
 - Preserve existing Markdown originals and offer per-book drafts for manual merging.

@@ -1,4 +1,6 @@
 // A local map is scoped to one reader session and one PDF fingerprint.
+import { inspectBook, roleName } from './book-index.js';
+export { candidates, lookup } from './book-index.js';
 import { apiPost } from './api.js';
 import { M1State, tr } from './state.js';
 import { on } from './bus.js';
@@ -71,71 +73,23 @@ export function ranks(nodes, edges) {
   return rank;
 }
 
-function statements(text) {
-  return text.normalize('NFKC').split(/(?:[。！？；\n]|[.?!]\s+)/u)
-    .map(s => s.trim().replace(/\s+/g, ' ')).filter(Boolean);
-}
-
-const passing = /例如|比如|举例|举个例子|\b(?:for example|e\.g\.|for instance)\b/i;
-const definition = /定义为|是指|称为|定义[：:]|\b(?:is defined as|refers to|is called)\b/i;
-const author = /^(?:本文认为|作者认为|我认为|我们认为|本书主张|I argue that|we propose that)[，, ]*/i;
-const normalize = text => text.normalize('NFKC').toLowerCase().trim().replace(/\s+/g, ' ');
-
-// Local suggestions only. Do not infer edges or progress from co-occurrence.
-export function candidates(pages) {
-  const found = new Map();
-  for (const { page, text, bbox } of pages) {
-    for (const sentence of statements(text)) {
-      if (passing.test(sentence)) continue;
-      const thesis = author.test(sentence);
-      const heading = sentence.match(/^(?:第[一二三四五六七八九十百\d]+[章节]|\d+(?:\.\d+)+)\s*(.{2,48})$/);
-      let name = thesis ? sentence.replace(author, '').slice(0, 48)
-        : heading?.[1] || (definition.test(sentence) ? sentence.split(definition)[0] : '');
-      name = name.trim().replace(/^(?:所谓|定义[:： ]*|the )|[，,：:]$/gi, '').trim();
-      if (name.length < 2 || name.length > 64) continue;
-      const key = normalize(name);
-      if (!found.has(key) || (found.get(key).heading && !heading)) {
-        found.set(key, { name, page, bbox, quote: sentence.slice(0, 1000), heading: !!heading,
-          origin: thesis ? 'author' : 'concept' });
-      }
-    }
+// A prerequisite points from the earlier concept to the later one.
+// Group all edges to a neighbor so multiple relations never duplicate a card.
+export function neighborhood(edges, id) {
+  const result = new Map();
+  for (const e of edges) {
+    if (e.source !== id && e.target !== id) continue;
+    const incoming = e.target === id;
+    const other = incoming ? e.source : e.target;
+    const group = result.get(other) || { side: 0, links: [] };
+    if (e.relation === 'requires') group.side = incoming ? -1 : 1;
+    group.links.push({ incoming, relation: e.relation });
+    result.set(other, group);
   }
-  return [...found.values()];
+  return result;
 }
 
-function includesTerm(text, term) {
-  let start = text.indexOf(term);
-  while (start >= 0) {
-    const end = start + term.length;
-    const left = /^[a-z0-9]/.test(term) && /[a-z0-9_]/.test(text[start - 1] || '');
-    const right = /[a-z0-9]$/.test(term) && /[a-z0-9_]/.test(text[end] || '');
-    if (!left && !right) return true;
-    start = text.indexOf(term, start + 1);
-  }
-  return false;
-}
-
-export function lookup(pages, node) {
-  const terms = [node.name, ...(node.aliases || '').split(/[,，;；]/)].map(normalize).filter(Boolean);
-  const byPage = new Map();
-  const order = ['definition', 'derivation', 'application', 'mention', 'passing'];
-  for (const { page, text, bbox } of pages) {
-    for (const sentence of statements(text)) {
-      const normalized = normalize(sentence);
-      if (!terms.some(term => includesTerm(normalized, term))) continue;
-      const role = passing.test(sentence) ? 'passing' : definition.test(sentence) ? 'definition'
-        : /推导|可得|由此|\bderiv(?:e|ed|ation)\b/i.test(sentence) ? 'derivation'
-        : /应用|用于|利用|\b(?:apply|using|applied)\b/i.test(sentence) ? 'application' : 'mention';
-      const priority = order.indexOf(role);
-      if (!byPage.has(page) || byPage.get(page).priority > priority) {
-        byPage.set(page, { page, quote: sentence.slice(0, 500), bbox, role, priority });
-      }
-    }
-  }
-  return [...byPage.values()].sort((a, b) => a.priority - b.priority || a.page - b.page);
-}
-
-export async function openKnowledge() {
+export async function openKnowledge(initialize = false) {
   const bridge = window.__pdfReaderBridge;
   const doc = bridge.doc;
   if (!doc || !doc.fp) return bridge.toast(tr('Open a PDF first', '请先打开 PDF'));
@@ -164,6 +118,7 @@ export async function openKnowledge() {
   let selected = null;
   let stars = true;
   let isolated = false;
+  let focused = false;
   let busy = false;
   const types = { concept: tr('Concept', '概念'), method: tr('Method', '方法'),
     author: tr('Author’s thesis', '作者观点'), supplement: tr('Supplement', '书外补充') };
@@ -173,15 +128,24 @@ export async function openKnowledge() {
   const search = el('input', 'kg-search');
   search.placeholder = tr('Find a concept or alias', '查找知识点或别名');
   search.setAttribute('aria-label', search.placeholder);
-  search.oninput = () => draw();
+  search.oninput = () => { focused = false; draw(); };
   const mode = button('', () => {
-    stars = !stars;
+    if (!focused) stars = !stars;
+    focused = false;
     draw();
     graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, 'kg-mode');
-  const filter = button(tr('Isolated', '孤立点'), () => { isolated = !isolated; draw(); }, 'kg-isolated');
-  bar.append(el('strong', '', tr('Knowledge map', '知识导图')), stats, search, mode, filter,
-    button(tr('Scan book', '提取全书候选'), () => inspect(), 'kg-scan'),
+  const filter = button(tr('Isolated', '孤立点'), () => { focused = false; isolated = !isolated; draw(); }, 'kg-isolated');
+  const focus = button(tr('Neighbors', '关联视图'), () => {
+    focused = !focused;
+    isolated = false;
+    search.value = '';
+    draw();
+    showCard();
+    graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }, 'kg-focus');
+  bar.append(el('strong', '', tr('Knowledge map', '知识导图')), stats, search, mode, focus, filter,
+    button(tr('Initialize PDF', 'PDF 初始化'), () => inspect(), 'kg-scan'),
     button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add'),
     button(tr('Close', '关闭'), () => dialog.close(), 'kg-close'));
 
@@ -195,8 +159,10 @@ export async function openKnowledge() {
       const res = await apiPost('/api/knowledge', { ...fields, doc: doc.id, fp: doc.fp, revision: data.revision, op });
       if (!current()) return;
       data = res;
+      if (op === 'skip' || op === 'restore') return true;
       selected = data.nodes.find(n => n.id === res.selected) || data.nodes[0];
-      if (op === 'add') { isolated = false; search.value = ''; }
+      if (op === 'add') { isolated = focused = false; search.value = ''; }
+      if (!selected) focused = false;
       draw();
       showCard();
       if (op === 'add') graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -206,6 +172,52 @@ export async function openKnowledge() {
       bar.inert = body.inert = false;
       busy = false;
     }
+  }
+
+  function follow(id) {
+    selected = data.nodes.find(n => n.id === id);
+    search.value = '';
+    isolated = false;
+    draw();
+    showCard();
+    graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function drawFocus() {
+    const around = neighborhood(data.edges, selected.id);
+    const groups = [[], [], []];
+    for (const n of data.nodes) {
+      const neighbor = around.get(n.id);
+      if (neighbor) groups[neighbor.side + 1].push(n);
+    }
+    const labels = [tr('Prerequisites', '先修知识'), tr('Related', '其他关联'), tr('Next concepts', '后续知识')];
+    const center = el('div', 'kg-hub');
+    center.append(star(selected), el('strong', '', selected.name), el('small', '', stages[selected.stage]));
+    graph.append(center);
+    if (!around.size) {
+      graph.append(el('p', 'kg-empty', tr('No confirmed connections yet.', '尚未确认与其他知识点的关系。')));
+      return;
+    }
+    const columns = el('div', 'kg-neighbors');
+    for (const [i, nodes] of groups.entries()) {
+      if (!nodes.length) continue;
+      const group = el('section');
+      group.append(el('h3', '', labels[i] + ' · ' + nodes.length));
+      for (const n of nodes) {
+        const b = button('', () => follow(n.id), 'kg-neighbor');
+        const kinds = around.get(n.id).links.map(link => {
+          if (link.relation === 'requires') return link.incoming
+            ? tr('Prerequisite', '先修') : tr('Next concept', '后续');
+          if (link.relation === 'applies' && !link.incoming) return tr('Applied by center', '被中心知识点应用');
+          return relations[link.relation];
+        });
+        b.append(el('strong', '', n.name), el('small', '', kinds.join(' · ') + ' · ' + stages[n.stage]));
+        group.append(b);
+      }
+      columns.append(group);
+    }
+    graph.append(columns);
+    frame.scrollTop = 0;
   }
 
   function draw() {
@@ -225,13 +237,22 @@ export async function openKnowledge() {
     mode.textContent = stars ? tr('Show route', '学习路线') : tr('Show stars', '切换星图');
     filter.setAttribute('aria-pressed', isolated);
     stats.textContent = nodes.filter(n => n.stage).length + '/' + nodes.length + tr(' learned', ' 已学');
-    frame.classList.toggle('kg-stars', stars);
+    focus.disabled = !selected;
+    focus.setAttribute('aria-pressed', focused);
+    frame.classList.toggle('kg-stars', stars && !focused);
+    graph.classList.toggle('kg-focused', focused);
     graph.replaceChildren();
     graph.style.width = graph.style.height = '';
+    if (focused && selected) {
+      mode.textContent = stars ? tr('Show stars', '切换星图') : tr('Show route', '学习路线');
+      frame.setAttribute('aria-label', tr('Neighbors', '关联视图'));
+      drawFocus();
+      return;
+    }
     frame.setAttribute('aria-label', stars ? tr('Stars', '星图') : tr('Route', '路线图'));
     if (!visible.length) {
       graph.append(el('p', 'kg-empty', nodes.length ? tr('No matching concepts', '没有匹配的知识点')
-        : tr('Add a concept from this page or a selected capture.', '从当前页或已勾选的截图添加第一个知识点。')));
+        : tr('Initialize this PDF to review suggestions, or add a concept from the current page.', '先初始化 PDF 审核候选，或从当前页直接添加知识点。')));
       return;
     }
     let width = 0, height = 0;
@@ -317,97 +338,17 @@ export async function openKnowledge() {
     type.onchange();
     const save = el('button', 'kg-save', tr('Save concept', '保存知识点'));
     save.type = 'submit';
-    form.append(use, anchor, save, button(tr('Cancel', '取消'), showCard));
+    form.append(use, anchor, save, button(tr('Cancel', '取消'), seed.candidate ? () => inspect() : showCard));
     form.onsubmit = e => {
       e.preventDefault();
-      change(node.id ? 'edit' : 'add', { ...Object.fromEntries(new FormData(form)), id: node.id || '', bbox });
+      change(node.id ? 'edit' : 'add', { ...Object.fromEntries(new FormData(form)), id: node.id || '', bbox, candidate: seed.candidate || '' });
     };
     details.append(form);
     name.focus();
   }
 
-  const pages = [];
-  let processed = 0, unreadable = 0, size = 0;
-  let scanning = false;
-  async function inspect(node = null) {
-    if (scanning || !current()) return;
-    error.textContent = '';
-    const section = el('section', 'kg-results');
-    const progress = el('p');
-    const results = el('div');
-    const stopButton = button(tr('Pause', '暂停'), () => { stopped = true; });
-    let stopped = false;
-    section.append(el('h3', '', node ? node.name : tr('Review suggestions', '审核候选知识点')), progress, stopButton, results);
-    details.replaceChildren(section);
-    details.scrollTop = 0;
-    scanning = true;
-    const total = bridge.pageCount;
-    const active = () => current() && section.isConnected;
-    const status = () => {
-      progress.textContent = processed + '/' + total + tr(' pages checked · ', ' 页已检查 · ')
-        + unreadable + tr(' without usable text', ' 页缺少有效文字');
-    };
-    try {
-      while (processed < total && active() && !stopped && size < 12000000) {
-        status();
-        const page = processed + 1;
-        const text = await bridge.pageText(page);
-        if (!active()) return;
-        const ocr = await apiPost('/api/doc/ocr', { doc: doc.id, fp: doc.fp, page });
-        if (!active()) return;
-        if (text) pages.push({ page, text });
-        size += text.length + ocr.text.length;
-        if (ocr.blocks.length) {
-          for (const block of ocr.blocks) {
-            if (typeof block.text !== 'string') continue;
-            pages.push({ page, text: block.text, bbox: block.bbox || block.rect });
-            size += block.text.length;
-          }
-        }
-        if (ocr.text) pages.push({ page, text: ocr.text });
-        if (!/[\p{L}]/u.test(text + ocr.text)) unreadable++;
-        processed++;
-        if (processed % 8 === 0) await new Promise(resolve => setTimeout(resolve, 0));
-      }
-    } catch (err) {
-      if (active()) error.textContent = err.message;
-    } finally {
-      scanning = false;
-    }
-    if (!active()) return;
-    status();
-    stopButton.remove();
-    if (processed < total) {
-      if (size < 12000000) section.append(button(tr('Resume', '继续'), () => inspect(node)));
-      else section.append(el('p', '', tr('Memory limit reached. Results cover checked pages only.', '已达内存上限，仅展示已检查页。')));
-    }
-    if (unreadable) section.append(el('p', '', tr('For scans, run pdf_ocr or attach a crop manually. Reopen the map after OCR.',
-      '扫描件可先调用 pdf_ocr 再重新打开图谱，也可直接引用截图。')));
-    const existing = new Set(data.nodes.map(n => normalize(n.name)));
-    const hits = node ? lookup(pages, node) : candidates(pages).filter(n => !existing.has(normalize(n.name)));
-    results.append(el('p', '', node
-      ? tr('Possible matches by name or alias. Roles are estimates.', '按名称和别名匹配，角色为初步判断。')
-      : tr('Check headings, definitions and author claims before saving.', '从标题、定义和作者观点提取，请核对原文后保存。')));
-    const roles = { definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
-      application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及') };
-    const secondary = el('details');
-    secondary.append(el('summary', '', tr('Other mentions and examples', '次要提及和举例')));
-    let offset = 0;
-    const more = button(tr('Show more', '查看更多'), renderBatch);
-    function renderBatch() {
-      for (const hit of hits.slice(offset, offset + 50)) {
-        const label = (hit.name || roles[hit.role]) + ' · p.' + hit.page;
-        const row = button('', () => node ? jump(hit) : edit({}, hit), 'kg-hit');
-        row.append(el('strong', '', label), el('span', '', hit.quote));
-        (['passing', 'mention'].includes(hit.role) ? secondary : results).append(row);
-      }
-      offset += 50;
-      more.hidden = offset >= hits.length;
-      secondary.hidden = secondary.childElementCount <= 1;
-    }
-    renderBatch();
-    if (!hits.length) results.append(el('p', '', tr('No new matches. You can add a card manually.', '没有新匹配，可手动添加知识点。')));
-    section.append(secondary, more, button(tr('Back', '返回'), showCard));
+  function inspect(node = null) {
+    inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button });
   }
 
   function jump(n) {
@@ -433,6 +374,13 @@ export async function openKnowledge() {
     details.append(summary);
     if (n.quote) details.append(el('blockquote', '', n.quote));
     if (n.page) details.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+    for (const hit of n.evidence || []) {
+      const row = el('div', 'kg-connection');
+      row.append(button(roleName(hit.role) + ' · p.' + hit.page, () => jump(hit), 'kg-source'),
+        el('small', '', hit.quote),
+        button(tr('Unpin source', '移除依据'), () => change('unpin', { ...hit, id: n.id }), 'kg-unpin'));
+      details.append(row);
+    }
     details.append(button(tr('Find in book', '反查课本'), () => inspect(n), 'kg-lookup'));
     details.append(button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '记录再次提及')][n.stage],
       () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'));
@@ -443,7 +391,8 @@ export async function openKnowledge() {
     const names = new Map(data.nodes.map(it => [it.id, it.name]));
     for (const edge of data.edges.filter(e => e.source === n.id || e.target === n.id)) {
       const row = el('div', 'kg-connection');
-      row.append(el('span', '', names.get(edge.source) + ' → ' + names.get(edge.target)),
+      const other = edge.source === n.id ? edge.target : edge.source;
+      row.append(button(names.get(edge.source) + ' → ' + names.get(edge.target), () => follow(other), 'kg-follow'),
         el('small', '', relations[edge.relation] + ' · ' + edge.weight + '/3 ' + edge.reason),
         button(tr('Unlink', '移除关系'), () => change('unlink', edge)));
       details.append(row);
@@ -465,4 +414,5 @@ export async function openKnowledge() {
   }
 
   await change('read');
+  if (initialize && current() && !error.textContent) inspect();
 }

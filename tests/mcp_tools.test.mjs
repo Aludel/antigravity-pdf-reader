@@ -124,7 +124,7 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
 
   const pyproject = readFileSync(join(ROOT, 'pyproject.toml'), 'utf-8');
   assert.match(pyproject, new RegExp(`version\\s*=\\s*"${pkg.version.replaceAll('.', '\\.')}"`));
-  for (const mod of ['mcp_server', 'pdf_store', 'pdf_db', 'pdf_layout', 'pdf_ocr_mac']) {
+  for (const mod of ['mcp_server', 'pdf_store', 'pdf_db', 'pdf_layout', 'pdf_index', 'pdf_ocr_mac']) {
     assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
   }
   assert.ok(!pyproject.includes('lib/*.mjs'), 'pyproject.toml should not reference removed lib/*.mjs');
@@ -170,6 +170,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
     'sidecars/reader/modules/tray.js',
     'sidecars/reader/modules/ai-annot.js',
     'sidecars/reader/modules/notes-split.js',
+    'sidecars/reader/modules/book-index.js',
     'sidecars/reader/modules/knowledge.js',
     'sidecars/reader/modules/main.js',
   ];
@@ -629,4 +630,45 @@ test('map orders prerequisites and treats examples as weak evidence without chan
   assert.equal(evidence.at(-1).role, 'passing');
   assert.equal(lookup([{ page: 1, text: 'C++' }], { name: 'C++' }).length, 1);
   assert.equal(lookup([{ page: 1, text: 'apple' }], { name: 'app' }).length, 0);
+});
+
+test('index joins native text and fresh OCR without losing evidence or mixing ranges', async () => {
+  const { collectIndex } = await import('../sidecars/reader/modules/book-index.js');
+  const box = [0.2, 0.15, 0.5, 0.1];
+  const blank = { blocks: [], text: '' };
+  const rows = [
+    { page: 2, text: '1.2 梯度下降', status: 'text', ocr: blank },
+    { page: 4, text: 'Header', status: 'text', ocr: { blocks: [
+      { text: '梯度下降是指迭代优化参数。', bbox: box },
+    ], text: '梯度下降是指迭代优化参数。' } },
+    { page: 5, text: '', status: 'empty', ocr: blank },
+    { page: 7, text: '', status: 'failed', ocr: blank },
+    { page: 8, text: 'For example, gradient descent is applied here.', status: 'text', ocr: blank },
+  ];
+  const collect = node => collectIndex({ total: 8, indexed: 5 }, node,
+    async first => rows.filter(r => r.page >= first).slice(0, 1), () => true);
+  const suggestions = await collect(null);
+  assert.equal(suggestions.results.length, 1);
+  assert.equal(suggestions.results[0].source, 'OCR');
+  assert.deepEqual(suggestions.results[0].bbox, box);
+  assert.deepEqual(suggestions.empty, [5]);
+  assert.deepEqual(suggestions.failed, [7]);
+  const hits = await collect({ name: '梯度下降', aliases: 'gradient descent' });
+  assert.deepEqual(hits.results.map(h => h.page), [4, 2, 8]);
+  assert.equal(hits.results[0].role, 'definition');
+  assert.equal(hits.results.at(-1).role, 'passing');
+});
+
+test('focus groups direct neighbors with one card per concept and preserves direction', async () => {
+  const { neighborhood } = await import('../sidecars/reader/modules/knowledge.js');
+  const groups = neighborhood([
+    { source: 'a', target: 'b', relation: 'requires' },
+    { source: 'b', target: 'a', relation: 'related' },
+    { source: 'b', target: 'c', relation: 'requires' },
+    { source: 'd', target: 'b', relation: 'contrasts' },
+    { source: 'e', target: 'd', relation: 'related' },
+  ], 'b');
+  assert.equal(groups.size, 3);
+  assert.deepEqual(['a', 'c', 'd'].map(id => groups.get(id).side), [-1, 1, 0]);
+  assert.equal(groups.get('a').links.length, 2);
 });

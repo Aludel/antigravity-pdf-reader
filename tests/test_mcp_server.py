@@ -41,7 +41,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_index", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -1019,6 +1019,27 @@ class TestMcpEndToEnd(unittest.TestCase):
                 open_in="none",
             )
 
+    def test_vision_rechecks_bytes_when_size_and_mtime_are_restored(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_path))
+        before = self.pdf_path.stat()
+
+        def change_source(*args):
+            with self.pdf_path.open("r+b") as stream:
+                stream.seek(-1, os.SEEK_END)
+                stream.write(b"!")
+            os.utime(self.pdf_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+            self.assertEqual(self.pdf_path.stat().st_mtime_ns, before.st_mtime_ns)
+            self.assertEqual(self.pdf_path.stat().st_size, before.st_size)
+            return {"text": "stale", "blocks": []}
+
+        with patch.object(self.ocr_mod.sys, "platform", "darwin"), \
+                patch.object(self.ocr_mod, "ensure_vision_binary", return_value=Path("vision")), \
+                patch.object(self.ocr_mod, "_ocr_single_png", side_effect=change_source), \
+                patch.object(self.store, "save_ocr_pages") as save:
+            with self.assertRaisesRegex(self.store.PdfError, "changed during OCR"):
+                self.ocr_mod.ocr_pages(doc, [1])
+            save.assert_not_called()
+
     def test_vision_fallback_is_cached_by_language(self) -> None:
         import subprocess
 
@@ -1060,6 +1081,11 @@ class TestMcpEndToEnd(unittest.TestCase):
             # Subsequent read-only pdf_read picks up cached OCR text
             after_read = self.srv.pdf_read(pages="1", doc=doc_id)
             self.assertIn("ATTENTION", after_read.upper())
+            params = {"doc": doc_id, "fp": self.store.get_doc(doc_id)["fp"]}
+            job = self.store._dispatch_rpc("book_index", {**params, "op": "start"})["job"]
+            self.store._dispatch_rpc("book_index", {**params, "op": "advance", **job})
+            result = self.store._dispatch_rpc("book_index", {**params, "op": "ocr", "page": 1})
+            self.assertTrue(result["recognized"])
 
     def test_incremental_copy_and_legacy_notes(self) -> None:
         import pymupdf
@@ -2286,6 +2312,126 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             with self.assertRaisesRegex(self.store.PdfError, "capture"):
                 self.srv.pdf_current(**ref)
             self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
+
+    def test_book_index_resume_atomic_pages_and_edition_isolation(self):
+        import pdf_index
+        import pymupdf
+
+        path = self.root / "chapters.pdf"
+        with pymupdf.open() as pdf:
+            for i in range(12):
+                pg = pdf.new_page()
+                if i != 10:
+                    pg.insert_text((72, 80), f"Chapter {i + 1} is defined as an example.")
+            pdf.set_toc([[1, "First", 1], [1, "Last", 10]])
+            pdf.save(path)
+        doc = self.store.register_doc(str(path))
+
+        def rpc(op, state=None, **args):
+            job = (state or {}).get("job", {})
+            return self.store._dispatch_rpc("book_index", {
+                "op": op, "doc": doc["id"], "fp": doc["fp"], "token": job.get("token"),
+                "next_page": job.get("next_page"), "signature": (state or {}).get("signature"), **args})
+
+        initial = rpc("status")
+        self.assertEqual(initial["chapters"][1], {"page": 10, "title": "Last"})
+        self.assertEqual(initial["indexed"], 0)
+        for invalid in [0, False, 20]:
+            with self.assertRaises(self.db.PdfError):
+                rpc("start", first=invalid)
+        started = rpc("start", first=2, last=12)
+        batch = rpc("advance", started)
+        self.assertEqual(batch["indexed"], 8)
+        with self.assertRaisesRegex(self.db.PdfError, "changed"):
+            rpc("advance", started)
+        paused = rpc("pause", batch)
+        self.assertEqual(rpc("status")["job"], paused["job"])
+        self.assertEqual(paused["job"]["next_page"], 10)
+        with self.assertRaises(self.db.PdfError):
+            rpc("advance", batch)
+        resumed = rpc("resume", paused)
+        # Pause in a different connection after extraction, before the page transaction.
+        def concurrent_pause(pdf, page):
+            rpc("pause", resumed)
+            return "must not be written", "text"
+        with patch.object(pdf_index, "_read_page", side_effect=concurrent_pause):
+            with self.assertRaises(self.db.PdfError):
+                rpc("advance", resumed)
+        self.assertEqual(rpc("status")["indexed"], 8)
+        resumed = rpc("resume", rpc("status"))
+        # An interruption after one commit must keep that page and no later ones.
+        with patch.object(pdf_index, "_read_page", side_effect=[("page ten", "text"), InterruptedError()]):
+            with self.assertRaises(InterruptedError):
+                rpc("advance", resumed)
+        interrupted = rpc("status")
+        self.assertEqual(interrupted["job"]["next_page"], 11)
+        done = rpc("advance", rpc("resume", interrupted))
+        self.assertEqual((done["job"]["status"], done["indexed"]), ("done", 11))
+        saved = rpc("pages", done, first=10, last=12)["pages"]
+        self.assertEqual(saved[0]["text"], "page ten")
+        self.assertEqual(saved[1]["status"], "empty")
+        self.store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {11: {"text": "Cached text"}})
+        self.assertEqual(rpc("pages", done, first=11, last=11)["pages"][0]["ocr"]["text"], "Cached text")
+        partial = rpc("advance", rpc("start", done, first=10, last=10))
+        self.assertEqual(partial["indexed"], 11)
+        self.assertIn("Chapter 10", rpc("pages", partial, first=10, last=10)["pages"][0]["text"])
+        with self.assertRaises(self.db.PdfError):
+            rpc("pages", done, first=10, last=10)
+        path.write_bytes(self.pdf_b.read_bytes())
+        with self.assertRaises(self.db.PdfError):
+            rpc("status")
+        old = doc
+        doc = self.store.register_doc(str(path))
+        self.assertEqual(doc["id"], old["id"])
+        self.assertEqual(rpc("status")["indexed"], 0)
+        with self.assertRaises(self.db.PdfError):
+            self.store.save_ocr_pages(doc["id"], old["fp"], "en-US", {1: {"text": "stale"}})
+
+    def test_index_reviews_and_evidence_preserve_progress(self):
+        doc = self.doc_a
+        params = {"doc": doc["id"], "fp": doc["fp"]}
+
+        def change(revision, op, **data):
+            return self.store._dispatch_rpc("knowledge", {**params, "op": op, "revision": revision, **data})
+
+        def reviews():
+            return self.store._dispatch_rpc("book_index", {**params, "op": "status"})["reviews"]
+
+        change(0, "skip", candidate="alpha")
+        self.assertEqual(reviews(), {"alpha": None})
+        with self.assertRaisesRegex(self.db.PdfError, "already reviewed"):
+            change(1, "add", candidate="alpha", name="Different name", page=1)
+        self.assertEqual(change(1, "read")["nodes"], [])
+        change(1, "restore", candidate="alpha")
+        nid = change(2, "add", candidate="alpha", name="Renamed Alpha", page=1)["selected"]
+        self.assertEqual(reviews(), {"alpha": nid})
+        change(3, "learn", id=nid)
+        evidence = {"id": nid, "quote": "Alpha", "page": 1, "role": "definition", "bbox": [.1, .2, .3, .4]}
+        change(4, "pin", **evidence)
+        pinned = change(5, "pin", **evidence)["nodes"][0]
+        self.assertEqual((len(pinned["evidence"]), pinned["stage"], pinned["mentions"]), (1, 1, 0))
+        with self.assertRaises(self.db.PdfError):
+            change(6, "pin", **{**evidence, "page": 20})
+        change(6, "unpin", **evidence)
+        self.assertFalse(change(7, "read")["nodes"][0].get("evidence"))
+        change(7, "remove", id=nid)
+        self.assertEqual(reviews(), {})
+
+    def test_book_index_upgrades_32_without_replacing_cards(self):
+        params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        self.store._dispatch_rpc("knowledge", {**params, "op": "add", "name": "Alpha", "page": 1, "revision": 0})
+        conn = self.store._open_rw()
+        try:
+            for table in ("knowledge_evidence", "index_reviews", "index_jobs", "index_pages"):
+                conn.execute("DROP TABLE " + table)
+            conn.execute("UPDATE schema_meta SET value='3.2' WHERE key='schema_version'")
+        finally:
+            conn.close()
+        read = {**params, "op": "read"}
+        before = self.store._dispatch_rpc("knowledge", read)
+        self.assertEqual(before["nodes"][0]["name"], "Alpha")
+        self.assertEqual(self.store._dispatch_rpc("book_index", {**params, "op": "status"})["indexed"], 0)
+        self.assertEqual(self.store._dispatch_rpc("knowledge", read), before)
 
     def test_knowledge_graph_upgrade_preserves_existing_notes(self) -> None:
         did = self.doc_a["id"]

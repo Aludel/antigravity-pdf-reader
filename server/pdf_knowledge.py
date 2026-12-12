@@ -4,6 +4,7 @@ import json
 import secrets
 import sqlite3
 
+import pdf_db
 from pdf_db import PdfError
 
 
@@ -17,6 +18,35 @@ def _text(data: dict, key: str, limit: int) -> str:
 def _mutate(conn, scope, data):
     op = data["op"]
     node = _text(data, "id", 64)
+    if op in ("skip", "restore"):
+        candidate = _text(data, "candidate", 256)
+        if not candidate:
+            raise PdfError("Missing candidate")
+        if op == "skip":
+            conn.execute("""INSERT OR IGNORE INTO index_reviews(doc_id,fp,candidate,node_id)
+                VALUES (?,?,?,NULL)""", (*scope, candidate))
+        else:
+            conn.execute("""DELETE FROM index_reviews WHERE doc_id=? AND fp=? AND candidate=?
+                AND node_id IS NULL""", (*scope, candidate))
+        return None
+
+    if op in ("pin", "unpin"):
+        quote = _text(data, "quote", 500)
+        role = data.get("role")
+        if not quote or role not in ("definition", "derivation", "application", "mention", "passing"):
+            raise PdfError("Invalid source evidence")
+        if not conn.execute("SELECT 1 FROM knowledge_nodes WHERE doc_id=? AND fp=? AND id=?",
+                            (*scope, node)).fetchone():
+            raise PdfError("Unknown concept")
+        key = (*scope, node, data["page"], quote)
+        if op == "pin":
+            conn.execute("""INSERT OR REPLACE INTO knowledge_evidence(doc_id,fp,node_id,page,quote,bbox,role)
+                VALUES (?,?,?,?,?,?,?)""", (*key, json.dumps(data.get("bbox")), role))
+        else:
+            conn.execute("""DELETE FROM knowledge_evidence
+                WHERE doc_id=? AND fp=? AND node_id=? AND page=? AND quote=?""", key)
+        return node
+
     if op in ("add", "edit"):
         name = _text(data, "name", 100)
         origin = data.get("origin", "concept")
@@ -38,6 +68,13 @@ def _mutate(conn, scope, data):
             conn.execute("""INSERT INTO knowledge_nodes
                 (doc_id,fp,id,name,origin,summary,aliases,page,quote,bbox)
                 VALUES (?,?,?,?,?,?,?,?,?,?)""", (*scope, node, *fields))
+            candidate = _text(data, "candidate", 256)
+            if candidate:
+                if conn.execute("SELECT 1 FROM index_reviews WHERE doc_id=? AND fp=? AND candidate=?",
+                                (*scope, candidate)).fetchone():
+                    raise PdfError("This candidate was already reviewed. Refresh the results.")
+                conn.execute("INSERT INTO index_reviews(doc_id,fp,candidate,node_id) VALUES (?,?,?,?)",
+                             (*scope, candidate, node))
         else:
             updated = conn.execute("""UPDATE knowledge_nodes SET
                 name=?,origin=?,summary=?,aliases=?,page=?,quote=?,bbox=?
@@ -91,6 +128,26 @@ def _mutate(conn, scope, data):
     return node
 
 
+def read_graph(conn: sqlite3.Connection, doc_id: str, fp: str) -> tuple[list[dict], list[dict]]:
+    """Read one edition in the caller's existing transaction."""
+    scope = (doc_id, fp)
+    nodes = [dict(r) for r in conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,
+        bbox,stage,mentions FROM knowledge_nodes WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
+    for node in nodes:
+        node["bbox"] = json.loads(node["bbox"])
+    if pdf_db.has_index_schema_ro(conn):
+        by_id = {node["id"]: node for node in nodes}
+        for row in conn.execute("""SELECT node_id,page,quote,bbox,role FROM knowledge_evidence
+                WHERE doc_id=? AND fp=? ORDER BY page,rowid""", scope):
+            entry = dict(row)
+            node = by_id[entry.pop("node_id")]
+            entry["bbox"] = json.loads(entry["bbox"])
+            node.setdefault("evidence", []).append(entry)
+    edges = [dict(r) for r in conn.execute("""SELECT source,target,relation,weight,reason
+        FROM knowledge_links WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
+    return nodes, edges
+
+
 def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
     scope = (doc_id, fp)
     write = data.get("op") != "read"
@@ -109,12 +166,7 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
             selected = _mutate(conn, scope, data)
             conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope)
             revision += 1
-        nodes = [dict(r) for r in conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,
-            bbox,stage,mentions FROM knowledge_nodes WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
-        for node in nodes:
-            node["bbox"] = json.loads(node["bbox"])
-        edges = [dict(r) for r in conn.execute("""SELECT source,target,relation,weight,reason
-            FROM knowledge_links WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
+        nodes, edges = read_graph(conn, doc_id, fp)
         conn.execute("COMMIT")
         return {"ok": True, "nodes": nodes, "edges": edges, "revision": revision, "selected": selected}
     except BaseException:

@@ -30,6 +30,7 @@ import pymupdf, sys
 doc = pymupdf.open()
 doc.new_page().insert_text((72, 72), "Gradient descent is defined as an optimization method.")
 doc.new_page()
+doc.set_toc([[1, "Methods", 1], [1, "Exercises", 2]])
 doc.save(sys.argv[1])
 `, pdf]);
   provider.listen(0, '127.0.0.1');
@@ -337,6 +338,10 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.waitForFunction(() => window.sidecar.conversationId === 'another-chat'
     && !document.getElementById('tray-send-chat').disabled);
   assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+  if (await page.locator('html').getAttribute('lang') !== 'zh-CN') {
+    await page.click('#btn-more');
+    await page.click('#mi-lang');
+  }
   const openMap = async () => {
     await page.click('#btn-more');
     await page.click('#mi-knowledge');
@@ -361,6 +366,12 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.click('.kg-save');
   await page.click('.kg-link');
   await page.waitForSelector('.kg-connection');
+  await page.click('.kg-focus');
+  await page.click('.kg-neighbor');
+  assert.equal(await page.innerText('.kg-hub strong'), 'Alpha');
+  await page.click('.kg-follow');
+  assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
+  await page.click('.kg-focus');
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode');
   assert.ok(await page.locator('.kg-node').count() === 2);
@@ -376,16 +387,157 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await openMap();
   await page.click('.kg-scan');
+  await page.selectOption('.kg-chapter', '0');
+  assert.equal(await page.inputValue('.kg-range [name=last]'), '1');
+  await page.click('.kg-start');
+  await page.waitForSelector('.kg-skip');
+  assert.match(await page.innerText('.kg-coverage'), /1\/2/);
+  await page.click('.kg-skip');
+  await page.waitForSelector('.kg-other:not([hidden])');
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+  await page.click('#btn-more');
+  await page.click('#mi-initialize');
+  await page.waitForSelector('.kg-other:not([hidden])');
+  assert.match(await page.innerText('.kg-coverage'), /1\/2/);
+  await page.click('.kg-other summary');
+  await page.click('.kg-restore');
+  await page.waitForSelector('.kg-skip');
+  await page.click('.kg-start');
+  await page.waitForSelector('.kg-gaps');
+  assert.match(await page.innerText('.kg-coverage'), /2\/2/);
   await page.click('.kg-hit');
   assert.equal(await page.inputValue('.kg-form [name=name]'), 'Gradient descent');
   await page.click('.kg-save');
   await page.locator('.kg-details h2').filter({ hasText: 'Gradient descent' }).waitFor();
+  await page.click('.kg-lookup');
+  await page.click('.kg-pin');
+  await page.waitForSelector('.kg-source');
+  assert.match(await page.innerText('.kg-source'), /定义|Definition/);
   await page.click('.kg-lookup');
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
   await page.evaluate(() => window.__pdfReaderBridge.goToPage(2));
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 2);
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).click();
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 1);
+  // Hold the first eight-page response so the pause click is deterministic.
+  const course = join(root, '优化方法.pdf');
+  execFileSync(python, ['-c', `
+import pymupdf, sys
+text = [
+    "导数是指函数在某一点的瞬时变化率。",
+    "梯度是指由各个偏导数组成的向量。",
+    "梯度下降是指沿负梯度方向更新参数的方法。",
+    "学习率是指控制每次参数更新幅度的系数。",
+    "损失函数是指衡量模型预测与实际结果之间差异的函数。",
+    "收敛是指迭代产生的序列逐渐接近某个极限。",
+]
+with pymupdf.open() as doc:
+    for i in range(18):
+        doc.new_page().insert_text((60, 100), text[i % len(text)], fontname="china-s")
+    doc.set_toc([[1, "微分与梯度", 1], [1, "迭代优化", 9]])
+    doc.save(sys.argv[1])
+`, course]);
+  await page.goto(url + '/?file=' + encodeURIComponent(course));
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady && window.__pdfReaderBridge.pageCount === 18);
+  const initialize = async () => {
+    await page.click('#btn-more');
+    await page.click('#mi-initialize');
+  };
+  // Hold a committed batch until the user action, even on very fast machines.
+  async function duringBatch(startSelector, actionSelector) {
+    let firstBatch;
+    const received = new Promise(resolve => { firstBatch = resolve; });
+    const hold = async route => {
+      if (route.request().postDataJSON().op !== 'advance') return route.continue();
+      const response = await route.fetch();
+      firstBatch(() => route.fulfill({ response }));
+    };
+    await page.route('**/api/book-index', hold);
+    await page.click(startSelector);
+    const releaseBatch = await Promise.race([received, new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Missing first batch')), 8000).unref())]);
+    try {
+      await page.click(actionSelector);
+    } finally {
+      await releaseBatch();
+      await page.unroute('**/api/book-index', hold);
+    }
+  }
+  // Start after a gap. Pausing during the final response must still render results.
+  await page.route('**/api/book-index', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), can_ocr: true } });
+  }, { times: 1 });
+  await initialize();
+  await page.fill('.kg-range [name=first]', '7');
+  await page.fill('.kg-range [name=last]', '8');
+  await duringBatch('.kg-start', '.kg-pause');
+  await page.waitForSelector('.kg-hit');
+  assert.equal(await page.innerText('.kg-error'), '');
+  assert.match(await page.innerText('.kg-coverage'), /2\/18/);
+  assert.equal(await page.locator('.kg-resume').count(), 0);
+  assert.equal(await page.locator('.kg-hit').count(), 2);
+  assert.match(await page.innerText('.kg-index-results'), /导数 · p\.7/);
+  assert.match(await page.innerText('.kg-index-results'), /梯度 · p\.8/);
+  // Even pages with native text can request Vision. Simulate its response on Linux.
+  await page.click('.kg-ocr-page summary');
+  await page.fill('.kg-ocr-page input', '8');
+  await page.route('**/api/book-index', async route => {
+    const request = route.request().postDataJSON();
+    assert.equal(request.op, 'ocr');
+    assert.equal(request.page, 8);
+    await route.fulfill({ json: { ok: true, recognized: false } });
+  }, { times: 1 });
+  await page.click('.kg-ocr-page button');
+  await page.locator('.kg-ocr-page button').filter({ hasText: /retry|重试/ }).waitFor();
+  await duringBatch('.kg-start', '.kg-pause');
+  await page.waitForSelector('.kg-resume');
+  assert.match(await page.innerText('.kg-coverage'), /8\/18/);
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+  await initialize();
+  await page.waitForSelector('.kg-resume');
+  assert.match(await page.innerText('.kg-coverage'), /8\/18/);
+  const completed = page.waitForResponse(r => r.url().endsWith('/api/book-index')
+    && r.request().postDataJSON().op === 'advance' && r.request().postDataJSON().next_page === 17);
+  await duringBatch('.kg-resume', '.kg-close');
+  await completed;
+  await initialize();
+  await page.waitForSelector('.kg-skip');
+  assert.match(await page.innerText('.kg-coverage'), /18\/18/);
+  assert.equal(await page.locator('.kg-hit').count(), 6);
+  assert.equal(await page.locator('.kg-node').count(), 0);
+  // Confirm four suggestions and explore three relationships from the center.
+  for (const term of ['导数', '梯度', '梯度下降', '学习率']) {
+    await page.locator('.kg-hit').filter({ hasText: new RegExp('^' + term + ' ·') }).click();
+    await page.click('.kg-save');
+    await page.locator('.kg-details h2').filter({ hasText: new RegExp('^' + term + '$') }).waitFor();
+    if (term !== '学习率') await page.click('.kg-scan');
+  }
+  async function connect(source, target, relation) {
+    await page.locator('.kg-node').filter({ hasText: new RegExp('^' + source + '$') }).click();
+    await page.selectOption('.kg-form [name=target]', { label: target });
+    await page.selectOption('.kg-form [name=relation]', relation);
+    const saved = page.waitForResponse(r => r.url().endsWith('/api/knowledge'));
+    await page.click('.kg-link');
+    await saved;
+    await page.waitForSelector('.kg-body:not([inert])');
+  }
+  await connect('导数', '梯度', 'requires');
+  await connect('梯度', '梯度下降', 'requires');
+  await connect('梯度', '学习率', 'related');
+  await page.click('.kg-focus');
+  assert.equal(await page.locator('.kg-neighbor').count(), 3);
+  assert.match(await page.locator('.kg-neighbor').filter({ hasText: '导数' }).innerText(), /先修/);
+  assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
+  if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
+  await page.click('.kg-focus');
+  await page.click('.kg-scan');
+  await page.waitForSelector('.kg-hit');
+  assert.equal(await page.locator('.kg-hit').count(), 2);
+  if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {
