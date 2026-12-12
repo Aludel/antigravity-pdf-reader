@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/Google-Antigravity-4285F4?style=flat-square" alt="Antigravity">
   <img src="https://img.shields.io/badge/Claude_Desktop-.mcpb-D97757?style=flat-square" alt="Claude Desktop">
   <img src="https://img.shields.io/badge/DeepSeek_Harness-dsh%20%2F%20Cordis-4F46E5?style=flat-square" alt="DeepSeek Harness">
-  <img src="https://img.shields.io/badge/Typora-Live%20Sync-10b981?style=flat-square" alt="Typora Live Sync">
+  <img src="https://img.shields.io/badge/Typora-Markdown%20drafts-10b981?style=flat-square" alt="Typora Markdown drafts">
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Area Crop, and Typora Live Sync">
+  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Area Crop, and Typora Markdown drafts">
 </p>
 
 ---
@@ -38,6 +38,11 @@
 
 ---
 
+> **Release and source versions**
+> The v2.0.0 downloads predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. These sections describe the development source. Install the reader and MCP server from the same revision. Before trying the migration, back up your notes folder including the hidden `.pdfnotes` directory.
+
+[Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese)
+
 ## ✨ Key Features
 
 - **Pure Context Supply Mode (No Conflicting Second Chat Box)**:
@@ -50,7 +55,10 @@
   - **Back / Forward Jump History (`⌘[` / `⌘]`)**, **Internal Link Hover Peek** (hover citations/equations for 350ms to preview the target slice), **Book Page Offset** (map printed textbook page 1 to any PDF physical page), **90° Page Rotation**, **Agent Spotlight** (`pdf_navigate` scrolls and pulses the explained passage), **Night Mode (`Dark Pages`)**, responsive side-by-side drawer on wide panes, and automatic English / Chinese UI.
 - **Dual-Column Clean Read, BM25 Multi-Doc Search & macOS Vision OCR**:
   - `pdf_read` reorders two-column academic layouts and strips repeating headers/footers; `pdf_search` ranks hits with pure-Python BM25 + exact-phrase boost + TOC section paths across the current PDF or all registered PDFs (`scope="all"`).
-  - `pdf_crop_image` zooms into dense equations/subfigures at up to 280+ DPI in memory; `pdf_ocr` runs local Apple Vision OCR on scanned pages on macOS and caches results locally for `pdf_read` and `pdf_search`.
+  - `pdf_crop_image` zooms into dense equations/subfigures at up to 280+ DPI in memory; `pdf_ocr` runs local Apple Vision OCR on scanned pages on macOS and caches results locally for `pdf_read` and `pdf_search`. Both use cached OCR even on scans with a selectable header or page number. Search ranks each page once.
+- **Knowledge map**. Open **More → Knowledge map** to add a concept, method, author’s thesis or external supplement. Attach a page or the first checked area from the tray. Select a prerequisite, then choose its dependent and connection strength. The route orders prerequisites. Stars show all connections, fill halfway after study and fully after review, then brighten on recorded mentions. Progress is local to each PDF edition.
+- **Scan book and Find in book**. Review local suggestions from numbered headings, definitions and author claims. Confirm a card to save it. Search by its name or comma-separated aliases. Roles are estimated and examples are folded. The scan uses selectable text and cached OCR. For image-only pages use `pdf_ocr` first or mark a crop manually. Closing the map clears the temporary scan. Saved cards remain available.
+- **Ask about multiple crops**. Add each crop to the tray, check up to eight images and type your question. **Send to current chat** appears when Antigravity exposes a connected conversation. Confirm the conversation and selection count before sending the question with a reference to the selected items. The agent retrieves the PNGs with `pdf_current(handoff_id=...)`. **Copy question** lets you paste the same kind of request into any supported host. Confirm before copying. Anyone with the token and access to your PDF Reader MCP can retrieve the selection for 24 hours. Regenerate older timestamp-based references after upgrading. These controls do not insert image thumbnails into an unsent draft.
 - **Host annotations**. Select items in the tray, choose **MCP Note**, then paste the instructions into your host chat. If automatic copying fails, select the text in the dialog. While the task is queued, **Copy instructions** retrieves the same task ID even after a reload. Expired tasks require a new selection.
 - **Native PDF Annotations and Markdown Drafts**:
   - `pdf_notes` reads both plugin notes and native PDF `/Annot` highlights/comments (created in Preview, iPad, or Zotero).

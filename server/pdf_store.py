@@ -10,7 +10,8 @@ Design constraint:
 On-disk layout:
   <NOTES_ROOT>/<md_name>                      one Typora-friendly Markdown note per PDF
   <NOTES_ROOT>/Imported PDFs/<name>.pdf       drag-and-drop uploaded copies
-  <NOTES_ROOT>/.pdfnotes/library.json         registered PDFs + forgotten restoration map
+  <NOTES_ROOT>/.pdfnotes/knowledge.db         books, annotations, tasks, OCR, drafts and knowledge graphs
+  <NOTES_ROOT>/.pdfnotes/library.json         legacy library migration source
   <NOTES_ROOT>/.pdfnotes/docs/<id>.json       highlights / area captures / page notes / legacy Q&A
   <NOTES_ROOT>/.pdfnotes/captures/<id>.png    saved PNG crops for `ar_...` and legacy `qa_...`
   <NOTES_ROOT>/.pdfnotes/cache/ocr_<id>.json  macOS Vision OCR cache keyed by `fp`
@@ -762,7 +763,7 @@ def new_item_id(kind: str) -> str:
     elif kind == "task":
         prefix = "tk"
     elif kind == "handoff":
-        prefix = "ho"
+        return "ho_" + secrets.token_hex(32)
     else:
         prefix = "hl"
     return f"{prefix}_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(2)}"
@@ -1198,6 +1199,25 @@ def ocr_cache_file(doc_id: str) -> Path:
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
     return CACHE_DIR / f"ocr_{doc_id}.json"
+
+
+def read_ocr_texts(doc_id: str, fp: str) -> dict[int, str]:
+    """Read only text, once per book, without loading OCR bounding boxes."""
+    if not fp or not DOC_ID_RE.fullmatch(doc_id):
+        return {}
+    conn = _open_ro()
+    if conn is not None:
+        try:
+            return {int(row["page"]): str(row["text"] or "") for row in conn.execute(
+                "SELECT page, text FROM ocr_pages WHERE doc_id = ? AND fp = ?", (doc_id, fp)
+            )}
+        finally:
+            conn.close()
+    raw = read_json(ocr_cache_file(doc_id), None)
+    if not isinstance(raw, dict) or raw.get("fp") != fp or not isinstance(raw.get("pages"), dict):
+        return {}
+    return {int(k): str(v.get("text") or "") for k, v in raw["pages"].items()
+            if k.isdecimal() and len(k) < 10 and isinstance(v, dict)}
 
 
 def read_ocr_cache_page(doc_id: str, page: int, fp: str | None = None) -> dict:
@@ -2031,8 +2051,8 @@ def tray_remove(doc_id: str, item_id: str, expected_sig: str) -> dict:
     doc = _require_doc(doc_id)
     conn = _open_rw()
     try:
-        ok, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""), expected_sig=expected_sig)
-        return {"ok": ok, "items": items, "sig": sig}
+        removed, items, sig = pdf_db.tray_remove_rw(conn, doc["id"], str(item_id or ""), expected_sig=expected_sig)
+        return {"ok": True, "removed": removed, "items": items, "sig": sig}
     finally:
         conn.close()
 
@@ -2105,6 +2125,13 @@ def _freeze_tray_snapshot(
     }
 
 
+def handoff_storage_id(token: str) -> str:
+    """Only store the digest. A task listing must never reveal a usable bearer token."""
+    if not re.fullmatch(r"ho_[0-9a-f]{64}", token):
+        raise PdfError("Invalid or legacy chat handoff. Create a new selection in the reader.")
+    return "snapshot_" + hashlib.sha256(token.encode("ascii")).hexdigest()
+
+
 def tray_handoff(
     doc_id: str,
     prompt: str = "",
@@ -2123,7 +2150,7 @@ def tray_handoff(
             task = pdf_db.ai_task_create_rw(
                 conn,
                 {
-                    "id": handoff_id,
+                    "id": handoff_storage_id(handoff_id),
                     "doc_id": doc["id"],
                     "owner_id": None,
                     "execution_mode": "mcp",
@@ -2137,10 +2164,10 @@ def tray_handoff(
                     "anchor_quote": str(anchor["quote"] or ""),
                     "created_at": local_iso(),
                 },
-                expires_in_seconds=max(1, int(ttl_seconds)),
+                expires_in_seconds=min(CHAT_HANDOFF_TTL_SECONDS, max(1, int(ttl_seconds))),
                 expected_source_fp=expected_fp,
             )
-            return {"handoff_id": task["id"], "task": task, "expires_at": task["expires_at"]}
+            return {"handoff_id": handoff_id, "task": task, "expires_at": task["expires_at"]}
         finally:
             conn.close()
 
@@ -2523,6 +2550,29 @@ def _require_doc(doc_id: str) -> dict:
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
 
+    if method == "knowledge":
+        import pdf_knowledge
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or fingerprint(doc["path"]) != doc["fp"]:
+            raise PdfError("Document changed. Reopen the PDF.")
+        if p.get("op") in ("add", "edit") and p.get("origin") != "supplement":
+            p["page"] = _validate_doc_page(doc, p.get("page"))
+        if p.get("bbox") is not None:
+            rects = clean_rects([p["bbox"]])
+            if not rects:
+                raise PdfError("Invalid source area")
+            p["bbox"] = rects[0]
+        if p.get("op") == "read":
+            with contextlib.ExitStack() as stack:
+                conn = _open_ro()
+                if conn is not None:
+                    stack.callback(conn.close)
+                if conn is None or not pdf_db.has_knowledge_schema_ro(conn):
+                    return {"ok": True, "nodes": [], "edges": [], "revision": 0}
+                return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
+        with contextlib.closing(_open_rw()) as conn:
+            return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
+
     if method == "list_docs":
         return {"docs": list_docs(), "notesRoot": str(NOTES_ROOT)}
 
@@ -2621,6 +2671,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         except (TypeError, ValueError):
             page = 1
         fp = doc.get("fp") if doc else None
+        if p.get("fp") is not None and p["fp"] != fp:
+            raise PdfError("Document changed. Reopen the PDF.")
         return read_ocr_cache_page(doc_id, page, fp=fp)
 
     if method == "read_native_annots":

@@ -56,11 +56,13 @@ const TINY_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 function findPython(requiredImports) {
-  const pyCandidates = ['/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3', 'python3'];
-  return pyCandidates.find((bin) => {
+  const pyCandidates = [process.env.PDF_READER_PYTHON, 'python3', '/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3'].filter(Boolean);
+  const python = pyCandidates.find((bin) => {
     const check = spawnSync(bin, ['-c', `import ${requiredImports}`], { stdio: 'ignore', timeout: 4000 });
     return check.status === 0;
   });
+  if (!python && process.env.CI === 'true') assert.fail('Missing CI imports: ' + requiredImports);
+  return python;
 }
 
 function httpRequest(port, path, headers, payload = null) {
@@ -141,6 +143,9 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
   const skillA = readFileSync(join(ROOT, 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
   const skillB = readFileSync(join(ROOT, '.agents', 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
   assert.equal(skillA, skillB, 'skills/pdf-reader/SKILL.md and .agents/skills/pdf-reader/SKILL.md must be identical');
+  assert.match(skillA, /^## Snapshot requests\n\nFor an explicit .*?\n\n## Live reading questions/m);
+  const agentRules = readFileSync(join(ROOT, 'rules', 'AGENTS.md'), 'utf-8');
+  assert.match(agentRules, /snapshot\.\n\nOnly when no snapshot was requested/);
 });
 
 test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and JS passes node --check', () => {
@@ -165,6 +170,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
     'sidecars/reader/modules/tray.js',
     'sidecars/reader/modules/ai-annot.js',
     'sidecars/reader/modules/notes-split.js',
+    'sidecars/reader/modules/knowledge.js',
     'sidecars/reader/modules/main.js',
   ];
   for (const rel of jsFiles) {
@@ -597,4 +603,30 @@ test('a completed MCP replay never copies a stale instruction or restarts pollin
   assert.equal(M1State.activeTask, null);
   assert.deepEqual(copies, []);
   assert.deepEqual(focused, ['n1']);
+});
+
+test('map orders prerequisites and treats examples as weak evidence without changing learning progress', async () => {
+  const { ranks, candidates, lookup } = await import('../sidecars/reader/modules/knowledge.js');
+  const nodes = ['b','a','c'].map(id => ({ id }));
+  const edges = [
+    { source: 'a', target: 'b', relation: 'requires' },
+    { source: 'b', target: 'c', relation: 'requires' },
+    { source: 'c', target: 'a', relation: 'related' },
+  ];
+  assert.equal(ranks(nodes, edges).get('c'), 2);
+  const pages = [
+    { page: 1, text: '例如梯度下降可用于这里。' },
+    { page: 2, text: '梯度下降是指沿负梯度更新参数的方法。' },
+    { page: 3, text: 'Gradient descent is defined as an optimization method.' },
+    { page: 4, text: '我们认为，反馈的延迟影响学习。' },
+  ];
+  const cards = candidates(pages);
+  assert.ok(cards.some(n => n.name === '梯度下降' && n.page === 2));
+  assert.ok(cards.some(n => n.origin === 'author'));
+  assert.ok(!cards.some(n => n.page === 1));
+  const evidence = lookup(pages, { name: '梯度下降', aliases: 'gradient descent' });
+  assert.deepEqual(evidence.map(h => h.page), [2, 3, 1]);
+  assert.equal(evidence.at(-1).role, 'passing');
+  assert.equal(lookup([{ page: 1, text: 'C++' }], { name: 'C++' }).length, 1);
+  assert.equal(lookup([{ page: 1, text: 'apple' }], { name: 'app' }).length, 0);
 });

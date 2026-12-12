@@ -1,7 +1,7 @@
 {
   "name": "pdf-reader",
   "displayName": "PDF Reader",
-  "description": "Pure context supply pdf.js reader & 14-tool MCP server for Antigravity, Claude Desktop, and DeepSeek Harness: 1-step Option+drag area crop, book page offset, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and live Typora sync.",
+  "description": "Pure context supply pdf.js reader & 14-tool MCP server for Antigravity, Claude Desktop, and DeepSeek Harness: 1-step Option+drag area crop, book page offset, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.",
   "logo": "assets/logo.svg",
   "version": "2.0.0",
   "author": {

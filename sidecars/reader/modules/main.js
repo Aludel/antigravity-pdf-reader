@@ -7,6 +7,7 @@
 import { emit } from './bus.js';
 import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
+import { openKnowledge } from './knowledge.js';
 import { initTray, refreshTray, addToTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import {
@@ -19,14 +20,14 @@ import {
   onMdSigChanged,
 } from './notes-split.js';
 
-function handlePollUpdate(payload) {
+function handlePollUpdate(payload, mirrorChanged = false) {
   if (!payload || typeof payload !== 'object') return;
   const prevMdSig = M1State.mdSig;
   const prevDraftSig = M1State.draftSig;
   if (payload.draftSig !== undefined) M1State.draftSig = payload.draftSig;
   if (payload.mdSig !== undefined) {
     M1State.mdSig = String(payload.mdSig || '0:0');
-    if (M1State.doc && (prevMdSig !== M1State.mdSig || prevDraftSig !== M1State.draftSig)) {
+    if (M1State.doc && (mirrorChanged || prevMdSig !== M1State.mdSig || prevDraftSig !== M1State.draftSig)) {
       onMdSigChanged(M1State.mdSig);
     }
   }
@@ -60,6 +61,7 @@ export function initM1() {
     mountDualModeEditor,
     addToTray,
     openNotesSplit,
+    openKnowledge,
     reviewNotes() {
       openNotesSplit('book');
       emit('notes:review');

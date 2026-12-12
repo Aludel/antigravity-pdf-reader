@@ -103,6 +103,12 @@ function closePreviewModal() {
   if (modal) modal.classList.add('hidden');
 }
 
+function currentChat() {
+  const host = window.sidecar;
+  return typeof host?.agent?.sendMessage === 'function' && typeof host.conversationId === 'string'
+    ? host.conversationId.trim() : '';
+}
+
 export function renderTray() {
   const root = document.getElementById('capture-tray');
   const listEl = document.getElementById('tray-cards');
@@ -221,9 +227,17 @@ export function renderTray() {
     if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
   }
 
+  const copy = document.getElementById('tray-copy-chat');
+  if (copy) {
+    copy.disabled = launching || busy || !selectedCount;
+    copy.textContent = tr(`Copy question (${selectedCount})`, `复制提问指令 (${selectedCount})`);
+    copy.title = tr('Paste into a host with PDF Reader MCP. Expires in 24 hours.', '粘贴到支持 PDF Reader MCP 的对话中，24 小时有效。');
+  }
   if (btnChat) {
+    btnChat.classList.toggle('hidden', !currentChat());
+    btnChat.title = tr('Confirm the destination before sharing via MCP.', '核对目标对话后通过 MCP 分享。');
     btnChat.disabled = launching || busy || selectedCount === 0;
-    btnChat.textContent = tr(`Send to Chat (${selectedCount})`, `发给对话 (${selectedCount})`);
+    btnChat.textContent = tr(`Send to current chat (${selectedCount})`, `发到当前对话 (${selectedCount})`);
   }
 
   if (btnAi) {
@@ -301,7 +315,31 @@ export async function addToTray(payload) {
   }
 }
 
-async function handleSendToChat() {
+function confirmHandoff(conversation, count) {
+  const dialog = document.getElementById('handoff-review');
+  const label = conversation ? tr('Send', '发送') : tr('Copy', '复制');
+  document.getElementById('handoff-title').textContent = tr(
+    `${label} question with ${count} selected items?`, `确认${label}问题和 ${count} 项所选材料？`,
+  );
+  document.getElementById('handoff-target').textContent = conversation
+    ? tr(`Current conversation: ${conversation}`, `当前对话：${conversation}`)
+    : tr('Destination: clipboard', '目标：剪贴板');
+  document.getElementById('handoff-warning').textContent = tr(
+    'Anyone with this token and access to your PDF Reader MCP can read the selected material for 24 hours.',
+    '持有此令牌且能访问本机 PDF Reader MCP 的人，可在 24 小时内读取所选材料。',
+  );
+  document.getElementById('handoff-cancel').textContent = tr('Cancel', '取消');
+  document.getElementById('handoff-confirm').textContent = label;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+  });
+}
+
+async function handleSendToChat(sendNow) {
+  const conversation = currentChat();
+  if (sendNow && !conversation) return renderTray();
   if (launching || busy || !M1State.doc) return;
   const selected = M1State.trayItems.filter((it) => it.selected !== false);
   if (!selected.length) return;
@@ -318,14 +356,36 @@ async function handleSendToChat() {
   try {
     const prompt = M1State.trayPrompt.trim();
     const docId = M1State.doc.id;
+    const fp = M1State.doc.fp;
+    const sig = M1State.traySig;
+    const current = () => M1State.doc?.id === docId && M1State.doc.fp === fp &&
+      M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
+      (!sendNow || currentChat() === conversation);
+    const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
+    if (!await confirmHandoff(sendNow ? conversation : '', selected.length)) return;
+    if (!current()) return changed();
     const res = await trayApi.handoff(docId, prompt, selected.map((it) => it.id));
     const handoffId = res.handoff_id;
-    const hint = prompt
-      ? `${prompt}\n\n[pdf_current handoff_id="${handoffId}"]`
-      : tr(
-        `Please review my ${selected.length} PDF capture(s) using pdf_current(handoff_id="${handoffId}").`,
-        `请调用 pdf_current(handoff_id="${handoffId}") 查看我刚截取的 ${selected.length} 处 PDF 内容并解答。`,
-      );
+    if (!current()) return changed();
+    if (!/^ho_[a-f0-9]{64}$/.test(handoffId)) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
+    const instruction = tr(
+      `Use pdf_current(handoff_id="${handoffId}") to read my ${selected.length} selected items. Answer in chat only, without saving a note.`,
+      `请调用 pdf_current(handoff_id="${handoffId}") 读取我选中的 ${selected.length} 项材料，仅在对话中回答，不写入批注。`,
+    );
+    const hint = prompt ? `${instruction}\n\n${prompt}` : instruction;
+    if (sendNow) {
+      try {
+        await window.sidecar.agent.sendMessage(hint, conversation);
+      } catch {
+        if (M1State.doc?.id === docId) toast(tr(
+          'Delivery unconfirmed. Check your chat before retrying.',
+          '未能确认发送结果，请先检查当前对话，避免重复发送。',
+        ));
+        return;
+      }
+      if (M1State.doc?.id === docId) toast(tr('Sent to chat. The agent can now retrieve your selection.', '已发送提问，Agent 可通过 MCP 读取所选材料。'));
+      return;
+    }
     await copyChatPrompt(hint, () => M1State.doc?.id === docId, tr(
       `Ready for chat (${selected.length} items) — handoff prompt copied`,
       `已生成对话快照（${selected.length} 项），提示词已复制，直接粘贴到对话即可`,
@@ -408,7 +468,8 @@ export function initTray() {
       }
     });
   }
-  if (btnChat) btnChat.addEventListener('click', handleSendToChat);
+  btnChat?.addEventListener('click', () => handleSendToChat(true));
+  document.getElementById('tray-copy-chat')?.addEventListener('click', () => handleSendToChat(false));
   if (btnAi) btnAi.addEventListener('click', () => handleWriteAiNote());
   btnDirect?.addEventListener('click', () => handleWriteAiNote('direct'));
   btnClear?.addEventListener('click', () => handleClearTray(false));
@@ -435,7 +496,10 @@ export function initTray() {
   on('state:ai-config', renderTray);
   on('state:doc', ({ doc, changed }) => {
     renderTray();
-    if (changed) promptDialog?.close();
+    if (changed) {
+      promptDialog?.close();
+      document.getElementById('handoff-review')?.close('cancel');
+    }
     if (changed && doc && doc.id) refreshTray(doc.id);
   });
   on('tray:add-request', (payload) => addToTray(payload));

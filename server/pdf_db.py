@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-TARGET_SCHEMA_VERSION = "3.1"
+TARGET_SCHEMA_VERSION = "3.2"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
 TERMINAL_TASK_STATUSES = frozenset(ACTIVE_TASK_EXCLUDED_STATUSES)
@@ -222,8 +222,31 @@ def _apply_schema_3_1(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE annotations ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
 
 
+def _apply_schema_3_2(conn: sqlite3.Connection) -> None:
+    # Keep editions separate when a path is re-registered with new contents.
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_graphs (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(doc_id, fp))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_nodes (
+        doc_id TEXT NOT NULL, fp TEXT NOT NULL, id TEXT NOT NULL,
+        name TEXT NOT NULL, origin TEXT NOT NULL, summary TEXT NOT NULL,
+        aliases TEXT NOT NULL, page INTEGER NOT NULL, quote TEXT NOT NULL, bbox TEXT NOT NULL,
+        stage INTEGER NOT NULL DEFAULT 0 CHECK(stage BETWEEN 0 AND 2),
+        mentions INTEGER NOT NULL DEFAULT 0 CHECK(mentions >= 0),
+        PRIMARY KEY(doc_id, fp, id), UNIQUE(doc_id, fp, name),
+        FOREIGN KEY(doc_id, fp) REFERENCES knowledge_graphs(doc_id, fp))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS knowledge_links (
+        doc_id TEXT NOT NULL, fp TEXT NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+        relation TEXT NOT NULL, weight INTEGER NOT NULL CHECK(weight BETWEEN 1 AND 3),
+        reason TEXT NOT NULL, CHECK(source <> target),
+        PRIMARY KEY(doc_id, fp, source, target, relation),
+        FOREIGN KEY(doc_id, fp, source) REFERENCES knowledge_nodes(doc_id, fp, id) ON DELETE CASCADE,
+        FOREIGN KEY(doc_id, fp, target) REFERENCES knowledge_nodes(doc_id, fp, id) ON DELETE CASCADE)""")
+
+
 SCHEMA_UPGRADES: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
     ("3.1", _apply_schema_3_1),
+    ("3.2", _apply_schema_3_2),
 ]
 
 
@@ -414,6 +437,11 @@ def check_schema_version_ro(conn: sqlite3.Connection) -> str | None:
             "Please upgrade antigravity-pdf-reader before opening this library."
         )
     return ver
+
+
+def has_knowledge_schema_ro(conn: sqlite3.Connection) -> bool:
+    version = check_schema_version_ro(conn)
+    return (_parse_version(version) or ()) >= (3, 2)
 
 
 def is_migrated_ro(conn: sqlite3.Connection) -> bool:
@@ -1475,12 +1503,21 @@ def tray_update_rw(
 def tray_remove_rw(
     conn: sqlite3.Connection, doc_id: str, item_id: str, expected_sig: str,
 ) -> tuple[bool, list[dict[str, Any]], str]:
-    if not isinstance(expected_sig, str) or not expected_sig.startswith("db:"):
+    if not isinstance(expected_sig, str) or not re.fullmatch(r"db:[0-9]+", expected_sig):
         raise PdfError("A tray version is required. Refresh the tray before removing.")
+    if not item_id:
+        raise PdfError("Missing tray item ID")
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if tray_sig_ro(conn, doc_id) != expected_sig:
-            raise PdfError("The tray changed. Review the current selection before removing.")
+        sig = tray_sig_ro(conn, doc_id)
+        if sig != expected_sig:
+            # A lost response can be retried after another window adds items.
+            # Never issue a stale DELETE, even if an ID has been reused.
+            items = list_tray_ro(conn, doc_id)
+            if any(it["id"] == item_id for it in items):
+                raise PdfError("The tray changed. Review the current selection before removing.")
+            conn.execute("COMMIT")
+            return False, items, sig
         cur = conn.execute(
             "DELETE FROM capture_tray WHERE doc_id = ? AND id = ?",
             (doc_id, item_id),

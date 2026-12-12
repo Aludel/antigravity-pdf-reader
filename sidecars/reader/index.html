@@ -81,7 +81,8 @@
           <div id="tray-cards" class="tray-cards"></div>
           <div class="tray-controls">
             <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected captures…" autocomplete="off">
-            <button id="tray-send-chat" type="button" class="tbtn">Send to Chat</button>
+            <button id="tray-send-chat" type="button" class="tbtn hidden">Send to current chat</button>
+            <button id="tray-copy-chat" type="button" class="tbtn">Copy question</button>
             <button id="tray-ai-note" type="button" class="primary-btn small">Write AI Note</button>
             <button id="tray-direct" type="button" class="tbtn hidden"></button>
             <button id="tray-clear-selected" type="button" class="tbtn hidden">Clear selected</button>
@@ -248,6 +249,7 @@
         </div>
 
         <div id="more-menu" class="floating menu more-menu hidden" role="menu">
+          <button type="button" class="menu-item" data-act="knowledge" id="mi-knowledge">Knowledge map</button>
           <button type="button" class="menu-item" data-act="night" id="mi-night">Dark Pages</button>
           <button type="button" class="menu-item" data-act="auto-hide" id="mi-autohide">Auto-hide Top Bar</button>
           <button type="button" class="menu-item" data-act="native-annots" id="mi-native">Show Native PDF Annotations</button>
@@ -337,6 +339,15 @@
         <div id="toast" class="toast hidden"></div>
       </div>
 
+      <dialog id="handoff-review" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
+        <h2 id="handoff-title"></h2>
+        <p id="handoff-target"></p>
+        <p id="handoff-warning"></p>
+        <form method="dialog">
+          <button id="handoff-cancel" class="tbtn" value="cancel" autofocus>Cancel</button>
+          <button id="handoff-confirm" class="primary-btn small" value="confirm">Send</button>
+        </form>
+      </dialog>
       <dialog id="prompt-copy" aria-labelledby="prompt-copy-title">
         <h2 id="prompt-copy-title"></h2>
         <textarea id="prompt-copy-text" aria-labelledby="prompt-copy-title" readonly spellcheck="false" dir="auto"></textarea>

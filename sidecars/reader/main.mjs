@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'knowledge.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -1029,10 +1029,15 @@ api('/api/doc/meta', async (d) => {
   return { ok: Boolean(doc), doc: publicDoc(doc) };
 });
 
+api('/api/knowledge', async (d) => {
+  const doc = await requireDoc(d.doc);
+  return worker.call('knowledge', { ...d, doc: doc.id });
+});
+
 api('/api/doc/ocr', async (d) => {
   const doc = await requireDoc(d.doc);
   const page = parseInt(d.page, 10) || 1;
-  const res = await worker.call('read_ocr_cache', { doc: doc.id, page });
+  const res = await worker.call('read_ocr_cache', { doc: doc.id, page, fp: d.fp });
   return {
     ok: true,
     cached: Boolean(res?.cached),
@@ -1191,7 +1196,7 @@ api('/api/tray/remove', async (d) => {
   const res = await worker.call('tray_remove', {
     doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig,
   });
-  return { ok: Boolean(res?.ok), items: res.items, sig: res.sig };
+  return { ok: Boolean(res?.ok), removed: Boolean(res.removed), items: res.items, sig: res.sig };
 });
 
 api('/api/tray/clear', async (d) => {

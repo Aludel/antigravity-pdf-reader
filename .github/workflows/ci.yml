@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -12,6 +13,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -30,7 +32,39 @@ jobs:
         run: python -m pip install --upgrade pip && python -m pip install -r requirements.txt
 
       - name: Verify MCP runtime imports
-        run: python -c "from mcp.server.fastmcp import FastMCP, Image"
+        run: python -c "import pymupdf, pydantic; from mcp.server.fastmcp import FastMCP, Image"
+
+      - name: Check scripts and manifests
+        run: |
+          python -m compileall -q server tests
+          for f in bin/*.mjs integrations/deepseek-harness/index.mjs sidecars/reader/*.mjs sidecars/reader/*.js sidecars/reader/modules/*.js tests/*.mjs; do node --check "$f"; done
+          for f in bin/*.sh; do bash -n "$f"; done
+          python -c "import json; [json.load(open(f)) for f in ['plugin.json','manifest.json','package.json','.claude-plugin/plugin.json','mcp_config.json','sidecars/reader/sidecar.json','server.json']]"
 
       - name: Run Node & Python test suites
         run: npm test
+
+      - name: Verify npm package contents after running tests
+        run: node tests/check_npm_pack.mjs
+
+      - name: Verify reader in standalone Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/browser" --no-save --no-audit --no-fund playwright@1.65.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium --only-shell
+          export NODE_PATH="$RUNNER_TEMP/browser/node_modules"
+          export PDF_READER_PYTHON="$(command -v python)"
+          node tests/reader_browser.mjs
+
+  macos-ocr:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Check macOS Vision OCR on a synthetic scan
+        run: |
+          test -x /usr/bin/swiftc
+          python -m pip install -r requirements.txt
+          python -m unittest discover -s tests -k test_pdf_ocr_non_macos_graceful_error_and_macos_smoke -v

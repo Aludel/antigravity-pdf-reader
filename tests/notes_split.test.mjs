@@ -320,3 +320,11 @@ test('review can recover a pending annotation even before its draft file was cre
   assert.equal(ui['ns-proposal'].value, 'recovered annotation');
   ui['ns-merge-close'].fire();
 });
+
+test('explicit numeric TeX is math while plain currency and code remain text', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  assert.match(renderMdMath(String.raw`\(42\)`), /m1-math-inline/);
+  assert.match(renderMdMath(String.raw`\[42\]`), /m1-math-block/);
+  assert.equal(renderMdMath('Price $42 and $15'), '<p>Price $42 and $15</p>');
+  assert.match(renderMdMath('`\\(42\\)`'), /<code>\\\(42\\\)<\/code>/);
+});

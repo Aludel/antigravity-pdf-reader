@@ -1235,6 +1235,17 @@ body.tray-open .toast { top: 102px; }
 }
 .tray-prompt:focus { outline: 2px solid color-mix(in srgb, var(--ag-accent) 45%, transparent); outline-offset: -1px; }
 
+/* Keep captures visible when the host pane is narrower than the controls. */
+@media (max-width: 900px) {
+  .capture-tray { height: 94px; flex-direction: column; align-items: stretch; gap: 4px; }
+  .tray-cards { min-height: 44px; }
+  .tray-controls { max-width: 100%; }
+  body.tray-open .pdfViewer { padding-top: 140px; }
+  body.tray-open .subbar-pills, body.tray-open .findbar { top: 138px; }
+  body.bar-tucked.tray-open .subbar-pills { top: 100px; }
+  body.tray-open .toast { top: 140px; }
+}
+
 /* AI breathing status pill */
 .pr-task-anchor {
   position: absolute;
@@ -1661,7 +1672,7 @@ body.ns-resizing .split-resizer {
 }
 
 /* Keep the reviewed versions stable while the user edits the original externally. */
-#prompt-copy, #ns-merge {
+#handoff-review, #prompt-copy, #ns-merge {
   width: min(1000px, 94vw);
   max-height: 92vh;
   padding: 20px;
@@ -1673,16 +1684,16 @@ body.ns-resizing .split-resizer {
   box-shadow: var(--shadow-pop);
   overflow: auto;
 }
-#prompt-copy { width: min(510px, 92vw); }
-#prompt-copy form { text-align: end; }
+#handoff-review, #prompt-copy { width: min(510px, 92vw); }
+#handoff-review form, #prompt-copy form { text-align: end; }
 #prompt-copy-text {
   width: 100%; min-height: 9em; margin: 14px 0; padding: 10px;
   border: 1px solid var(--ag-card-border); border-radius: 8px;
   background: var(--ag-bg); color: var(--ag-fg); font: 13px/1.5 var(--ag-mono);
 }
-#prompt-copy::backdrop, #ns-merge::backdrop { background: #10152466; }
-#prompt-copy-title, #ns-merge-title { font-size: 17px; margin: 0; }
-#ns-merge p { font-size: 13px; margin: 10px 0; line-height: 1.5; overflow-wrap: anywhere; }
+#handoff-review::backdrop, #prompt-copy::backdrop, #ns-merge::backdrop { background: #10152466; }
+#handoff-title, #prompt-copy-title, #ns-merge-title { font-size: 17px; margin: 0; }
+#handoff-review p, #ns-merge p { font-size: 13px; margin: 10px 0; line-height: 1.5; overflow-wrap: anywhere; }
 .ns-merge-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .ns-merge-columns label { display: grid; min-width: 0; gap: 6px; font-size: 12px; font-weight: 600; }
 .ns-merge-columns textarea {
@@ -1696,3 +1707,60 @@ body.ns-resizing .split-resizer {
   .ns-merge-columns { grid-template-columns: minmax(0, 1fr); }
   .ns-merge-columns textarea { height: 23vh; }
 }
+
+/* Book knowledge map */
+.kg-dialog {
+  width: min(1240px, 96vw); height: min(860px, 94vh); max-width: none; max-height: none;
+  color: var(--ag-fg); background: var(--ag-bg); padding: 0; border: 1px solid var(--ag-border);
+  border-radius: 16px; box-shadow: var(--shadow-pop); overflow: hidden; font-size: 13px;
+}
+.kg-dialog[open] { display: flex; flex-direction: column; }
+.kg-dialog::backdrop { background: #080f225e; }
+.kg-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 12px; border-bottom: 1px solid var(--ag-border); }
+.kg-stats { margin-right: auto; opacity: .75; }
+.kg-dialog button:not(.kg-node), .kg-dialog :is(input,select,textarea) {
+  background: var(--ag-muted); border: 1px solid var(--ag-card-border); border-radius: 8px; padding: 7px 10px;
+  color: inherit; font: inherit; min-width: 0; max-width: 100%;
+}
+.kg-dialog button:not(.kg-node):hover { border-color: var(--ag-accent); }
+.kg-dialog button:is(.kg-add,.kg-progress,.kg-save,[aria-pressed=true]):not(.kg-node) {
+  background: var(--ag-accent); color: var(--ag-accent-fg);
+}
+.kg-error:not(:empty) { padding: 8px 16px; color: #b84236; background: #fff0e8; }
+.kg-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) minmax(260px,30%); }
+.kg-frame { display: flex; overflow: auto; color: var(--ag-accent); background: var(--reading-bg); }
+.kg-frame.kg-stars { background: radial-gradient(ellipse at 35% 30%,#193454,#0d162c 65%,#091020); color: #afe6ff; }
+.kg-graph { position: relative; flex: none; margin: auto; }
+.kg-graph > svg { position: absolute; inset: 0; pointer-events: none; }
+.kg-empty { max-width: 390px; text-align: center; padding: 8vh 24px; margin: auto; line-height: 1.7; }
+.kg-node {
+  position: absolute; transform: translate(-50%, -50%); width: 152px; display: grid; gap: 4px;
+  border-radius: 12px; justify-items: center; padding: 9px; background: var(--ag-card); color: var(--ag-fg);
+  border: 1px solid var(--ag-card-border); font-size: 13px;
+}
+.kg-node span { max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kg-stars .kg-node { color: #e5eeff; background: #0b193165; border-color: transparent; }
+.kg-stars .kg-node svg { color: #85cffc; }
+.kg-stars .kg-node[data-stage="0"] svg { color: #97a7bc; }
+.kg-stars .kg-node[data-stage="2"] svg { color: #c8faff; }
+.kg-node[data-origin=supplement] { border: 1px dashed currentColor; }
+.kg-node[aria-pressed=true], .kg-node:hover { border-color: currentColor; box-shadow: 0 0 0 1px currentColor; }
+.kg-details { padding: 18px; overflow: auto; overflow-wrap: anywhere; border-left: 1px solid var(--ag-border); }
+.kg-details :is(h2,h3,p) { margin: 8px 0 12px; line-height: 1.55; }
+.kg-details blockquote { margin: 10px 0; padding: 6px 12px; border-left: 3px solid var(--ag-accent); }
+.kg-details > button { margin: 3px; }
+.kg-form,.kg-field,.kg-connection { display: grid; gap: 6px; }
+.kg-form { gap: 12px; }
+.kg-field textarea { min-height: 78px; resize: vertical; }
+.kg-connection { padding: 9px 0; border-top: 1px solid var(--ag-border); }
+@media (max-width: 740px) {
+  .kg-body { grid-template-columns: 1fr; grid-template-rows: 40% 60%; }
+  .kg-bar strong, .kg-search { flex: 1 0 40%; }
+  .kg-bar { max-height: 30vh; overflow-y: auto; }
+  .kg-graph { min-height: 125px; }
+  .kg-details { border-top: 1px solid var(--ag-border); }
+}
+.kg-results .kg-hit { display: grid; gap: 6px; text-align: left; width: 100%; margin-bottom: 6px; line-height: 1.5; }
+.kg-results details { margin: 10px 0; }
+.kg-results summary { cursor: pointer; padding: 6px 0; }
+.kg-results > button { margin-right: 6px; }

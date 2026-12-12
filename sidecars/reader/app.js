@@ -570,6 +570,7 @@ function applyI18n() {
   $('find-input').placeholder = t.findPlaceholder;
   $('crop-hint').textContent = t.cropHint;
   $('link-peek-cta').textContent = t.linkPeekCta;
+  $('mi-knowledge').textContent = S.lang === 'zh' ? '知识导图与星图' : 'Knowledge map';
   $('mi-night').textContent = t.darkPages;
   $('mi-autohide').textContent = t.autoHideBar;
   $('mi-native').textContent = t.showNativeAnnots;
@@ -1995,14 +1996,24 @@ function pushHistory(entry) {
   redoStack.length = 0;
 }
 
+// Polls are serialized. A local write or note load can still overtake a poll.
+let mirrorEpoch = 0;
 function reportMirrorStatus(result) {
-  if (!result.markdown_revision) {
-    if (result.markdown_pending) S.markdownPending = true;
+  const revision = result.markdown_revision;
+  if (typeof revision !== 'number') {
+    if (result.markdown_pending) {
+      S.markdownPending = true;
+      mirrorEpoch++;
+    }
     return;
   }
-  if (result.markdown_revision <= S.markdownRevision) return;
-  S.markdownRevision = result.markdown_revision;
-  S.markdownPending = Boolean(result.markdown_pending);
+  if (revision < S.markdownRevision || typeof result.markdown_pending !== 'boolean') return;
+  // A local response invalidates any older in-flight poll, even if its
+  // pending flag is unchanged. Polls check the epoch before calling here.
+  mirrorEpoch++;
+  if (revision === S.markdownRevision && result.markdown_pending === S.markdownPending) return;
+  S.markdownRevision = revision;
+  S.markdownPending = result.markdown_pending;
   if (S.markdownPending) {
     toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
       : 'Annotation saved. Review the Markdown merge in Notes.');
@@ -2772,6 +2783,7 @@ $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   closeFloating();
+  if (act === 'knowledge') return window.__pdfReaderM1.openKnowledge();
   if (act === 'night') {
     S.night = !S.night;
     document.body.classList.toggle('night-pages', S.night);
@@ -3638,6 +3650,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
+  if ($('knowledge-map')?.open || $('handoff-review')?.open) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
@@ -3851,12 +3864,14 @@ async function handleNavRequest(req) {
     }
   }
   if (!S.pdf) return;
+  const requestingPdf = S.pdf;
   const targetPage = clamp(req.page || S.page || 1, 1, S.pages);
   pushNavHistory();
   pdfViewer.currentPageNumber = targetPage;
 
   // Wait briefly for page & textLayer to render, then scroll & show 3.5s spotlight
   const locateAndFlash = (attempt = 0) => {
+    if (S.pdf !== requestingPdf) return;
     const div = pageView(targetPage)?.div;
     if (!div && attempt < 15) {
       setTimeout(() => locateAndFlash(attempt + 1), 80);
@@ -3893,6 +3908,7 @@ async function poll() {
   polling = true;
   try {
     const { pdf, sig, libSig } = S;
+    const epoch = mirrorEpoch;
     const docId = S.doc?.id || '';
     const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
@@ -3911,12 +3927,15 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
-    if ((r.markdown_revision || 0) >= S.markdownRevision && r.draftSig !== undefined
-        && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
-      S.markdownPending = r.draftSig !== '0:0';
+    const wasPending = S.markdownPending;
+    if (epoch === mirrorEpoch && S.sig === sig) {
+      if (!r.markdown_revision && !S.markdownRevision && r.draftSig !== undefined
+          && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
+        S.markdownPending = r.draftSig !== '0:0';
+      }
+      reportMirrorStatus(r);
     }
-    reportMirrorStatus(r);
-    window.__pdfReaderM1?.onPollUpdate?.(r);
+    window.__pdfReaderM1?.onPollUpdate?.(r, wasPending !== S.markdownPending);
     if (r.doc && S.doc && r.doc.id === docId) {
       const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
       S.doc = { ...S.doc, ...r.doc };
@@ -3951,9 +3970,18 @@ async function boot() {
     get page() { return S.page; },
     get lang() { return S.lang; },
     get items() { return S.items; },
-    set markdownPending(value) { S.markdownPending = value; },
+    set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
+    get pageCount() { return S.pages; },
+    async pageText(page) {
+      const pdf = S.pdf;
+      const source = await pdf.getPage(page);
+      const content = await source.getTextContent();
+      if (S.pdf !== pdf) throw new Error('Document changed');
+      return content.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : '')).join('');
+    },
+    locateEvidence({ page, quote, bbox }) { return handleNavRequest({ page, quote, bbox }); },
     get typora() { return S.typora; },
     toast,
     copyText,

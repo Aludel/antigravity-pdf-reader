@@ -360,10 +360,10 @@ def _cached_pages(doc: dict, fp: str | None = None, clean_layout: bool = True) -
     return None
 
 
-def page_texts_readonly(doc: dict, clean_layout: bool = True) -> list[str]:
+def page_texts_readonly(doc: dict, clean_layout: bool = True, *, fp: str | None = None) -> list[str]:
     """Read-only full-document page texts (uses validated disk cache or in-memory LRU without disk writes)."""
     path = doc["path"]
-    fp = fingerprint(path)
+    fp = fp or fingerprint(path)
     cached = _cached_pages(doc, fp, clean_layout=clean_layout)
     if cached is not None:
         return cached
@@ -723,7 +723,7 @@ mcp = FastMCP("pdf_reader_mcp") if FastMCP else _FallbackMCP("pdf_reader_mcp")
 def pdf_current(
     include_capture: Annotated[bool, Field(description="Return selected tray / snapshot / active_context capture PNGs inline (up to 8)")] = True,
     task_id: Annotated[str, Field(description="Optional pending MCP pdf_annotation task ID to fetch its frozen snapshot (mutually exclusive with handoff_id)")] = "",
-    handoff_id: Annotated[str, Field(description="Optional chat_handoff ID to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
+    handoff_id: Annotated[str, Field(description="Optional user-confirmed chat handoff token to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
 ):
     """Read-only inspection of what the user is currently viewing in PDF Reader: active document, current physical & printed book page,
     `pdf_offset`, live text selection, pinned `active_context`, selected multi-capture tray (`capture_tray` + `tray_prompt`),
@@ -773,22 +773,19 @@ def pdf_current(
             return payload
 
         if hid:
-            handoff = ai_task_get(hid)
-            if not handoff:
-                raise PdfError(f"Chat handoff not found: {hid}")
-            if handoff.get("target_mode") != "chat_handoff" or handoff.get("execution_mode") != "mcp":
-                raise PdfError(f"ID '{hid}' is not a chat_handoff")
+            handoff = ai_task_get(pdf_store.handoff_storage_id(hid))
+            if not handoff or handoff.get("target_mode") != "chat_handoff" or handoff.get("execution_mode") != "mcp":
+                raise PdfError("Chat handoff not found. Create a new selection in the reader.")
             if handoff.get("status") in ("done", "error", "cancelled"):
-                raise PdfError(f"Chat handoff '{hid}' is no longer active (status: {handoff.get('status')})")
+                raise PdfError("Chat handoff is no longer active")
             exp = handoff.get("expires_at")
-            if exp is not None and int(time.time()) >= int(exp):
-                raise PdfError(f"Chat handoff '{hid}' has expired")
+            if exp is None or int(time.time()) >= int(exp):
+                raise PdfError("Chat handoff has expired")
             snap = handoff.get("snapshot") if isinstance(handoff.get("snapshot"), dict) else {}
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             hdoc = docs.get(str(handoff.get("doc_id") or ""))
             payload = {
                 "mode": "handoff",
-                "handoff_id": hid,
                 "doc": doc_brief(hdoc) if hdoc else {"doc_id": handoff.get("doc_id"), "name": snap.get("doc_name")},
                 "source_fp": handoff.get("source_fp"),
                 "prompt": handoff.get("prompt") or "",
@@ -1119,18 +1116,22 @@ def pdf_read(
         parts = [head, UNTRUSTED_NOTE]
         used = 0
         truncated_after = None
+        ocr_current = None
         with PageReader(d, clean_layout=clean_layout) as reader:
             for p in wanted:
                 body = reader.text(p).strip()
+                ocr_txt = _read_ocr_text_readonly(d, p).strip()
+                if ocr_txt and ocr_current is None:
+                    ocr_current = d.get("fp") == fingerprint(d["path"])
+                if ocr_current and ocr_txt:
+                    extra = pdf_layout.additional_ocr_text(body, ocr_txt)
+                    if extra:
+                        body = (body + "\n" if body else "") + f"[OCR cached]\n{extra}"
                 if not body:
-                    ocr_txt = _read_ocr_text_readonly(d, p).strip()
-                    if ocr_txt:
-                        body = f"[OCR cached]\n{ocr_txt}"
-                    else:
-                        body = (
-                            "(No extractable text on this page — likely a scanned page or figure; "
-                            "call pdf_ocr on macOS or pdf_page_image / pdf_crop_image to inspect it.)"
-                        )
+                    body = (
+                        "(No extractable text on this page — likely a scanned page or figure; "
+                        "call pdf_ocr on macOS or pdf_page_image / pdf_crop_image to inspect it.)"
+                    )
                 block = f"\n{page_header(p, d)}\n{body}"
                 if used + len(block) > max_chars and used > 0:
                     truncated_after = p
@@ -1184,12 +1185,15 @@ def pdf_search(
         else:
             target_docs = [resolve_doc_readonly(doc)]
 
+        # Use the current file identity for both layers, even if a registered
+        # path now contains a different edition of the book.
+        target_docs = [{**d, "fp": fingerprint(d["path"])} for d in target_docs]
         res = pdf_layout.search_documents(
             target_docs,
             query,
             max_results=max_results,
-            get_page_texts_fn=lambda d: page_texts_readonly(d, clean_layout=True),
-            read_ocr_fn=_read_ocr_text_readonly,
+            get_page_texts_fn=lambda d: page_texts_readonly(d, clean_layout=True, fp=d["fp"]),
+            get_ocr_texts_fn=lambda d: pdf_store.read_ocr_texts(d["id"], d["fp"]),
         )
         res["scope"] = sc
         return res

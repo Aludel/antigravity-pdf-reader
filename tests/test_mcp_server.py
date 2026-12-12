@@ -1909,7 +1909,17 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
         ho = self.store.tray_handoff(doc_a, prompt="Explain these two figures")
         hid = ho["handoff_id"]
-        self.assertTrue(hid.startswith("ho_"))
+        self.assertRegex(hid, r"^ho_[0-9a-f]{64}$")
+        storage_id = ho["task"]["id"]
+        self.assertNotIn(hid, json.dumps(self.store.ai_task_list(doc_a)))
+        with self.assertRaisesRegex(self.db.PdfError, "Invalid"):
+            self.srv.pdf_current(handoff_id=storage_id)
+        with self.assertRaisesRegex(self.db.PdfError, "legacy"):
+            self.srv.pdf_current(handoff_id="ho_20261212_120000_abcd")
+        wrong = hid[:-1] + ("1" if hid[-1] == "0" else "0")
+        with self.assertRaisesRegex(self.db.PdfError, "not found") as err:
+            self.srv.pdf_current(handoff_id=wrong)
+        self.assertNotIn(wrong, str(err.exception))
 
         # Clear tray and switch active document to book B
         self.store.tray_clear(doc_a)
@@ -1925,6 +1935,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             else:
                 payload = r
             self.assertEqual(payload["mode"], "handoff")
+            self.assertNotIn(hid, json.dumps(payload))
             self.assertEqual(payload["doc"]["doc_id"], doc_a)
             self.assertEqual(payload["prompt"], "Explain these two figures")
             self.assertEqual([x["id"] for x in payload["capture_tray"]], [t1["item"]["id"], t3["item"]["id"]])
@@ -1943,7 +1954,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         # Expire the handoff -> pdf_current raises expired error and cleanup releases its 2 PNGs
         conn = self.db.connect_rw(self.store.DB_FILE)
         try:
-            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (hid,))
+            conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (storage_id,))
         finally:
             conn.close()
 
@@ -2276,6 +2287,102 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.srv.pdf_current(**ref)
             self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
 
+    def test_knowledge_graph_upgrade_preserves_existing_notes(self) -> None:
+        did = self.doc_a["id"]
+        self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "before upgrade"})
+        conn = self.store._open_rw()
+        try:
+            for table in ("knowledge_links", "knowledge_nodes", "knowledge_graphs"):
+                conn.execute("DROP TABLE " + table)
+            params = {"doc": did, "fp": self.doc_a["fp"], "op": "read"}
+            for version in ("3.1", "3.0"):
+                with self.subTest(version=version):
+                    conn.execute("UPDATE schema_meta SET value=? WHERE key='schema_version'", (version,))
+                    self.assertEqual(self.store._dispatch_rpc("knowledge", params),
+                                     {"ok": True, "nodes": [], "edges": [], "revision": 0})
+                    self.assertEqual(self.db.check_schema_version_ro(conn), version)
+        finally:
+            conn.close()
+        added = self.store._dispatch_rpc("knowledge", {**params, "op": "add", "name": "Alpha",
+                                                        "page": 1, "revision": 0})
+        self.assertEqual(added["revision"], 1)
+        self.assertEqual(self.store.load_items(did)[0]["comment"], "before upgrade")
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            self.store._dispatch_rpc("knowledge", params)
+
+    def test_knowledge_graph_isolation_transitions_and_cycles(self) -> None:
+        doc = self.doc_a
+        def change(revision, op, **data):
+            return self.store._dispatch_rpc("knowledge", {
+                "doc": doc["id"], "fp": doc["fp"], "revision": revision, "op": op, **data,
+            })
+
+        self.assertEqual(change(0, "read")["nodes"], [])
+        a = change(0, "add", name="Alpha", page=1, quote="Alpha", origin="author")
+        aid = a["nodes"][0]["id"]
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            change(0, "add", name="Stale", page=1)
+        b = change(1, "add", name="Beta", origin="supplement", summary="External idea", page=0)
+        bid = next(n["id"] for n in b["nodes"] if n["name"] == "Beta")
+        self.assertEqual(change(2, "link", source=aid, target=bid, relation="requires", weight=3)["edges"][0]["weight"], 3)
+        with self.assertRaisesRegex(self.store.PdfError, "cycle"):
+            change(3, "link", source=bid, target=aid, relation="requires", weight=2)
+        with self.assertRaises(self.store.PdfError):
+            change(3, "mention", id=aid)
+        change(3, "learn", id=aid)
+        change(4, "review", id=aid)
+        change(5, "mention", id=aid)
+        current = change(0, "read")
+        star = next(n for n in current["nodes"] if n["id"] == aid)
+        self.assertEqual((star["stage"], star["mentions"]), (2, 1))
+        self.assertEqual(change(0, "read"), current)
+        with self.assertRaises(self.store.PdfError):
+            change(5, "mention", id=aid)
+        with self.assertRaises(self.store.PdfError):
+            change(6, "add", name="Out of range", page=20)
+        with self.assertRaises(self.store.PdfError):
+            change(6, "add", name="Wrong version", page=1, fp="bad")
+        doc = self.doc_b
+        self.assertEqual(change(0, "read")["nodes"], [])
+        with self.assertRaises(self.store.PdfError):
+            change(0, "link", source=aid, target=bid, relation="related", weight=2)
+        doc = self.doc_a
+        self.assertEqual(change(6, "remove", id=bid)["edges"], [])
+        self.assertEqual(len(change(0, "read")["nodes"]), 1)
+
+    def test_multiword_search_fallback_checks_each_layer(self) -> None:
+        did = self.doc_a["id"]
+        self.store.save_ocr_pages(did, self.doc_a["fp"], "en-US", {1: {"text": "descent"}})
+        with patch.object(self.srv, "page_texts_readonly", return_value=["Gradient"]):
+            for query, pages in (("nohit missing", []), ("grad desc", [1]), ("grad ntdes", [])):
+                with self.subTest(query=query):
+                    result = self.srv.pdf_search(query=query, doc=did)
+                    self.assertEqual(result["hits"], [])
+                    self.assertEqual(result["pages_with_all_words"], pages)
+                    self.assertIn("hint", result)
+
+    def test_mixed_ocr_preserves_native_text_and_avoids_duplicate_hits(self) -> None:
+        did, fp = self.doc_a["id"], self.doc_a["fp"]
+        self.store.save_ocr_pages(did, fp, "en-US", {1: {"text": "Alpha\nGradient descent"}})
+        with patch.object(self.srv.PageReader, "text", return_value="123\nAlpha"):
+            result = self.srv.pdf_read(doc=did, pages="1")
+            self.assertIn("123\nAlpha\n[OCR cached]\nGradient descent", result)
+            self.assertEqual(result.count("Alpha"), 1)
+        hits = self.srv.pdf_search(query="gradient", doc=did)["hits"]
+        self.assertEqual(len(hits), 1)
+        self.assertIn("[[Gradient]]", hits[0]["snippet"])
+        self.assertEqual(self.srv.pdf_search(query="Alpha", doc=did)["hits"][0]["exact_hits"], 1)
+        self.assertEqual(self.store.read_ocr_texts(did, "wrong-fingerprint"), {})
+        with patch.object(self.srv, "page_texts_readonly", return_value=["123"]):
+            self.assertEqual(self.srv.pdf_search(query="gradient", doc=did)["total_hits"], 1)
+            self.assertEqual(self.srv.pdf_search(query="123", doc=did)["total_hits"], 1)
+            cross = self.srv.pdf_search(query="123 Alpha", doc=did)["hits"][0]
+            self.assertFalse(cross["exact_match"])
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        self.assertEqual(self.srv.pdf_search(query="gradient", doc=did)["total_hits"], 0)
+        self.assertNotIn("Gradient descent", self.srv.pdf_read(doc=did, pages="1"))
+
     def test_tray_snapshot_consistency_during_selection_change(self) -> None:
         did = self.doc_a["id"]
         item = self.store.tray_add(did, page=1, kind="selection", quote="first")["item"]
@@ -2336,6 +2443,20 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertTrue(removed["ok"])
         self.assertEqual(removed["items"], [])
         self.assertNotEqual(removed["sig"], current["sig"])
+
+    def test_retry_remove_after_lost_response_preserves_new_captures(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="selection", quote="one")
+        args = (did, first["item"]["id"], first["sig"])
+        self.assertTrue(self.store.tray_remove(*args)["removed"])
+        latest = self.store.tray_add(did, page=1, kind="selection", quote="two")
+        replay = self.store.tray_remove(*args)
+        self.assertTrue(replay["ok"])
+        self.assertFalse(replay["removed"])
+        self.assertEqual(replay["items"], latest["items"])
+        self.assertEqual(replay["sig"], latest["sig"])
+        with self.assertRaisesRegex(self.store.PdfError, "tray version"):
+            self.store.tray_remove(did, first["item"]["id"], "db:invalid")
 
     def test_stale_clear_protects_other_window_selection(self) -> None:
         did = self.doc_a["id"]
@@ -2539,7 +2660,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             self.assertIn("mdSig", sigs)
             active_ids = [t["id"] for t in sigs["activeTasks"]]
             self.assertEqual(active_ids, [task_id])
-            self.assertNotIn(ho["handoff_id"], active_ids)
+            self.assertNotIn(ho["task"]["id"], active_ids)
 
             rpc(6, "ai_task_update", {"id": task_id, "owner_id": "gw-rpc", "expected_status": "thinking", "stage": "streaming"})
             done = rpc(7, "ai_task_complete", {"id": task_id, "owner_id": "gw-rpc", "comment": "RPC AI note"})

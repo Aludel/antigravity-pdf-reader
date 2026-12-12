@@ -16,10 +16,12 @@
 All files read or created by the plugin remain strictly on your local filesystem under your user account:
 
 - **Source PDFs:** Opened in-place from the local file paths you specify; original PDF files are never modified.
-- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside the SQLite database `.pdfnotes/knowledge.db`, captures and working drafts. The database also stores tray selections, task snapshots and results.
+- **Reading Notes & Metadata:** Highlights, comments, page notes, and archived Q&A items are saved locally in `~/Documents/PDF Notes/` (or the custom directory configured via `PDF_READER_NOTES_DIR`) as Markdown files alongside the SQLite database `.pdfnotes/knowledge.db`, captures and working drafts. The database also stores tray selections, task snapshots, results and per-edition knowledge cards, evidence, links and study progress. Knowledge map actions stay local.
 - **Runtime State:** Ephemeral viewer state (`state.json`, `open_request.json`, `standalone.json`) is stored locally under the plugin's `run/` directory (or `PDF_READER_RUN_DIR`).
 
 ## 3. Interaction with Your AI Host
+
+**Send to current chat** sends the typed question and a local snapshot ID to the connected Antigravity conversation. **Copy question** only prepares clipboard text. The host can request selected screenshots and excerpts by ID for 24 hours. Removing a tray item does not revoke a submitted snapshot. Expiry limits access and does not guarantee immediate deletion.
 
 When you invoke an MCP tool (such as `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, or `pdf_notes`) or submit a question from the PDF Reader UI, the requested text snippet, metadata, or rendered page image is returned over local `stdio` to the MCP client you are actively using (e.g., Antigravity, Claude Desktop, or DeepSeek Harness). From that point onward, handling of conversation context is governed by the privacy policy of your chosen AI host and model provider.
 
