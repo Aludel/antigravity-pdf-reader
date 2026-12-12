@@ -546,7 +546,7 @@ def search_documents(
     query: str,
     max_results: int = 20,
     get_page_texts_fn: Callable[[dict], list[str]] | None = None,
-    read_ocr_fn: Callable[[dict, int], str] | None = None,
+    get_ocr_texts_fn: Callable[[dict], dict[int, str]] | None = None,
 ) -> dict[str, Any]:
     """BM25 (k1=1.5, b=0.75) + exact phrase boost + TOC section attribution across 1+ docs."""
     q_compact = compact(query)
@@ -574,15 +574,16 @@ def search_documents(
         except Exception:
             pass
 
+        ocr = get_ocr_texts_fn(d) if get_ocr_texts_fn else {}
         for pno, raw_text in enumerate(texts, start=1):
-            text = raw_text or ""
-            if not text.strip() and read_ocr_fn is not None:
-                ocr_txt = read_ocr_fn(d, pno)
-                if ocr_txt:
-                    text = ocr_txt
-            toks = tokenize_bm25(text)
-            tf = Counter(toks)
-            dl = len(toks)
+            # Mixed scans may have a native header and only an image body.
+            # Count overlapping terms once, and never match across layers.
+            layers = [raw_text or ""]
+            tf = Counter(tokenize_bm25(layers[0]))
+            if ocr.get(pno):
+                layers.append(ocr[pno])
+                tf |= Counter(tokenize_bm25(ocr[pno]))
+            dl = sum(tf.values())
             total_dl += dl
             for t in unique_q_tokens:
                 if t in tf:
@@ -591,7 +592,7 @@ def search_documents(
                 {
                     "doc": d,
                     "page": pno,
-                    "text": text,
+                    "layers": layers,
                     "tf": tf,
                     "dl": dl,
                     "toc_index": toc_index,
@@ -612,7 +613,7 @@ def search_documents(
 
     scored: list[dict[str, Any]] = []
     for entry in corpus:
-        text = entry["text"]
+        layers = entry["layers"]
         tf: Counter[str] = entry["tf"]
         dl: int = entry["dl"]
 
@@ -626,24 +627,26 @@ def search_documents(
 
         exact_count = 0
         exact_snippet = ""
-        if q_compact:
+        for text in layers if q_compact else ():
+            layer_count = 0
             comp, idx_map = compact_with_map(text)
             start = comp.find(q_compact)
             while start >= 0:
-                exact_count += 1
-                if exact_count == 1:
+                layer_count += 1
+                if layer_count == 1 and not exact_snippet:
                     a = idx_map[start]
                     b_pos = idx_map[start + len(q_compact) - 1] + 1
                     left = pdf_store.one_line(text[max(0, a - 70) : a])
                     right = pdf_store.one_line(text[b_pos : b_pos + 70])
                     exact_snippet = f"…{left}[[{pdf_store.one_line(text[a:b_pos])}]]{right}…"
                 start = comp.find(q_compact, start + len(q_compact))
+            exact_count = max(exact_count, layer_count)
 
         if exact_count == 0 and bm25 <= 0.0:
             continue
 
         score = bm25 + (10.0 + 2.0 * math.log1p(exact_count) if exact_count > 0 else 0.0)
-        snippet = exact_snippet or _make_token_snippet(text, unique_q_tokens)
+        snippet = exact_snippet or _make_token_snippet("\n".join(layers), unique_q_tokens)
         d = entry["doc"]
         pno = entry["page"]
         scored.append(

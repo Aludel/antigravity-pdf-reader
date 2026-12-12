@@ -1200,6 +1200,25 @@ def ocr_cache_file(doc_id: str) -> Path:
     return CACHE_DIR / f"ocr_{doc_id}.json"
 
 
+def read_ocr_texts(doc_id: str, fp: str) -> dict[int, str]:
+    """Read only text, once per book, without loading OCR bounding boxes."""
+    if not fp or not DOC_ID_RE.fullmatch(doc_id):
+        return {}
+    conn = _open_ro()
+    if conn is not None:
+        try:
+            return {int(row["page"]): str(row["text"] or "") for row in conn.execute(
+                "SELECT page, text FROM ocr_pages WHERE doc_id = ? AND fp = ?", (doc_id, fp)
+            )}
+        finally:
+            conn.close()
+    raw = read_json(ocr_cache_file(doc_id), None)
+    if not isinstance(raw, dict) or raw.get("fp") != fp or not isinstance(raw.get("pages"), dict):
+        return {}
+    return {int(k): str(v.get("text") or "") for k, v in raw["pages"].items()
+            if k.isdecimal() and len(k) < 10 and isinstance(v, dict)}
+
+
 def read_ocr_cache_page(doc_id: str, page: int, fp: str | None = None) -> dict:
     """Pure read-only lookup of cached macOS Vision OCR data for one page."""
     if not DOC_ID_RE.match(str(doc_id or "")):

@@ -360,10 +360,10 @@ def _cached_pages(doc: dict, fp: str | None = None, clean_layout: bool = True) -
     return None
 
 
-def page_texts_readonly(doc: dict, clean_layout: bool = True) -> list[str]:
+def page_texts_readonly(doc: dict, clean_layout: bool = True, *, fp: str | None = None) -> list[str]:
     """Read-only full-document page texts (uses validated disk cache or in-memory LRU without disk writes)."""
     path = doc["path"]
-    fp = fingerprint(path)
+    fp = fp or fingerprint(path)
     cached = _cached_pages(doc, fp, clean_layout=clean_layout)
     if cached is not None:
         return cached
@@ -1119,18 +1119,20 @@ def pdf_read(
         parts = [head, UNTRUSTED_NOTE]
         used = 0
         truncated_after = None
+        ocr_current = None
         with PageReader(d, clean_layout=clean_layout) as reader:
             for p in wanted:
                 body = reader.text(p).strip()
+                ocr_txt = _read_ocr_text_readonly(d, p).strip()
+                if ocr_txt and ocr_current is None:
+                    ocr_current = d.get("fp") == fingerprint(d["path"])
+                if ocr_current and ocr_txt and pdf_layout.compact(ocr_txt) not in pdf_layout.compact(body):
+                    body = (body + "\n" if body else "") + f"[OCR cached]\n{ocr_txt}"
                 if not body:
-                    ocr_txt = _read_ocr_text_readonly(d, p).strip()
-                    if ocr_txt:
-                        body = f"[OCR cached]\n{ocr_txt}"
-                    else:
-                        body = (
-                            "(No extractable text on this page — likely a scanned page or figure; "
-                            "call pdf_ocr on macOS or pdf_page_image / pdf_crop_image to inspect it.)"
-                        )
+                    body = (
+                        "(No extractable text on this page — likely a scanned page or figure; "
+                        "call pdf_ocr on macOS or pdf_page_image / pdf_crop_image to inspect it.)"
+                    )
                 block = f"\n{page_header(p, d)}\n{body}"
                 if used + len(block) > max_chars and used > 0:
                     truncated_after = p
@@ -1184,12 +1186,15 @@ def pdf_search(
         else:
             target_docs = [resolve_doc_readonly(doc)]
 
+        # Use the current file identity for both layers, even if a registered
+        # path now contains a different edition of the book.
+        target_docs = [{**d, "fp": fingerprint(d["path"])} for d in target_docs]
         res = pdf_layout.search_documents(
             target_docs,
             query,
             max_results=max_results,
-            get_page_texts_fn=lambda d: page_texts_readonly(d, clean_layout=True),
-            read_ocr_fn=_read_ocr_text_readonly,
+            get_page_texts_fn=lambda d: page_texts_readonly(d, clean_layout=True, fp=d["fp"]),
+            get_ocr_texts_fn=lambda d: pdf_store.read_ocr_texts(d["id"], d["fp"]),
         )
         res["scope"] = sc
         return res

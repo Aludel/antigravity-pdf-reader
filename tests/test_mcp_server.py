@@ -2276,6 +2276,25 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.srv.pdf_current(**ref)
             self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
 
+    def test_mixed_ocr_preserves_native_text_and_avoids_duplicate_hits(self) -> None:
+        did, fp = self.doc_a["id"], self.doc_a["fp"]
+        self.store.save_ocr_pages(did, fp, "en-US", {1: {"text": "Alpha\nGradient descent"}})
+        with patch.object(self.srv.PageReader, "text", return_value="123"):
+            self.assertIn("Gradient descent", self.srv.pdf_read(doc=did, pages="1"))
+        hits = self.srv.pdf_search(query="gradient", doc=did)["hits"]
+        self.assertEqual(len(hits), 1)
+        self.assertIn("[[Gradient]]", hits[0]["snippet"])
+        self.assertEqual(self.srv.pdf_search(query="Alpha", doc=did)["hits"][0]["exact_hits"], 1)
+        self.assertEqual(self.store.read_ocr_texts(did, "wrong-fingerprint"), {})
+        with patch.object(self.srv, "page_texts_readonly", return_value=["123"]):
+            self.assertEqual(self.srv.pdf_search(query="gradient", doc=did)["total_hits"], 1)
+            self.assertEqual(self.srv.pdf_search(query="123", doc=did)["total_hits"], 1)
+            cross = self.srv.pdf_search(query="123 Alpha", doc=did)["hits"][0]
+            self.assertFalse(cross["exact_match"])
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        self.assertEqual(self.srv.pdf_search(query="gradient", doc=did)["total_hits"], 0)
+        self.assertNotIn("Gradient descent", self.srv.pdf_read(doc=did, pages="1"))
+
     def test_tray_snapshot_consistency_during_selection_change(self) -> None:
         did = self.doc_a["id"]
         item = self.store.tray_add(did, page=1, kind="selection", quote="first")["item"]
