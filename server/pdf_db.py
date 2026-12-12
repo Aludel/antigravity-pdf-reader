@@ -757,14 +757,31 @@ def _ensure_doc_key_tx(conn: sqlite3.Connection, doc_id: str) -> None:
     conn.execute("INSERT OR IGNORE INTO document_keys(id) VALUES (?)", (doc_id,))
 
 
-def _bump_items_version_tx(conn: sqlite3.Connection, doc_id: str) -> int:
+def _bump_items_version_tx(conn: sqlite3.Connection, doc_id: str, *, markdown_changed: bool = True) -> int:
     _ensure_doc_key_tx(conn, doc_id)
     conn.execute(
         "UPDATE document_keys SET items_version_seq = items_version_seq + 1 WHERE id = ?",
         (doc_id,),
     )
     row = conn.execute("SELECT items_version_seq FROM document_keys WHERE id = ?", (doc_id,)).fetchone()
-    return int(row["items_version_seq"] or 0) if row is not None else 0
+    version = int(row["items_version_seq"] or 0) if row is not None else 0
+    if markdown_changed:
+        # The process may exit after COMMIT, before the Markdown writer runs.
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+            (f"markdown_pending:{doc_id}", str(version)),
+        )
+    return version
+
+
+def pending_markdown_ro(conn: sqlite3.Connection, doc_id: str) -> str | None:
+    return _read_meta_ro(conn, f"markdown_pending:{doc_id}")
+
+
+def acknowledge_markdown_rw(conn: sqlite3.Connection, doc_id: str, version: str | None) -> None:
+    # A later annotation can commit while this version is being rendered.
+    if version is not None:
+        conn.execute("DELETE FROM schema_meta WHERE key = ? AND value = ?", (f"markdown_pending:{doc_id}", version))
 
 
 def _bump_ocr_version_tx(conn: sqlite3.Connection, doc_id: str) -> int:
@@ -1426,9 +1443,12 @@ def tray_update_rw(
     item_id: str,
     selected: bool | None = None,
     sort_order: int | None = None,
+    expected_sig: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
+            raise PdfError("The tray changed. Review the current selection before updating.")
         row = conn.execute(
             "SELECT * FROM capture_tray WHERE doc_id = ? AND id = ?",
             (doc_id, item_id),

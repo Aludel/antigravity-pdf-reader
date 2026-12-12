@@ -745,7 +745,7 @@ function bindMergeDialog() {
       const current = () => docId === NS.docId && NS.open && !NS.pageDirty && !NS.bookDirty && !dialog.open;
       let res = await notesMyApi.read(docId);
       if (!current()) return;
-      if (!res.draft_path && res.markdown_pending) {
+      if (res.markdown_unpublished || (!res.draft_path && res.markdown_pending)) {
         // Retry a failed publication only when the user requests review.
         await notesMyApi.prepare(docId);
         if (!current()) return;

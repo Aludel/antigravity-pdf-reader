@@ -128,7 +128,10 @@ doc.save(sys.argv[1])
   await page.click('#area-tray');
   await page.waitForSelector('.tray-card img');
   await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
+  const expectedSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
+  const update = page.waitForRequest(req => req.url().endsWith('/api/tray/update'));
   await page.locator('.tray-cb').nth(1).uncheck();
+  assert.equal((await update).postDataJSON().expected_sig, expectedSig);
   await page.waitForSelector('#tray-clear-selected');
   await page.fill('#tray-prompt', 'Explain this area');
   await page.waitForSelector('#tray-direct');

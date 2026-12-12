@@ -620,6 +620,8 @@ def _read_tray_capture_png(image_rel: str) -> bytes | None:
 
 def _collect_tray_images(tray_items: list[dict[str, Any]], *, frozen: bool = False) -> list[Any]:
     if not Image:
+        if frozen and any(str(it.get("image_rel") or "").strip() for it in tray_items):
+            raise PdfError("MCP capture support is unavailable. Request metadata with include_capture=False.")
         return []
     images: list[Any] = []
     for it in tray_items:

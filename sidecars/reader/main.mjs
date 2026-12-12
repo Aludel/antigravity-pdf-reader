@@ -1178,7 +1178,7 @@ api('/api/tray/add', async (d) => {
 
 api('/api/tray/update', async (d) => {
   const doc = await requireDoc(d.doc);
-  const params = { doc: doc.id, id: String(d.id || '') };
+  const params = { doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig };
   if (d.selected !== undefined) params.selected = Boolean(d.selected);
   if (d.sort_order !== undefined && d.sort_order !== null) params.sort_order = parseInt(d.sort_order, 10);
   const res = await worker.call('tray_update', params);

@@ -150,11 +150,13 @@ export function renderTray() {
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.update(docId, item.id, { selected });
+        const res = await trayApi.update(docId, item.id, { selected, expected_sig: M1State.traySig });
         if (!M1State.doc || M1State.doc.id !== docId) return;
         setTray(res.items, res.sig);
       } catch (err) {
+        if (M1State.doc?.id !== docId) return;
         toast(err.message || String(err));
+        await refreshTray(docId);
       } finally {
         busy = false;
         renderTray();

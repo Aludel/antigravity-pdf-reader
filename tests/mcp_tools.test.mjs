@@ -413,8 +413,13 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       doc: doc.id,
       id: trayItem.id,
       selected: true,
+      expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.equal(trayUpdRes.status, 200, trayUpdRes.body);
+    const stale = await httpRequest(port, '/api/tray/update', headers, {
+      doc: doc.id, id: trayItem.id, selected: false, expected_sig: JSON.parse(trayAddRes.body).sig,
+    });
+    assert.match(stale.body, /tray changed/);
 
     const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
       doc: doc.id,

@@ -2102,6 +2102,59 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         rejected = self.store.notes_my_confirm(did, preview["draft_version"], preview["proposed_hash"])
         self.assertEqual(rejected["reason"], "stale_draft_version")
 
+    def test_commit_survives_exit_before_markdown_publication_starts(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="published")
+        original = self.store.markdown_path(self.doc_a)
+        before = original.read_bytes()
+        self.assertFalse(self.store.mirror_status(did)["markdown_pending"])
+        with patch.object(self.store, "after_items_changed", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "saved before exit"})
+        self.assertTrue(self.store.notes_my_read(did)["markdown_pending"])
+        export = self.srv.pdf_export_notes(doc=did, open_in="none")
+        self.assertTrue(export["markdown_pending"])
+        self.assertIn("saved before exit", Path(export["path"]).read_text("utf-8"))
+        self.assertEqual(original.read_bytes(), before)
+        proposal = self.store.notes_my_read(did)
+        original.write_text(proposal["proposed_md"], "utf-8")
+        self.assertTrue(self.store.notes_my_confirm(did, proposal["draft_version"], proposal["proposed_hash"])["ok"])
+        self.assertEqual(self.store.write_markdown(did), original)
+        self.assertFalse(self.store.mirror_status(did)["markdown_pending"])
+
+    def test_interrupted_publication_invalidates_existing_merge_preview(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="original")
+        self.srv.pdf_add_note(doc=did, page=1, comment="draft")
+        before = self.store.notes_my_read(did)
+        with patch.object(self.store, "after_items_changed"):
+            self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "unpublished"})
+        Path(before["path"]).write_text(before["proposed_md"], "utf-8")
+        rejected = self.store.notes_my_confirm(did, before["draft_version"], "", merged_text=before["proposed_md"])
+        self.assertFalse(rejected["ok"])
+        self.assertTrue(self.store.notes_my_read(did)["markdown_unpublished"])
+        self.store.write_markdown(did)
+        after = self.store.notes_my_read(did)
+        self.assertGreater(after["draft_version"], before["draft_version"])
+        self.assertFalse(after.get("markdown_unpublished"))
+        self.assertIn("unpublished", after["proposed_md"])
+
+    def test_publication_cannot_acknowledge_a_concurrent_commit(self) -> None:
+        did = self.doc_a["id"]
+        create = self.store.create_markdown
+
+        def concurrent_commit(md, rendered):
+            with patch.object(self.store, "after_items_changed"):
+                self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "concurrent edit"})
+            return create(md, rendered)
+
+        with patch.object(self.store, "create_markdown", side_effect=concurrent_commit):
+            self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.assertTrue(self.store.mirror_status(did)["markdown_pending"])
+        draft = self.store.write_markdown(did)
+        self.assertIn("concurrent edit", draft.read_text("utf-8"))
+        self.assertNotIn("concurrent edit", self.store.markdown_path(self.doc_a).read_text("utf-8"))
+
     def test_failed_publication_rebuilds_on_export(self) -> None:
         did = self.doc_a["id"]
         self.srv.pdf_add_note(doc=did, page=1, comment="original note")
@@ -2131,7 +2184,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
     def test_expired_mcp_snapshot_unavailable_before_cleanup(self) -> None:
         did = self.doc_a["id"]
-        task = self.store.ai_task_create(did, "mcp", prompt="expired question", anchor_page=1)["task"]
+        request = dict(prompt="expired question", anchor_page=1, idempotency_key="lost_reply")
+        task = self.store.ai_task_create(did, "mcp", **request)["task"]
         conn = self.db.connect_rw(self.store.DB_FILE)
         try:
             conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (task["id"],))
@@ -2140,6 +2194,11 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.store.PdfError, "expired"):
             self.srv.pdf_current(task_id=task["id"], include_capture=False)
         self.assertEqual(self.store.ai_task_get(task["id"])["status"], "queued")
+        replay = self.store.ai_task_create(did, "mcp", **request)
+        self.assertTrue(replay["replayed"])
+        self.assertEqual(replay["task"]["id"], task["id"])
+        self.assertEqual(replay["task"]["status"], "error")
+        self.assertEqual(replay["task"]["error_msg"], "task_expired")
         self.store.ai_task_expire_stale()
         with self.assertRaisesRegex(self.store.PdfError, "expired"):
             self.store.ai_task_create(did, "mcp", retry_of=task["id"])
@@ -2150,6 +2209,12 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)
         task = self.store.ai_task_create(did, "mcp", prompt="compare figures")["task"]
         handoff = self.store.tray_handoff(did)["handoff_id"]
+        with patch.object(self.srv, "Image", None):
+            for ref in ({"task_id": task["id"]}, {"handoff_id": handoff}):
+                with self.assertRaisesRegex(self.store.PdfError, "include_capture=False"):
+                    self.srv.pdf_current(**ref)
+                self.assertEqual(len(self.srv.pdf_current(include_capture=False, **ref)["capture_tray"]), 2)
+            self.assertEqual(self.srv._collect_tray_images([{"quote": "text"}], frozen=True), [])
         (self.notes_dir / first["image_rel"]).unlink()
         for ref in ({"task_id": task["id"]}, {"handoff_id": handoff}):
             with self.assertRaisesRegex(self.store.PdfError, "capture"):
@@ -2176,6 +2241,17 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         latest = self.store.tray_list(did)
         self.assertNotEqual(latest["sig"], before["sig"])
         self.assertFalse(latest["items"][0]["selected"])
+
+    def test_stale_checkbox_cannot_overwrite_another_window(self) -> None:
+        did = self.doc_a["id"]
+        first = self.store.tray_add(did, page=1, kind="selection", quote="one")
+        params = {"doc": did, "id": first["item"]["id"], "expected_sig": first["sig"]}
+        latest = self.store._dispatch_rpc("tray_update", {**params, "selected": False})
+        with self.assertRaisesRegex(self.store.PdfError, "tray changed"):
+            self.store._dispatch_rpc("tray_update", {**params, "selected": True})
+        current = self.store.tray_list(did)
+        self.assertEqual(current["sig"], latest["sig"])
+        self.assertFalse(current["items"][0]["selected"])
 
     def test_stale_clear_protects_other_window_selection(self) -> None:
         did = self.doc_a["id"]
