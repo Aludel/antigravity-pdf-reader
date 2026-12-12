@@ -7,6 +7,7 @@
 | 正式版 | [v2.0.0](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v2.0.0) | 单个挂载上下文，14 个 MCP 工具。稳定版安装包不包含下列开发功能 |
 | M1 阅读器 | [#8](https://github.com/Aludel/antigravity-pdf-reader/pull/8) 至 [#11](https://github.com/Aludel/antigravity-pdf-reader/pull/11) 已合入，后续修复至 [#18](https://github.com/Aludel/antigravity-pdf-reader/pull/18) | SQLite、截图托盘、MCP 任务、直连、KaTeX、半屏笔记和手动合并。见 [M1 历史验收](M1-review.md) |
 | M1 后续 | 开发源码 | 连接当前 Antigravity 会话、重试删除、修复相同发布版本的待同步提示、混合扫描页、数字公式。主线 CI 的历史成功不覆盖这些改动 |
+| 单书导出 | 开发源码 | [七项导出选项](pdf-export.md)、原生批注、整书笔记与 Markdown 附件、可打印批注汇总、知识卡片和来源页链接。已通过独立 Chromium 和合成 PDF 读回测试，尚未在真实宿主中验收 |
 | M2 单书图谱 | 开发源码初版 | 可编辑卡片、多处原文依据、关系、强度、孤立点、关联视图、学习路线和星图。见 [图谱实现说明](knowledge-map.md) |
 | M3 初始化与反查 | 开发源码初版 | 全书、书签或自选范围逐页持久化，支持暂停和跨会话手动续做。按名称与别名反查，候选审核可恢复，macOS 可按页触发本地 OCR。没有常驻后台服务、语义召回与全书自动 OCR |
 | M4 跨书与发布 | 待开发和验收 | 跨书共享学习状态、全局补充池、复习提醒、Typora 平铺、千页性能和多宿主安装验收 |

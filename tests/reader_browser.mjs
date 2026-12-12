@@ -140,6 +140,57 @@ doc.save(sys.argv[1])
   await page.keyboard.press('Control+s');
   await page.waitForSelector('#ns-status-badge.is-draft');
   assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
+  // Cancel has no side effects. Confirm exports this book without launching Finder.
+  await page.click('#btn-more');
+  await page.click('#mi-export-pdf');
+  await page.waitForSelector('#pdf-export[open]');
+  assert.equal(await page.locator('#pdf-export input:checked').count(), 5);
+  assert.equal(await page.locator('#pdf-export input').count(), 7);
+  assert.equal(await page.isChecked('#pdf-export [name=include_summary]'), false);
+  assert.equal(await page.isChecked('#pdf-export [name=include_knowledge]'), false);
+  await page.click('#pdf-export [data-preset=all]');
+  assert.equal(await page.locator('#pdf-export input:checked').count(), 7);
+  await page.click('#pdf-export [data-preset=none]');
+  assert.equal(await page.locator('#pdf-export input:checked').count(), 0);
+  await page.click('#pdf-export [data-preset=marks]');
+  assert.equal(await page.locator('#pdf-export input:checked').count(), 1);
+  assert.ok(await page.isChecked('#pdf-export [name=include_highlights]'));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#pdf-export', { state: 'hidden' });
+  assert.equal(readdirSync(notes).some(n => n.endsWith('.pdf')), false);
+  await page.click('#btn-more');
+  await page.click('#mi-export-pdf');
+  // A poll can update the registered edition while the old PDF is still visible.
+  const savedFp = await page.evaluate(() => {
+    const doc = window.__pdfReaderBridge.doc;
+    const fp = doc.fp;
+    doc.fp = 'changed-during-confirmation';
+    return fp;
+  });
+  await page.click('#pdf-export-confirm');
+  await page.locator('#toast').filter({ hasText: /PDF changed|PDF 已换版/ }).waitFor();
+  assert.equal(readdirSync(notes).some(n => n.endsWith('.pdf')), false);
+  await page.evaluate(fp => { window.__pdfReaderBridge.doc.fp = fp; }, savedFp);
+  await page.click('#btn-more');
+  await page.click('#mi-export-pdf');
+  await page.uncheck('#pdf-export [name=include_page_notes]');
+  await page.route('**/api/export', async route => {
+    const body = route.request().postDataJSON();
+    await route.continue({ postData: JSON.stringify({ ...body, open: 'none' }) });
+  }, { times: 1 });
+  const pdfResult = page.waitForResponse(r => r.url().endsWith('/api/export'));
+  await page.click('#pdf-export-confirm');
+  const exported = await (await pdfResult).json();
+  assert.equal(exported.appendix_pages, 1, JSON.stringify(exported));
+  assert.equal(exported.exported_items, 0);
+  assert.equal(exported.book_notes_source, 'draft');
+  execFileSync(python, ['-c', `
+import pymupdf, sys
+with pymupdf.open(sys.argv[1]) as doc:
+    assert len(doc) == 3 and "Book summary" in doc[-1].get_text()
+    assert doc.embfile_get("My Notes.md") == b"Book summary"
+    assert not list(doc[0].annots())
+`, exported.path]);
   // No original to open (e.g. the filesystem could not publish a hard link).
   renameSync(md, md + '.away');
   await page.click('#ns-typora');
@@ -421,6 +472,36 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 2);
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).click();
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 1);
+  // Print a full review from the Chinese dialog, including saved knowledge and AI notes.
+  if (await page.isVisible('#knowledge-map')) await page.keyboard.press('Escape');
+  if (await page.locator('html').getAttribute('lang') !== 'zh-CN') {
+    await page.click('#btn-more');
+    await page.click('#mi-lang');
+  }
+  await page.click('#btn-more');
+  await page.click('#mi-export-pdf');
+  await page.click('#pdf-export [data-preset=all]');
+  assert.equal(await page.textContent('#pdf-export-title'), '导出 PDF 副本');
+  if (process.env.READER_EXPORT_SCREENSHOT) {
+    await page.locator('#pdf-export').screenshot({ path: process.env.READER_EXPORT_SCREENSHOT });
+  }
+  await page.route('**/api/export', async route => {
+    const body = route.request().postDataJSON();
+    await route.continue({ postData: JSON.stringify({ ...body, open: 'none' }) });
+  }, { times: 1 });
+  const fullResult = page.waitForResponse(r => r.url().endsWith('/api/export'));
+  await page.click('#pdf-export-confirm');
+  const full = await (await fullResult).json();
+  assert.equal(full.knowledge_cards, 3, JSON.stringify(full));
+  assert.ok(full.summary_pages > 0 && full.book_pages === 1 && full.knowledge_pages > 0);
+  execFileSync(python, ['-c', `
+import pymupdf, sys
+with pymupdf.open(sys.argv[1]) as doc:
+    text = "".join(p.get_text() for p in doc)
+    assert "A partial answer completed" in text and "Background from another book" in text
+    assert "Book summary" in text and "Book summary" in doc.embfile_get("My Notes.md").decode()
+    assert any(link["page"] == 0 for link in doc[-1].get_links())
+`, full.path]);
   // Hold the first eight-page response so the pause click is deterministic.
   const course = join(root, '优化方法.pdf');
   execFileSync(python, ['-c', `

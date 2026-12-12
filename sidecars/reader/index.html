@@ -340,6 +340,19 @@
         <div id="toast" class="toast hidden"></div>
       </div>
 
+      <dialog id="pdf-export" aria-labelledby="pdf-export-title" aria-describedby="pdf-export-help">
+        <h2 id="pdf-export-title"></h2>
+        <p id="pdf-export-name"></p>
+        <form method="dialog">
+          <div id="pdf-export-presets"></div>
+          <div id="pdf-export-fields"></div>
+          <p id="pdf-export-help"></p>
+          <div class="ns-merge-actions">
+            <button id="pdf-export-cancel" class="ghost-btn small" value="cancel"></button>
+            <button id="pdf-export-confirm" class="primary-btn small" value="confirm"></button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="handoff-review" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
         <h2 id="handoff-title"></h2>
         <p id="handoff-target"></p>

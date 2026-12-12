@@ -7,6 +7,7 @@
 import { emit } from './bus.js';
 import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
+import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { openKnowledge } from './knowledge.js';
 import { initTray, refreshTray, addToTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
@@ -62,6 +63,8 @@ export function initM1() {
     addToTray,
     openNotesSplit,
     openKnowledge,
+    choosePdfExport,
+    pdfExportInfo,
     reviewNotes() {
       openNotesSplit('book');
       emit('notes:review');
