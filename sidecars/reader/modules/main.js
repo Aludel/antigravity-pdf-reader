@@ -9,10 +9,24 @@ import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './st
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { initTray, refreshTray, addToTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
+import {
+  initNotesSplit,
+  openNotesSplit,
+  closeNotesSplit,
+  isNotesSplitOpen,
+  onItemsChanged,
+  onMdSigChanged,
+} from './notes-split.js';
 
 function handlePollUpdate(payload) {
   if (!payload || typeof payload !== 'object') return;
-  if (payload.mdSig !== undefined) M1State.mdSig = String(payload.mdSig || '0:0');
+  const prevMdSig = M1State.mdSig;
+  if (payload.mdSig !== undefined) {
+    M1State.mdSig = String(payload.mdSig || '0:0');
+    if (M1State.doc && prevMdSig && prevMdSig !== '0:0' && prevMdSig !== M1State.mdSig) {
+      onMdSigChanged(M1State.mdSig);
+    }
+  }
   if (Array.isArray(payload.tray)) {
     setTray(payload.tray, payload.traySig || M1State.traySig);
   } else if (payload.traySig !== undefined && payload.traySig !== M1State.traySig && M1State.doc) {
@@ -28,6 +42,7 @@ function handlePollUpdate(payload) {
 export function initM1() {
   initTray();
   initAiAnnot();
+  initNotesSplit();
 
   const bridge = window.__pdfReaderBridge;
   if (bridge) {
@@ -42,6 +57,10 @@ export function initM1() {
     renderMdMathInto,
     mountDualModeEditor,
     addToTray,
+    openNotesSplit,
+    closeNotesSplit,
+    isNotesSplitOpen,
+    onItemsChanged,
     onDocOpened(doc) {
       setDoc(doc);
     },

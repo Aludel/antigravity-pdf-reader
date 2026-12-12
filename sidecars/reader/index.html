@@ -333,6 +333,49 @@
         <div id="toast" class="toast hidden"></div>
       </div>
 
+      <!-- ===== draggable split resizer & half-screen Typora-like notes panel ===== -->
+      <div id="split-resizer" class="split-resizer hidden" role="separator" aria-orientation="vertical" tabindex="0"></div>
+      <section id="notes-split" class="notes-split hidden" aria-label="Notes split panel">
+        <div class="ns-head">
+          <div class="ns-tabs" role="tablist">
+            <button id="ns-tab-page" type="button" class="ns-tab active" role="tab" aria-selected="true">Page 1</button>
+            <button id="ns-tab-book" type="button" class="ns-tab" role="tab" aria-selected="false">Book Notes</button>
+          </div>
+          <div class="ns-modes" role="group" aria-label="View mode">
+            <button id="ns-mode-edit" type="button" class="ns-mode-btn">Edit</button>
+            <button id="ns-mode-split" type="button" class="ns-mode-btn active">Split</button>
+            <button id="ns-mode-overview" type="button" class="ns-mode-btn">Overview</button>
+          </div>
+          <div class="ns-head-actions">
+            <button id="ns-typora" type="button" class="tbtn" title="Open Notes in Typora">Typora</button>
+            <button id="ns-close" type="button" class="icon-btn" title="Close notes panel (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+          </div>
+        </div>
+        <div class="ns-subbar">
+          <span id="ns-status-badge" class="ns-status">Ready</span>
+          <button id="ns-confirm-btn" type="button" class="pill-act hidden">Confirm &amp; Archive Draft</button>
+          <span id="ns-shortcut-hint" class="ns-shortcut-hint">⌘B Bold · ⌘I Italic · ⌘M Math · ⌘S Save</span>
+        </div>
+        <div id="ns-conflict-banner" class="ns-conflict hidden" role="alert">
+          <div id="ns-conflict-msg" class="ns-conflict-msg"></div>
+          <div class="ns-conflict-actions">
+            <button id="ns-conflict-reload" type="button" class="ghost-btn small">Reload External</button>
+            <button id="ns-conflict-overwrite" type="button" class="primary-btn small">Force Overwrite</button>
+          </div>
+        </div>
+        <div id="ns-body" class="ns-body mode-split">
+          <div id="ns-editor-wrap" class="ns-editor-wrap">
+            <textarea id="ns-textarea" class="ns-textarea" spellcheck="false" placeholder="Write takeaways, formulas ($...$ or $$...$$), or questions for this page…"></textarea>
+          </div>
+          <div id="ns-preview-wrap" class="ns-preview-wrap">
+            <div id="ns-preview" class="ns-preview md"></div>
+          </div>
+          <div id="ns-overview-wrap" class="ns-overview-wrap hidden">
+            <div id="ns-overview" class="ns-overview md"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- ===== responsive drawer (docked 280px when stage >= 680px, overlay when < 680px) ===== -->
       <aside id="drawer" class="drawer hidden" aria-label="Contents and Notes">
         <div class="drawer-head">

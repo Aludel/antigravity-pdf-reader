@@ -24,6 +24,7 @@
     'md-math.js',
     'tray.js',
     'ai-annot.js',
+    'notes-split.js',
     'main.js',
   ];
 

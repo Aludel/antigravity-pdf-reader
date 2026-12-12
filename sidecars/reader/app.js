@@ -881,6 +881,7 @@ let resizeRaf = 0;
 function syncResponsiveLayout() {
   const sw = stage.clientWidth;
   stage.classList.toggle('wide', sw >= 680);
+  stage.classList.toggle('split-vertical', sw < 720);
   const vw = viewerShell.clientWidth;
   viewerShell.classList.toggle('compact', vw < 540);
   viewerShell.classList.toggle('ultra-compact', vw < 380);
@@ -1612,6 +1613,7 @@ function afterItemsChanged() {
   anchorAllRendered();
   updateCounts();
   if (drawerOpen()) renderDrawer();
+  window.__pdfReaderM1?.onItemsChanged?.(S.items);
 }
 
 function updateCounts() {
@@ -2603,6 +2605,11 @@ function mergeParts(parts) {
 // page note (positioned near top-center, clear of bottom Ask pill)
 function openPageNote() {
   if (!S.doc) return toast(T().openFirst);
+  if (window.__pdfReaderM1?.openNotesSplit) {
+    closeFloating();
+    window.__pdfReaderM1.openNotesSplit('page');
+    return;
+  }
   closeFloating();
   const bp = bookPageFor(S.page);
   $('pn-head-label').textContent = T().pageNoteTitle(T().shortPage(S.page, bp));
@@ -2838,6 +2845,7 @@ function drawerOpen() {
 }
 
 function openDrawer(tab = S.drawerTab, focusId = null) {
+  window.__pdfReaderM1?.closeNotesSplit?.();
   S.drawerTab = tab;
   $('drawer').classList.remove('hidden');
   $('btn-drawer').classList.add('active');
@@ -3559,6 +3567,10 @@ function closeTopmost() {
     closeFind();
     return true;
   }
+  if (window.__pdfReaderM1?.isNotesSplitOpen?.()) {
+    window.__pdfReaderM1.closeNotesSplit();
+    return true;
+  }
   if (drawerOpen() && !stage.classList.contains('wide')) {
     closeDrawer();
     return true;
@@ -3886,11 +3898,19 @@ async function boot() {
     get doc() { return S.doc; },
     get page() { return S.page; },
     get lang() { return S.lang; },
+    get items() { return S.items; },
+    get typora() { return S.typora; },
     toast,
     copyText,
     refreshItems,
     goToPage,
     reportState,
+    saveItem,
+    deleteItems,
+    closeDrawer,
+    exportNotes,
+    bookPageFor,
+    afterItemsChanged,
     focusAnnotation(id, page) {
       const it = itemById(id);
       if (it) {

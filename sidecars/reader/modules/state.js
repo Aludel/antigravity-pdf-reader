@@ -37,7 +37,9 @@ export function setDoc(doc) {
 }
 
 export function setPage(page) {
+  const prev = M1State.page;
   M1State.page = Number(page) || 1;
+  emit('state:page', { page: M1State.page, changed: prev !== M1State.page });
 }
 
 export function setLang(lang) {
