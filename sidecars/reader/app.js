@@ -3338,13 +3338,13 @@ async function exportNotes(format = 'markdown', open = 'typora') {
   if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf) return;
   try {
     const r = await api('/api/export', { doc: S.doc.id, format, open });
+    if (S.pdf !== pdf) return;
+    if (format === 'markdown') reportMirrorStatus(r);
     if (format === 'annotated_pdf') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       toast(T().exportPdfOk(name), 3200);
     } else if (open === 'typora') {
-      if (S.pdf !== pdf) return;
       if (r.review_required) {
-        S.markdownPending = true;
         if (window.__pdfReaderM1?.reviewNotes) window.__pdfReaderM1.reviewNotes();
         else toast(S.lang === 'zh' ? '原文件不存在，请在笔记面板中查看合并稿。'
           : 'Original missing. Review the merge in Notes.');

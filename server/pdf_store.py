@@ -1539,6 +1539,17 @@ def _record_mirror_status(doc_id: str, pending: bool) -> dict:
     return status
 
 
+def _finish_markdown(conn: sqlite3.Connection, doc_id: str, version: str | None, *, draft: bool) -> dict:
+    """Record the file outcome before acknowledging the rendered version."""
+    status = _record_mirror_status(doc_id, draft)
+    pdf_db.acknowledge_markdown_rw(conn, doc_id, version)
+    # An annotation can commit while we publish, even on the first file creation.
+    # Only the rendered version is acknowledged. Return the same state as a poll.
+    if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
+        status["markdown_pending"] = True
+    return status
+
+
 def write_markdown(
     doc_id: str, now: dt.datetime | None = None, *, rebuild: bool = False,
     sync: dict | None = None,
@@ -1549,15 +1560,16 @@ def write_markdown(
         return None
     with _md_doc_lock(doc_id), contextlib.closing(_open_rw()) as conn:
         version = pdf_db.pending_markdown_ro(conn, doc_id)
-        pending = True
         try:
             result = _publish_markdown(conn, doc, now, rebuild or version is not None)
-            pending = bool(result and result.parent == DRAFTS_DIR)
-        finally:
-            status = _record_mirror_status(doc_id, pending)
+        except Exception:
+            status = _record_mirror_status(doc_id, True)
             if sync is not None:
                 sync.update(status)
-        pdf_db.acknowledge_markdown_rw(conn, doc_id, version)
+            raise
+        status = _finish_markdown(conn, doc_id, version, draft=bool(result and result.parent == DRAFTS_DIR))
+        if sync is not None:
+            sync.update(status)
         return result
 
 
@@ -1776,8 +1788,7 @@ def notes_my_write(
                     ok, cleared = pdf_db.notes_draft_clear_rw(conn, did, exp_draft, new_ver)
                     if not ok:
                         return stale(cleared)
-                    status = _record_mirror_status(did, False)
-                    pdf_db.acknowledge_markdown_rw(conn, did, version)
+                    status = _finish_markdown(conn, did, version, draft=False)
                     sig = stat_sig(md)
                     return {
                         "ok": True, "conflict": False, **status,
@@ -1792,8 +1803,7 @@ def notes_my_write(
             current_ver = my_notes_version(external)
             proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
             row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
-            status = _record_mirror_status(did, True)
-            pdf_db.acknowledge_markdown_rw(conn, did, version)
+            status = _finish_markdown(conn, did, version, draft=True)
             changed = base_ver != current_ver or extracted is None
             return {
                 "ok": not changed, "conflict": changed, **status,
@@ -1867,11 +1877,9 @@ def notes_my_confirm(
                 return {"ok": False, "conflict": True, "reason": "md_hash_mismatch",
                         "draft_version": updated["draft_version"], "markdown_pending": True}
             _remove_working_draft_file(did, str(cur_draft.get("draft_path") or ""))
-            _record_mirror_status(did, False)
-            if cur_draft["draft_path"]:
-                pdf_db.acknowledge_markdown_rw(conn, did, version)
+            status = _finish_markdown(conn, did, version if cur_draft["draft_path"] else None, draft=False)
             return {
-                "ok": True,
+                "ok": True, **status,
                 "conflict": False,
                 "draft_version": int(updated["draft_version"]),
             }
@@ -2587,8 +2595,9 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
     if method == "write_markdown":
         doc = _require_doc(str(p.get("doc") or ""))
-        md = write_markdown(doc["id"])
-        return {"path": str(md) if md else "", "markdown_pending": bool(md and md.parent == DRAFTS_DIR),
+        sync = {}
+        md = write_markdown(doc["id"], sync=sync)
+        return {"path": str(md) if md else "", **sync,
                 "original": str(markdown_path(doc))}
 
     if method == "export_annotated_pdf":

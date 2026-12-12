@@ -2149,11 +2149,57 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             return create(md, rendered)
 
         with patch.object(self.store, "create_markdown", side_effect=concurrent_commit):
-            self.srv.pdf_add_note(doc=did, page=1, comment="first")
+            saved = self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        self.assertTrue(saved["markdown_pending"])
+        self.assertIsNone(saved["working_draft"])
         self.assertTrue(self.store.mirror_status(did)["markdown_pending"])
         draft = self.store.write_markdown(did)
         self.assertIn("concurrent edit", draft.read_text("utf-8"))
         self.assertNotIn("concurrent edit", self.store.markdown_path(self.doc_a).read_text("utf-8"))
+
+    def test_first_book_save_and_merge_report_edits_committed_during_acknowledgement(self) -> None:
+        did = self.doc_a["id"]
+        acknowledge = self.db.acknowledge_markdown_rw
+
+        def commit_during_ack(conn, doc_id, version):
+            acknowledge(conn, doc_id, version)
+            with patch.object(self.store, "after_items_changed"):
+                self.store.upsert_item(doc_id, {"kind": "note", "page": 1, "comment": "late annotation"})
+
+        with patch.object(self.db, "acknowledge_markdown_rw", side_effect=commit_during_ack):
+            saved = self.store.notes_my_write(did, "book text", self.store.my_notes_version(""), 0)
+        self.assertTrue(saved["ok"])
+        self.assertTrue(saved["markdown_pending"])
+        self.assertEqual(saved["my_notes_version"], self.store.my_notes_version("book text"))
+        self.store.write_markdown(did)
+        preview = self.store.notes_my_read(did)
+        Path(preview["path"]).write_text(preview["proposed_md"], "utf-8")
+        with patch.object(self.db, "acknowledge_markdown_rw", side_effect=commit_during_ack):
+            confirmed = self.store.notes_my_confirm(did, preview["draft_version"], preview["proposed_hash"])
+        self.assertTrue(confirmed["ok"])
+        self.assertTrue(confirmed["markdown_pending"])
+        self.assertTrue(self.store.notes_my_read(did)["markdown_unpublished"])
+
+    def test_exports_report_unpublished_edits_even_when_returning_the_original(self) -> None:
+        did = self.doc_a["id"]
+        self.srv.pdf_add_note(doc=did, page=1, comment="first")
+        original = self.store.markdown_path(self.doc_a)
+        publish = self.store._publish_markdown
+
+        def concurrent_commit(*args):
+            result = publish(*args)
+            with patch.object(self.store, "after_items_changed"):
+                self.store.upsert_item(did, {"kind": "note", "page": 1, "comment": "late"})
+            return result
+
+        with patch.object(self.store, "_publish_markdown", side_effect=concurrent_commit):
+            exported = self.srv.pdf_export_notes(doc=did, open_in="none")
+        self.assertEqual(Path(exported["path"]), original)
+        self.assertTrue(exported["markdown_pending"])
+        recovered = self.store._dispatch_rpc("write_markdown", {"doc": did})
+        self.assertTrue(recovered["markdown_pending"])
+        self.assertIn("late", Path(recovered["path"]).read_text("utf-8"))
+        self.assertNotIn("late", original.read_text("utf-8"))
 
     def test_failed_publication_rebuilds_on_export(self) -> None:
         did = self.doc_a["id"]

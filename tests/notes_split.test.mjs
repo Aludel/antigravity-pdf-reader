@@ -127,7 +127,9 @@ test('book read locks input, page changes preserve debounce and writes use fresh
     started.resolve();
     if (calls.length === 1) await first.promise;
     const n = calls.length;
-    return { my_notes_version: 'v' + n, draft_version: n, md_sig: n + ':1' };
+    // A concurrent annotation is still pending after the first book write.
+    // The second save must nevertheless use the new on-disk book version.
+    return { my_notes_version: 'v' + n, draft_version: n, md_sig: n + ':1', markdown_pending: n === 1 };
   };
   type('one');
   setPage(3);
