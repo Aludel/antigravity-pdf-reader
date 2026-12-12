@@ -19,7 +19,7 @@
     "bin/",
     "integrations/",
     "rules/",
-    "server/",
+    "server/*.py",
     "sidecars/",
     "skills/",
     "CHANGELOG.md",
