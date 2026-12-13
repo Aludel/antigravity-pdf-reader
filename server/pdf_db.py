@@ -272,6 +272,16 @@ def _apply_schema_3_4(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE capture_tray ADD COLUMN source_fp TEXT NOT NULL DEFAULT ''")
         conn.execute("UPDATE document_keys SET tray_version_seq=tray_version_seq+1")
     conn.execute("CREATE INDEX IF NOT EXISTS tray_edition ON capture_tray(doc_id,source_fp)")
+    # An older process may have passed its version check before this migration
+    # committed. Never guess an edition for its next insert, or hide it silently.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS tray_require_edition
+        BEFORE INSERT ON capture_tray
+        WHEN NEW.source_fp = '' OR NOT EXISTS (
+            SELECT 1 FROM documents WHERE id = NEW.doc_id AND fp = NEW.source_fp
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'PDF revision required. Reload the reader before adding a selection.');
+        END""")
     conn.execute("""CREATE TABLE IF NOT EXISTS graph_runs (
         doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL, run TEXT UNIQUE,
         digest TEXT UNIQUE, expires INTEGER, payload TEXT NOT NULL, PRIMARY KEY(doc_id,fp))""")
@@ -696,22 +706,26 @@ def list_ai_tasks_ro(
     active_only: bool = True,
     target_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    conditions = []
-    args = []
-    if doc_id is not None:
-        conditions.append("doc_id = ?")
-        args.append(doc_id)
-    if target_mode:
-        conditions.append("target_mode = ?")
-        args.append(target_mode)
-    if active_only:
-        conditions.extend(["status NOT IN (?, ?, ?)",
-                           "(expires_at IS NULL OR expires_at > CAST(strftime('%s','now') AS INTEGER))"])
-        args.extend(ACTIVE_TASK_EXCLUDED_STATUSES)
-    where = " WHERE " + " AND ".join(conditions) if conditions else ""
-    rows = conn.execute("SELECT * FROM ai_tasks" + where + " ORDER BY updated_at DESC, rowid DESC", args)
-    tasks = [_row_to_ai_task(row) for row in rows]
-    return tasks
+    # Keep frequent per-book polls on idx_ai_tasks_doc_status. A nullable
+    # "OR doc_id = ?" filter would scan every book, including large snapshots.
+    rows = conn.execute(
+        """
+        WITH scoped AS (
+            SELECT *, rowid AS task_order FROM ai_tasks WHERE doc_id = ?
+            UNION ALL
+            SELECT *, rowid AS task_order FROM ai_tasks WHERE ? IS NULL
+        )
+        SELECT * FROM scoped
+        WHERE (? IS NULL OR target_mode = ?)
+          AND (? = 0 OR (
+              status NOT IN (?, ?, ?)
+              AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
+          ))
+        ORDER BY updated_at DESC, task_order DESC
+        """,
+        (doc_id, doc_id, target_mode or None, target_mode, int(active_only), *ACTIVE_TASK_EXCLUDED_STATUSES),
+    )
+    return [_row_to_ai_task(row) for row in rows]
 
 
 def list_pending_mcp_tasks_ro(conn: sqlite3.Connection) -> list[dict[str, Any]]:

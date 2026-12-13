@@ -235,21 +235,31 @@ def _mutate(conn, scope, data):
 def read_graph(conn: sqlite3.Connection, doc_id: str, fp: str, *, only_node=None) -> tuple[list[dict], list[dict]]:
     """Read one edition in the caller's existing transaction."""
     scope = (doc_id, fp)
-    params = (*scope, only_node) if only_node else scope
-    nodes = [dict(r) for r in conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,
-        bbox,stage,mentions FROM knowledge_nodes WHERE doc_id=? AND fp=?"""
-        + (" AND id=?" if only_node else "") + " ORDER BY rowid", params)]
+    # Keep the full and single-card queries separate so SQLite can use the
+    # complete primary key for deltas rather than scanning the whole edition.
+    if only_node is None:
+        rows = conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,bbox,stage,mentions
+            FROM knowledge_nodes WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)
+    else:
+        rows = conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,bbox,stage,mentions
+            FROM knowledge_nodes WHERE doc_id=? AND fp=? AND id=?""", (*scope, only_node))
+    nodes = [dict(r) for r in rows]
     for node in nodes:
         node["bbox"] = json.loads(node["bbox"])
     if pdf_db.has_index_schema_ro(conn):
         by_id = {node["id"]: node for node in nodes}
-        for row in conn.execute("""SELECT node_id,page,quote,bbox,role FROM knowledge_evidence
-                WHERE doc_id=? AND fp=?""" + (" AND node_id=?" if only_node else "") + " ORDER BY page,rowid", params):
+        if only_node is None:
+            evidence = conn.execute("""SELECT node_id,page,quote,bbox,role FROM knowledge_evidence
+                WHERE doc_id=? AND fp=? ORDER BY page,rowid""", scope)
+        else:
+            evidence = conn.execute("""SELECT node_id,page,quote,bbox,role FROM knowledge_evidence
+                WHERE doc_id=? AND fp=? AND node_id=? ORDER BY page,rowid""", (*scope, only_node))
+        for row in evidence:
             entry = dict(row)
             node = by_id[entry.pop("node_id")]
             entry["bbox"] = json.loads(entry["bbox"])
             node.setdefault("evidence", []).append(entry)
-    if only_node:
+    if only_node is not None:
         return nodes, []
     edges = [dict(r) for r in conn.execute("""SELECT source,target,relation,weight,reason
         FROM knowledge_links WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]

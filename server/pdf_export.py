@@ -199,7 +199,7 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
     with pdf_layout.open_fitz(str(src)) as pdf:
         check_publish()
         for item, ai in _selected(items, opts, doc.get("fp", "")):
-            if (item.get("source_fp") or item.get("anchor_fp")) != doc["fp"]:
+            if not pdf_store.annotation_matches_edition(item, doc["fp"]):
                 skipped_editions += 1
                 continue
             page = int(item.get("page") or 1)

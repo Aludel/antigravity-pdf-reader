@@ -381,6 +381,10 @@ async function handleSendToChat(sendNow) {
     pendingHandoff = null;
     const handoffId = res.handoff_id;
     if (!current()) return changed();
+    if (['done', 'cancelled', 'error'].includes(res.task?.status)) {
+      throw new Error(tr('This handoff is no longer active. Confirm a new selection.',
+        '该交接已失效，请重新确认选区。'));
+    }
     if (!/^ho_[a-f0-9]{64}$/.test(handoffId)) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
     const instruction = tr(
       `Use pdf_current(handoff_id="${handoffId}") to read my ${selected.length} selected items. Answer in chat only, without saving a note.`,

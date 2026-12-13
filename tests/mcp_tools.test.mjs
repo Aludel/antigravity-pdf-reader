@@ -351,12 +351,35 @@ doc.close()`,
         color: 'yellow',
         quote: 'Scaled dot-product attention',
         comment: 'Created via HTTP worker',
-        rects: [[0.1, 0.12, 0.5, 0.03]],
       },
     });
     assert.equal(hlRes.status, 200, hlRes.body);
     const hlItem = JSON.parse(hlRes.body).item;
     assert.ok(hlItem.id.startsWith('hl_'));
+    for (const [method, payload] of [
+      ['upsert', { item: { kind: 'note', comment: 'old reader' } }],
+      ['upsert', { fp: doc.fp, item: hlItem }],
+      ['delete', { id: hlItem.id }],
+      ['delete', { fp: '', id: hlItem.id, expected_version: hlItem.edit_version }],
+      ['anchor', { fp: doc.fp, id: hlItem.id, rects: [[0.1, 0.12, 0.5, 0.03]] }],
+    ]) {
+      const response = await httpRequest(port, '/api/annot/' + method, headers, { doc: doc.id, ...payload });
+      const legacy = JSON.parse(response.body);
+      assert.equal(legacy.ok, false);
+      assert.match(legacy.error, /reload the reader/i);
+    }
+    const anchored = await httpRequest(port, '/api/annot/anchor', headers, {
+      doc: doc.id, fp: doc.fp, id: hlItem.id, expected_version: hlItem.edit_version,
+      rects: [[0.1, 0.12, 0.5, 0.03]],
+    });
+    const position = JSON.parse(anchored.body);
+    assert.equal(position.ok, true, anchored.body);
+    assert.deepEqual(position.rects, [[0.1, 0.12, 0.5, 0.03]]);
+    assert.ok(position.edit_version && position.edit_version !== hlItem.edit_version);
+    const staleEdit = await httpRequest(port, '/api/annot/upsert', headers, {
+      doc: doc.id, fp: doc.fp, item: { ...hlItem, comment: 'stale' }, expected_version: hlItem.edit_version,
+    });
+    assert.match(JSON.parse(staleEdit.body).error, /Annotation changed/);
 
     const areaRes = await httpRequest(port, '/api/annot/upsert', headers, {
       doc: doc.id, fp: doc.fp,

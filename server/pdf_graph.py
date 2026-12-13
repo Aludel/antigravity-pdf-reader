@@ -334,12 +334,18 @@ def reader(doc, params):
                          (secrets.token_hex(16), _digest(token), expires, *scope))
         else:
             index = pdf_index._job(conn, scope)
+            if not index or index["status"] == "running":
+                raise PdfError("Finish indexing the PDF or selected range first.")
+            # New tasks must match the index shown at confirmation, even for all pages.
+            # Resumes above instead validate the original index and saved page selection.
+            index_token = params.get("index_token")
+            if not index_token or index_token != index["token"]:
+                raise PdfError(pdf_index.STALE)
             indexed_pages = [r[0] for r in conn.execute(
                 "SELECT page FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
                 (*scope, pdf_index.VERSION),
             )]
-            if (not index or index["status"] == "running" or not indexed_pages
-                    or ("index_token" in params and params["index_token"] != index["token"])):
+            if not indexed_pages:
                 raise PdfError("Finish indexing the PDF or selected range first.")
             first_p = params.get("first")
             last_p = params.get("last")

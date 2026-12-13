@@ -984,16 +984,21 @@ def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict |
 
 
 def _edit_version(item: dict) -> str:
-    # Auto-positioning is independent from edits to the note itself.
-    fields = {k: v for k, v in item.items() if k not in ("edit_version", "updated_at", "anchor_fp", "rects")}
+    # Edits and undo can include a full item, including its cached geometry.
+    fields = {k: v for k, v in item.items() if k not in ("edit_version", "updated_at")}
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def annotation_matches_edition(item: dict, fp: str) -> bool:
+    """Legacy annotations may only have an anchor. Never infer their edition from the path."""
+    return bool(fp) and (item.get("source_fp") or item.get("anchor_fp")) == fp
 
 
 def _check_edit(conn, doc_id, existing, expected_fp, expected_version, restore=False):
     doc = pdf_db.get_doc_ro(conn, doc_id)
     if not doc or (expected_fp is not None and doc["fp"] != expected_fp):
         raise PdfError("PDF changed. Reopen the document.")
-    if existing and existing.get("source_fp", doc["fp"]) != doc["fp"]:
+    if existing and not annotation_matches_edition(existing, doc["fp"]):
         raise PdfError("This annotation belongs to another PDF edition.")
     if expected_version is not None:
         if restore:
@@ -1013,7 +1018,7 @@ def _reader_snapshot(doc_id):
         items = pdf_db.load_items_ro(conn, doc_id)
         return {"doc": public_doc(doc), "sig": pdf_db.items_sig_ro(conn, doc_id),
                 "items": [dict(it, edit_version=_edit_version(it)) for it in items
-                          if it.get("source_fp", doc["fp"]) == doc["fp"]]}
+                          if annotation_matches_edition(it, doc["fp"])]}
 
 
 def upsert_item(
@@ -1234,7 +1239,8 @@ def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None, expected
     return gone
 
 
-def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
+def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any, *,
+                expected_version: str | None = None, sync: dict | None = None) -> bool:
     """Save automatically computed viewer rects for a highlight, bound to a specific PDF `fp`."""
     if not fp or not DOC_ID_RE.match(str(doc_id or "")):
         return False
@@ -1251,19 +1257,18 @@ def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
                     conn.execute("COMMIT")
                     return False
                 row = conn.execute(
-                    "SELECT rects_json, anchor_fp, extra_json FROM annotations WHERE doc_id = ? AND id = ?",
+                    "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
                     (doc_id, item_id),
                 ).fetchone()
                 if row is None:
                     conn.execute("COMMIT")
                     return False
-                extra = pdf_db._safe_json_loads(row["extra_json"], {})
-                if extra.get("source_fp", fp) != fp:
+                item = pdf_db._row_to_annotation(row)
+                if (not annotation_matches_edition(item, fp)
+                        or (expected_version is not None and expected_version != _edit_version(item))):
                     conn.execute("COMMIT")
                     return False
-                existing_rects = pdf_db._safe_json_loads(row["rects_json"], [])
-                existing_fp = str(row["anchor_fp"] or "")
-                if existing_rects and (not existing_fp or existing_fp == fp):
+                if item["rects"] and (not item.get("anchor_fp") or item["anchor_fp"] == fp):
                     conn.execute("COMMIT")
                     return False
                 conn.execute(
@@ -1272,6 +1277,10 @@ def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
                 )
                 pdf_db._bump_items_version_tx(conn, doc_id, markdown_changed=False)
                 conn.execute("COMMIT")
+                if sync is not None:
+                    # The version must describe this write, not a later edit picked up by a second read.
+                    sync["rects"] = geometry
+                    sync["edit_version"] = _edit_version({**item, "rects": geometry, "anchor_fp": fp})
                 return True
             except BaseException:
                 if conn.in_transaction:
@@ -2332,7 +2341,7 @@ def tray_handoff(
         try:
             prior = pdf_db.get_ai_task_ro(conn, storage_id)
             if prior:
-                if (prior["snapshot"].get("request_digest") != request_digest or prior["status"] != "queued"
+                if (prior["snapshot"].get("request_digest") != request_digest
                         or (prior["expires_at"] or 0) <= time.time()):
                     raise PdfError("Handoff changed or expired. Review the selection again.")
                 return {"handoff_id": handoff_id, "task": prior, "expires_at": prior["expires_at"]}
@@ -2395,7 +2404,11 @@ def ai_task_create(
         clean_bbox = cleaned[0]
     if requested_fp is not None and (requested_fp != doc["fp"] or not _verified_book(doc)):
         raise PdfError("PDF changed. Reopen before submitting.")
-    request_digest = _request_digest(doc["fp"], prompt, tray_ids, anchor_page, clean_bbox, anchor_quote, retry_of)
+    # A retry must describe the original input, even for an implicit tray/anchor
+    # that cannot be reconstructed after the user clears their selection.
+    owner = str(owner_id or "").strip() if ex_mode == "direct" else None
+    content_digest = _request_digest(doc["fp"], prompt, tray_ids, anchor_page, clean_bbox, anchor_quote)
+    request_digest = _request_digest(content_digest, owner, retry_of)
     if idempotency_key:
         if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", idempotency_key):
             raise PdfError("Invalid idempotency key")
@@ -2404,7 +2417,7 @@ def ai_task_create(
     else:
         task_id = new_item_id("task")
     init_status = "thinking" if ex_mode == "direct" else "queued"
-    eff_owner = (str(owner_id).strip() or f"gw_{os.getpid()}_{secrets.token_hex(3)}") if ex_mode == "direct" else None
+    eff_owner = (owner or f"gw_{os.getpid()}_{secrets.token_hex(3)}") if ex_mode == "direct" else None
     expected_fp = str(doc.get("fp") or "")
     with FileLock(CAPTURES_DIR / ".captures"):
         conn = _open_rw()
@@ -2430,7 +2443,8 @@ def ai_task_create(
                 if prior["expires_at"] is not None and prior["expires_at"] <= int(time.time()):
                     raise PdfError("Cannot retry an expired task. Submit a new selection.")
                 snap = prior["snapshot"]
-                prompt = prior["prompt"]
+                if snap.get("content_digest") != content_digest:
+                    raise PdfError("Retry request changed. Submit a new selection instead.")
                 for entry in snap["tray_items"]:
                     if entry["image_rel"] and not (NOTES_ROOT / entry["image_rel"]).is_file():
                         raise PdfError("Retry capture is no longer available")
@@ -2439,6 +2453,7 @@ def ai_task_create(
                     conn, doc, tray_ids, str(prompt or ""), int(anchor_page or 0),
                     clean_bbox, str(anchor_quote or ""),
                 )
+                snap["content_digest"] = content_digest
             anchor = snap["anchor"]
             task = pdf_db.ai_task_create_rw(
                 conn,
@@ -2882,13 +2897,16 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         return {**sync, "item": gone, "sig": items_sig(doc["id"])}
 
     if method == "save_anchor":
+        sync = {}
         ok = save_anchor(
             str(p.get("doc") or ""),
             str(p.get("fp") or ""),
             str(p.get("id") or ""),
             p.get("rects"),
+            expected_version=p.get("expected_version"),
+            sync=sync,
         )
-        return {"ok": ok}
+        return {"ok": ok, **sync}
 
     if method == "write_markdown":
         doc = _require_doc(str(p.get("doc") or ""))
