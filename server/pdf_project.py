@@ -60,7 +60,7 @@ MAX_FALLBACK_LOG_SCAN_BYTES = 64 * 1024
 DEFAULT_LOG_READ_CHARS = 12000
 MIN_LOG_READ_CHARS = 500
 MAX_LOG_READ_CHARS = 60000
-MAX_SLUG_PREFIX_CHARS = 80
+MAX_SLUG_PREFIX_CHARS = 60
 
 _ENTRY_MARKER_RE = re.compile(
     r"^<!-- pdf-reader:entry id=[a-f0-9]+ at=(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?) -->$",
@@ -99,15 +99,12 @@ def _validated_doc_id(doc: dict[str, Any]) -> str:
 
 
 def _edition_discriminator(doc: dict[str, Any]) -> str:
-    """Return a collision-free, edition-aware hex discriminator (`id8` or `id8-fp8`)."""
-    doc_id = _validated_doc_id(doc)
-    id_tag = doc_id[:8]
+    """Return a globally unique, edition-aware lowercase hex discriminator (`doc_id` or `doc_id-fp12`)."""
+    doc_id = _validated_doc_id(doc).lower()
     fp = str(doc.get("fp") or "").strip().lower()
-    if re.fullmatch(r"[a-f0-9]{16,128}", fp):
-        fp_tag = fp[:8]
-        if fp_tag != id_tag:
-            return f"{id_tag}-{fp_tag}"
-    return id_tag
+    if re.fullmatch(r"[a-f0-9]{16,128}", fp) and not fp.startswith(doc_id):
+        return f"{doc_id}-{fp[:12]}"
+    return doc_id
 
 
 def book_slug(doc: dict[str, Any]) -> str:
@@ -833,19 +830,25 @@ def render_status_markdown(snapshot: dict[str, Any]) -> str:
 
 
 def _lock_for(doc: dict[str, Any]) -> pdf_store.FileLock:
-    slug_hash = hashlib.sha256(book_slug(doc).encode("utf-8")).hexdigest()[:24]
+    slug_hash = hashlib.sha256(book_slug(doc).casefold().encode("utf-8")).hexdigest()[:24]
     return pdf_store.FileLock(pdf_store.DATA_DIR / "locks" / f"project_{slug_hash}")
 
 
-def _latest_same_edition(doc: dict[str, Any]) -> dict[str, Any]:
-    """Reload the latest committed SQLite doc record under lock to prevent stale overwrites."""
+def _latest_same_edition(doc: dict[str, Any], *, strict: bool = False) -> dict[str, Any] | None:
+    """Reload the latest committed SQLite doc record under lock to prevent stale overwrites.
+
+    When `strict=True` (background refreshes), returns `None` if the document was deleted or
+    replaced by another edition so a late hook never overwrites `STATUS.md` with stale data.
+    """
     doc_id = str(doc.get("id") or "")
     if not doc_id:
-        return doc
+        return None if strict else doc
     latest = pdf_store.get_doc(doc_id)
-    if latest and latest.get("fp") == doc.get("fp"):
-        return latest
-    return doc
+    if latest is None:
+        return None if strict else doc
+    if doc.get("fp") and latest.get("fp") != doc.get("fp"):
+        return None if strict else doc
+    return latest
 
 
 def _read_existing_for_write(path: Path, pdir: Path) -> str:
@@ -898,6 +901,36 @@ def _ensure_dirs_safe(pdir: Path) -> Path:
     return sdir
 
 
+def _recover_pending_tx(pdir: Path, meta_file: Path, meta: dict[str, Any]) -> None:
+    """Roll forward an interrupted staged memory write recorded in `meta['pending']`."""
+    pending = meta.get("pending")
+    if not isinstance(pending, dict):
+        return
+    tgt = pending.get("target")
+    if tgt == "brief" and isinstance(pending.get("updated_brief"), str):
+        brief_file = _validate_project_child(pdir, "BOOK_BRIEF.md")
+        pdf_store.write_text_atomic(brief_file, pending["updated_brief"])
+    elif tgt == "log" and isinstance(pending.get("updated_log"), str):
+        log_file = _validate_project_child(pdir, "STUDY_LOG.md")
+        pdf_store.write_text_atomic(log_file, pending["updated_log"])
+    elif tgt == "session" and isinstance(pending.get("updated_log"), str) and isinstance(pending.get("session_doc"), str):
+        cname = str(pending.get("candidate_name") or "")
+        if cname:
+            _ensure_dirs_safe(pdir)
+            candidate = _validate_project_child(pdir, "sessions", cname)
+            pdf_store.write_text_atomic(candidate, pending["session_doc"])
+        log_file = _validate_project_child(pdir, "STUDY_LOG.md")
+        pdf_store.write_text_atomic(log_file, pending["updated_log"])
+    if isinstance(pending.get("next_log_entries"), int):
+        meta["log_entries"] = int(pending["next_log_entries"])
+    if isinstance(pending.get("next_last_log_at"), str):
+        meta["last_log_at"] = pending["next_last_log_at"]
+    if pending.get("idem_key") and isinstance(pending.get("result"), dict):
+        _record_idempotency(meta, str(pending["idem_key"]), str(pending.get("digest") or ""), pending["result"])
+    meta.pop("pending", None)
+    pdf_store.write_json_atomic(meta_file, meta)
+
+
 def ensure_book_project(doc: dict[str, Any], *, refresh_status: bool = True) -> dict[str, Any]:
     """Deterministically initialize `<NOTES_ROOT>/Books/<slug>/` without overwriting user edits."""
     pdir = project_dir_for(doc)
@@ -906,7 +939,7 @@ def ensure_book_project(doc: dict[str, Any], *, refresh_status: bool = True) -> 
 
     created: list[str] = []
     with _lock_for(doc):
-        fresh_doc = _latest_same_edition(doc)
+        fresh_doc = _latest_same_edition(doc) or doc
 
         agents_file = _validate_project_child(pdir, "AGENTS.md")
         if not agents_file.exists():
@@ -927,6 +960,9 @@ def ensure_book_project(doc: dict[str, Any], *, refresh_status: bool = True) -> 
         if not meta_file.exists():
             meta = _read_meta_for_write(slug, fresh_doc, pdir)
             pdf_store.write_json_atomic(meta_file, meta)
+        else:
+            meta = _read_meta_for_write(slug, fresh_doc, pdir)
+            _recover_pending_tx(pdir, meta_file, meta)
 
         status_file = _validate_project_child(pdir, "STATUS.md")
         status_missing = not status_file.exists()
@@ -953,7 +989,9 @@ def refresh_status_md(doc: dict[str, Any], *, only_if_exists: bool = False) -> P
         return None
     _ensure_dirs_safe(pdir)
     with _lock_for(doc):
-        fresh_doc = _latest_same_edition(doc)
+        fresh_doc = _latest_same_edition(doc, strict=only_if_exists)
+        if fresh_doc is None:
+            return None
         status_file = _validate_project_child(pdir, "STATUS.md")
         snap = build_status_snapshot_ro(fresh_doc)
         pdf_store.write_text_atomic(status_file, render_status_markdown(snap))
@@ -961,19 +999,36 @@ def refresh_status_md(doc: dict[str, Any], *, only_if_exists: bool = False) -> P
 
 
 def refresh_status_best_effort(doc: dict[str, Any] | None, *, ensure: bool = False) -> None:
-    """Non-fatal hook for store/knowledge mutations; always logs failures to stderr."""
+    """Non-fatal hook for store/knowledge mutations; always reloads committed state and logs failures."""
     if not doc or not isinstance(doc, dict) or not doc.get("id"):
+        return
+    refresh_status_best_effort_by_id(
+        str(doc.get("id")), expected_fp=str(doc.get("fp") or "") or None, ensure=ensure
+    )
+
+
+def refresh_status_best_effort_by_id(
+    doc_id: str, *, expected_fp: str | None = None, ensure: bool = False
+) -> None:
+    """Reload latest committed document by `doc_id` and refresh its project status non-fatally."""
+    did = str(doc_id or "").strip()
+    if not did:
         return
     pdir_label = ""
     try:
-        pdir_label = str(project_dir_for(doc))
+        latest = pdf_store.get_doc(did)
+        if not latest:
+            return
+        if expected_fp is not None and latest.get("fp") != expected_fp:
+            return
+        pdir_label = str(project_dir_for(latest))
         if ensure:
-            ensure_book_project(doc, refresh_status=True)
+            ensure_book_project(latest, refresh_status=True)
         else:
-            refresh_status_md(doc, only_if_exists=True)
+            refresh_status_md(latest, only_if_exists=True)
     except (OSError, PdfError) as exc:
         print(
-            f"[pdf-reader] book project refresh failed (doc={doc.get('id')}, dir={pdir_label or 'unknown'}): {exc}",
+            f"[pdf-reader] book project refresh failed (doc={did}, dir={pdir_label or 'unknown'}): {exc}",
             file=sys.stderr,
         )
 
@@ -1114,8 +1169,9 @@ def write_project_memory(
     meta_file = _meta_file_for_slug(slug)
 
     with _lock_for(doc):
-        fresh_doc = _latest_same_edition(doc)
+        fresh_doc = _latest_same_edition(doc) or doc
         meta = _read_meta_for_write(slug, fresh_doc, pdir)
+        _recover_pending_tx(pdir, meta_file, meta)
         prev_meta_raw = json.dumps(meta, ensure_ascii=False, indent=2) + "\n"
 
         if idem_key:
@@ -1151,12 +1207,23 @@ def write_project_memory(
                 "log_entries": int(meta.get("log_entries") or 0),
                 "session_count": sessions_cnt,
             }
-            _record_idempotency(meta, idem_key, digest, result)
-            pdf_store.write_text_atomic(brief_file, updated_brief)
+            # Stage in write-ahead journal -> apply -> finalize (or roll back on in-process failure).
+            staged = dict(meta)
+            staged["pending"] = {
+                "target": "brief",
+                "updated_brief": updated_brief,
+                "idem_key": idem_key,
+                "digest": digest,
+                "result": result,
+            }
+            pdf_store.write_json_atomic(meta_file, staged)
             try:
+                pdf_store.write_text_atomic(brief_file, updated_brief)
+                _record_idempotency(meta, idem_key, digest, result)
                 pdf_store.write_json_atomic(meta_file, meta)
             except BaseException:
                 _restore_best_effort(brief_file, prev_brief)
+                _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
                 raise
 
         elif tgt == "log":
@@ -1173,8 +1240,7 @@ def write_project_memory(
                 concepts=concept_list,
             )
             updated_log = (prev_log.rstrip() + "\n\n" + entry) if prev_log.strip() else entry
-            meta["log_entries"] = int(meta.get("log_entries") or 0) + 1
-            meta["last_log_at"] = stamp
+            next_entries = int(meta.get("log_entries") or 0) + 1
             sessions_cnt = len(_list_session_names_ro(pdir, raise_on_symlink=True))
             result = {
                 "ok": True,
@@ -1184,18 +1250,32 @@ def write_project_memory(
                 "path": str(log_file),
                 "project_dir": str(pdir),
                 "status_md": str(pdir / "STATUS.md"),
-                "log_entries": meta["log_entries"],
+                "log_entries": next_entries,
                 "session_count": sessions_cnt,
             }
-            _record_idempotency(meta, idem_key, digest, result)
-            pdf_store.write_text_atomic(log_file, updated_log)
+            staged = dict(meta)
+            staged["pending"] = {
+                "target": "log",
+                "updated_log": updated_log,
+                "next_log_entries": next_entries,
+                "next_last_log_at": stamp,
+                "idem_key": idem_key,
+                "digest": digest,
+                "result": result,
+            }
+            pdf_store.write_json_atomic(meta_file, staged)
             try:
+                pdf_store.write_text_atomic(log_file, updated_log)
+                meta["log_entries"] = next_entries
+                meta["last_log_at"] = stamp
+                _record_idempotency(meta, idem_key, digest, result)
                 pdf_store.write_json_atomic(meta_file, meta)
             except BaseException:
                 _restore_best_effort(log_file, prev_log)
+                _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
                 raise
 
-        else:  # session (staged with rollback so STUDY_LOG.md, metadata, and card stay consistent)
+        else:  # session (write-ahead journaled so crash rolls forward & in-process failure rolls back)
             sdir = _ensure_dirs_safe(pdir)
             base_slug = _safe_session_slug(clean_title)
             candidate_name = f"{date_prefix}_{base_slug}.md"
@@ -1249,8 +1329,7 @@ def write_project_memory(
             updated_log = (prev_log.rstrip() + "\n\n" + entry) if prev_log.strip() else entry
 
             sessions_before = len(_list_session_names_ro(pdir, raise_on_symlink=True))
-            meta["log_entries"] = int(meta.get("log_entries") or 0) + 1
-            meta["last_log_at"] = stamp
+            next_entries = int(meta.get("log_entries") or 0) + 1
             result = {
                 "ok": True,
                 "doc_id": fresh_doc["id"],
@@ -1259,20 +1338,32 @@ def write_project_memory(
                 "path": str(candidate),
                 "project_dir": str(pdir),
                 "status_md": str(pdir / "STATUS.md"),
-                "log_entries": meta["log_entries"],
+                "log_entries": next_entries,
                 "session_count": sessions_before + 1,
             }
-            _record_idempotency(meta, idem_key, digest, result)
 
-            # Commit STUDY_LOG.md -> meta.json -> session card; roll back earlier files if a later step fails.
-            pdf_store.write_text_atomic(log_file, updated_log)
+            # Stage full transaction in meta.json first (crash-recoverable roll-forward);
+            # then commit STUDY_LOG.md -> session card -> finalized meta.json (rolling back on error).
+            staged = dict(meta)
+            staged["pending"] = {
+                "target": "session",
+                "candidate_name": candidate.name,
+                "session_doc": session_doc,
+                "updated_log": updated_log,
+                "next_log_entries": next_entries,
+                "next_last_log_at": stamp,
+                "idem_key": idem_key,
+                "digest": digest,
+                "result": result,
+            }
+            pdf_store.write_json_atomic(meta_file, staged)
             try:
-                pdf_store.write_json_atomic(meta_file, meta)
-            except BaseException:
-                _restore_best_effort(log_file, prev_log)
-                raise
-            try:
+                pdf_store.write_text_atomic(log_file, updated_log)
                 pdf_store.write_text_atomic(candidate, session_doc)
+                meta["log_entries"] = next_entries
+                meta["last_log_at"] = stamp
+                _record_idempotency(meta, idem_key, digest, result)
+                pdf_store.write_json_atomic(meta_file, meta)
             except BaseException:
                 _restore_best_effort(log_file, prev_log)
                 _restore_best_effort(meta_file, prev_meta_raw, is_json=True)

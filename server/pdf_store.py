@@ -553,7 +553,7 @@ def register_doc(value: str, touch: bool = True) -> dict:
         conn.close()
     import pdf_project
 
-    pdf_project.refresh_status_best_effort(result, ensure=True)
+    pdf_project.refresh_status_best_effort_by_id(result["id"], expected_fp=result.get("fp"), ensure=True)
     return result
 
 
@@ -643,7 +643,7 @@ def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | N
         conn.close()
     import pdf_project
 
-    pdf_project.refresh_status_best_effort(result, ensure=False)
+    pdf_project.refresh_status_best_effort_by_id(result["id"], expected_fp=result.get("fp"), ensure=False)
     return result
 
 
@@ -946,7 +946,7 @@ def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
         print(f"[pdf-reader] markdown sync failed: {exc}", file=sys.stderr)
     import pdf_project
 
-    pdf_project.refresh_status_best_effort(get_doc(doc_id), ensure=False)
+    pdf_project.refresh_status_best_effort_by_id(doc_id, ensure=False)
 
 
 def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict | None = None) -> dict:
@@ -2657,7 +2657,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             res = pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
         import pdf_project
 
-        pdf_project.refresh_status_best_effort(doc, ensure=True)
+        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
         return res
 
     if method == "ensure_book_project":
@@ -2697,7 +2697,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         doc = _require_doc(str(p.get("doc") or ""))
         import pdf_project
 
-        pdf_project.refresh_status_best_effort(doc, ensure=True)
+        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
         md = markdown_path(doc)
         return {
             "doc": public_doc(doc),

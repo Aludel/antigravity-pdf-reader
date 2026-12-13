@@ -425,6 +425,7 @@ class TestMcpStaticSafety(unittest.TestCase):
             "ensure_book_project",
             "refresh_status_md",
             "refresh_status_best_effort",
+            "refresh_status_best_effort_by_id",
             "write_project_memory",
         }
 
@@ -1740,12 +1741,12 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(unreg_mem["study_log"], "")
         self.assertEqual(unreg_mem["brief"], "")
 
-        # 3. Collision-free & Windows-reserved slugs: distinct docs never collide even with CON.pdf or long names.
+        # 3. Collision-free & Windows-reserved slugs: full doc_id prevents even 8-char prefix or case collisions.
         slug_con = pdf_project.book_slug({"id": "11111111aaaa", "fp": "11111111aaaa0000", "md_name": "CON.md"})
-        self.assertTrue(slug_con.startswith("CON_--11111111"))
-        long_a = pdf_project.book_slug({"id": "aaaaaaaa1111", "fp": "aaaaaaaa11110000", "md_name": ("X" * 120) + ".md"})
-        long_b = pdf_project.book_slug({"id": "bbbbbbbb2222", "fp": "bbbbbbbb22220000", "md_name": ("x" * 120) + ".md"})
-        self.assertNotEqual(long_a.casefold(), long_b.casefold())
+        self.assertTrue(slug_con.startswith("CON_--11111111aaaa"))
+        prefix_a = pdf_project.book_slug({"id": "aaaaaaaa1111", "fp": "aaaaaaaa11110000", "md_name": ("X" * 120) + ".md"})
+        prefix_b = pdf_project.book_slug({"id": "aaaaaaaa2222", "fp": "aaaaaaaa22220000", "md_name": ("x" * 120) + ".md"})
+        self.assertNotEqual(prefix_a.casefold(), prefix_b.casefold())
 
         # 4. Symlinked memory files and symlinked sessions/ directory are rejected on read and write.
         outside_dir = self.base / "outside"
@@ -1831,6 +1832,44 @@ class TestMcpEndToEnd(unittest.TestCase):
                 )
         self.assertEqual(log_path.read_text("utf-8"), log_before_rollback)
         self.assertEqual(self.srv.pdf_memory_read(doc=evil_doc_id)["log_entries"], entries_before)
+
+        # Crash recovery: simulate an interrupted process leaving a staged `pending` session journal in meta.json.
+        evil_doc_cur = self.store.get_doc(evil_doc_id)
+        evil_slug = pdf_project.book_slug(evil_doc_cur)
+        meta_path = pdf_project._meta_file_for_slug(evil_slug)
+        meta_cur = json.loads(meta_path.read_text("utf-8"))
+        crash_digest = pdf_project._payload_digest("session", "Crash Recovery Card", "Recovered body.", "session", 0, [])
+        crash_card_name = "2026-12-13_Crash-Recovery-Card.md"
+        crash_result = {
+            "ok": True,
+            "doc_id": evil_doc_id,
+            "target": "session",
+            "title": "Crash Recovery Card",
+            "path": str(evil_dir / "sessions" / crash_card_name),
+            "project_dir": str(evil_dir),
+            "status_md": str(evil_dir / "STATUS.md"),
+            "log_entries": entries_before + 1,
+            "session_count": 1,
+        }
+        meta_cur["pending"] = {
+            "target": "session",
+            "candidate_name": crash_card_name,
+            "session_doc": "# Crash Recovery Card\n\nRecovered body.\n",
+            "updated_log": log_before_rollback.rstrip() + "\n\n<!-- pdf-reader:entry id=deadbeef1234 at=2026-12-13 14:20 -->\n## 2026-12-13 14:20 · [session] Crash Recovery Card\n\nRecovered.\n",
+            "next_log_entries": entries_before + 1,
+            "next_last_log_at": "2026-12-13 14:20",
+            "idem_key": "crash-key-1",
+            "digest": crash_digest,
+            "result": crash_result,
+        }
+        meta_path.write_text(json.dumps(meta_cur), "utf-8")
+        replayed = self.srv.pdf_memory_write(
+            target="session", title="Crash Recovery Card", content="Recovered body.", idempotency_key="crash-key-1", doc=evil_doc_id
+        )
+        self.assertTrue(replayed.get("replayed"))
+        self.assertTrue((evil_dir / "sessions" / crash_card_name).is_file())
+        self.assertEqual(len(list((evil_dir / "sessions").iterdir())), 1)
+        self.assertNotIn("pending", json.loads(meta_path.read_text("utf-8")))
 
         # Non-fatal refresh_status_best_effort logs error to stderr instead of swallowing silently.
         stderr_buf = io.StringIO()
