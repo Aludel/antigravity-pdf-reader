@@ -5,9 +5,9 @@
  * gateway. The gateway authenticates with a cookie or the pane token, and the proxy
  * drops the cookie for requests that carry an Origin header, which module-script
  * requests always do: `<script type="module">` / `import()` of our files get 401 and
- * the pane stays blank. So fetch all ES module sources with the pane token, rewrite
- * relative `./xxx.js` imports in strict topological DAG order to blob: URLs, and
- * import them from blob: URLs so zero native ESM network requests ever happen.
+ * the pane stays blank. So fetch ES module sources with the pane token, rewrite
+ * relative `./xxx.js` imports in topological order to blob: URLs, and import
+ * them from blob: URLs. The optional graph pack uses the same path on demand.
  */
 (function () {
   'use strict';
@@ -18,7 +18,7 @@
   } catch (e) {}
 
   // Keep in sync with main.mjs and server/mcp_server.py.
-  var READER_PROTOCOL = 2;
+  var READER_PROTOCOL = 3;
 
   var MODULE_ORDER = [
     'bus.js',
@@ -31,11 +31,14 @@
     'ai-annot.js',
     'question.js',
     'notes-split.js',
+    'page-groups.js',
+    'pdf-export.js',
+    'main.js',
+  ];
+  var GRAPH_MODULE_ORDER = [
     'knowledge-links.js', 'graph-ai.js',
     'knowledge-mastery.js', 'knowledge-link-ai.js',
     'book-index.js', 'knowledge.js',
-    'pdf-export.js',
-    'main.js',
   ];
 
   function fetchFn() {
@@ -72,6 +75,20 @@
       s.onload = function () { URL.revokeObjectURL(u); resolve(); };
       s.onerror = function (err) { URL.revokeObjectURL(u); reject(err); };
       document.head.appendChild(s);
+    });
+  }
+
+  function loadStyle(href) {
+    return new Promise(function (resolve, reject) {
+      var style = document.createElement('link');
+      style.rel = 'stylesheet';
+      style.href = href;
+      style.onload = resolve;
+      style.onerror = function () {
+        style.remove();
+        reject(new Error('Could not load ' + href));
+      };
+      document.head.appendChild(style);
     });
   }
 
@@ -179,6 +196,38 @@
         var rewritten = rewriteImports(modSources[i], blobMap);
         blobMap.set(name, blobUrl(rewritten));
       }
+
+      var graphReady, graphStyle;
+      window.__pdfReaderLoadKnowledge = function () {
+        if (!graphReady) {
+          var graphBlobs = new Map(blobMap);
+          if (!graphStyle) {
+            graphStyle = loadStyle('/knowledge.css' + q).catch(function (err) {
+              graphStyle = null;
+              throw err;
+            });
+          }
+          graphReady = Promise.all([
+            graphStyle,
+            Promise.all(GRAPH_MODULE_ORDER.map(function (name) { return get('/modules/' + name + q); })),
+          ]).then(function (assets) {
+            for (var i = 0; i < GRAPH_MODULE_ORDER.length; i++) {
+              graphBlobs.set(GRAPH_MODULE_ORDER[i], blobUrl(rewriteImports(assets[1][i], graphBlobs)));
+            }
+            return import(graphBlobs.get('knowledge.js'));
+          }).catch(function (err) {
+            graphReady = null;
+            throw err;
+          }).finally(function () {
+            // Import creates module instances, so their source blobs aren't
+            // needed after loading (or on a failed load that can be retried).
+            for (var name of GRAPH_MODULE_ORDER) {
+              if (graphBlobs.has(name)) URL.revokeObjectURL(graphBlobs.get(name));
+            }
+          });
+        }
+        return graphReady;
+      };
 
       return import(blobUrl(pdfLibSrc)).then(function (lib) {
         globalThis.pdfjsLib = lib;

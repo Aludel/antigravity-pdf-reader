@@ -662,7 +662,7 @@ assert host.pdf_add_note(source_task_id=tid, comment="Agent explanation saved")[
   assert.equal(heldAgentTask.status, 'queued');
   let navSequence = Date.now();
   function requestOpen(id) {
-    const path = join(root, 'run', 'open_request-standalone-v2.json');
+    const path = join(root, 'run', 'open_request-standalone-v3.json');
     writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
     renameSync(path + '.next', path);
   }
@@ -851,8 +851,9 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   if (await page.locator('html').getAttribute('lang') !== 'zh-CN') {
-    await page.click('#btn-more');
-    await page.click('#mi-lang');
+    await page.click('#btn-settings');
+    await page.selectOption('#settings-lang', 'zh');
+    await page.click('#settings-done');
   }
   assert.match(await page.innerText('#tray-heading'), /在对话中提问/);
   assert.match(await page.innerText('#tray-send-chat'), /复制提问指令/);
@@ -1137,8 +1138,9 @@ pdf_store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
   // Print a full review from the Chinese dialog, including saved knowledge and AI notes.
   if (await page.isVisible('#knowledge-map')) await page.keyboard.press('Escape');
   if (await page.locator('html').getAttribute('lang') !== 'zh-CN') {
-    await page.click('#btn-more');
-    await page.click('#mi-lang');
+    await page.click('#btn-settings');
+    await page.selectOption('#settings-lang', 'zh');
+    await page.click('#settings-done');
   }
   await page.click('#btn-more');
   await page.click('#mi-export-pdf');
@@ -1458,5 +1460,5 @@ execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });
-
 execFileSync(process.execPath, ['tests/reader_review_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/settings_browser.mjs'], { stdio: 'inherit' });

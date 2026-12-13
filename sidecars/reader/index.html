@@ -8,7 +8,6 @@
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/vendor/pdfjs/web/pdf_viewer.css">
   <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/knowledge.css">
 </head>
 <body>
   <div id="app" class="app">
@@ -65,6 +64,10 @@
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
           <span id="badge-count" class="badge hidden">0</span>
         </button>
+        <button id="btn-settings" type="button" class="icon-btn reader-settings-btn" aria-haspopup="dialog" aria-controls="reader-settings" title="Settings" aria-label="Settings">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.4 3h5.2l.5 2.5 1.6.9 2.4-.8 2.6 4.5-1.9 1.7v1.9l1.9 1.7-2.6 4.5-2.4-.8-1.6.9-.5 2.5H9.4l-.5-2.5-1.6-.9-2.4.8-2.6-4.5 1.9-1.7v-1.9l-1.9-1.7 2.6-4.5 2.4.8 1.6-.9z"/><circle cx="12" cy="12.8" r="2.6"/></svg>
+          <span id="settings-trigger-label" class="reader-settings-trigger-label">Settings</span>
+        </button>
         <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
           <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
         </button>
@@ -99,10 +102,6 @@
       <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-forward" id="mi-jump-forward" hidden>Jump forward</button>
       <button type="button" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
       <button type="button" class="menu-item" data-act="rotate" id="mi-rotate">Rotate 90°</button>
-      <button type="button" class="menu-item" data-act="night" id="mi-night">Dark Pages</button>
-      <button type="button" class="menu-item" data-act="auto-hide" id="mi-autohide">Auto-hide Top Bar</button>
-      <button type="button" class="menu-item" data-act="native-annots" id="mi-native">Show Native PDF Annotations</button>
-      <button type="button" class="menu-item" data-act="lang" id="mi-lang">Language: English / 中文</button>
       <div class="menu-sep"></div>
       <div class="menu-head" id="mh-export">Export &amp; Files</div>
       <button type="button" class="menu-item" data-act="export" id="mi-export">Open Notes in Typora</button>
@@ -115,6 +114,60 @@
       <div class="menu-sep"></div>
       <button type="button" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v2.0.0 · Check for Updates</button>
     </div>
+
+    <dialog id="reader-settings" class="reader-settings" aria-labelledby="settings-title" aria-describedby="settings-intro">
+      <header class="reader-settings-head">
+        <h2 id="settings-title" tabindex="-1">Reader settings</h2>
+        <p id="settings-intro">Changes apply immediately in this reader. Your PDF and notes stay unchanged.</p>
+      </header>
+      <div class="reader-settings-content">
+        <fieldset class="reader-settings-group">
+          <legend id="settings-reading">Reading</legend>
+          <label class="reader-settings-row reader-settings-language">
+            <span id="settings-lang-label">Interface language</span>
+            <select id="settings-lang">
+              <option value="en" lang="en">English</option>
+              <option value="zh" lang="zh-CN">简体中文</option>
+            </select>
+          </label>
+          <label class="reader-settings-row">
+            <span id="settings-night-label">Dark PDF pages</span>
+            <input id="settings-night" type="checkbox" role="switch">
+          </label>
+          <label class="reader-settings-row">
+            <span id="settings-autohide-label">Auto-hide top bar</span>
+            <input id="settings-autohide" type="checkbox" role="switch">
+          </label>
+        </fieldset>
+        <fieldset class="reader-settings-group">
+          <legend id="settings-features">Optional features</legend>
+          <div class="reader-settings-choice">
+            <label class="reader-settings-row">
+              <span id="settings-map-label">Knowledge map and PDF initialization</span>
+              <input id="settings-map" type="checkbox" role="switch" aria-describedby="settings-map-help">
+            </label>
+            <p id="settings-map-help"></p>
+          </div>
+          <div class="reader-settings-choice">
+            <label class="reader-settings-row">
+              <span id="settings-previews-label">Preview internal PDF links on hover</span>
+              <input id="settings-previews" type="checkbox" role="switch" aria-describedby="settings-previews-help">
+            </label>
+            <p id="settings-previews-help"></p>
+          </div>
+          <div class="reader-settings-choice">
+            <label class="reader-settings-row">
+              <span id="settings-native-label">List annotations embedded in the PDF</span>
+              <input id="settings-native" type="checkbox" role="switch" aria-describedby="settings-native-help">
+            </label>
+            <p id="settings-native-help"></p>
+          </div>
+        </fieldset>
+      </div>
+      <form method="dialog" class="reader-settings-footer">
+        <button id="settings-done" type="submit" class="primary-btn small" value="done">Done</button>
+      </form>
+    </dialog>
 
     <main id="stage" class="stage">
       <div id="viewer-shell" class="viewer-shell">
@@ -265,7 +318,7 @@
             <span id="link-peek-cta" class="link-peek-cta">Click to jump</span>
           </div>
           <div class="link-peek-body">
-            <canvas id="link-peek-canvas" class="link-peek-canvas"></canvas>
+            <canvas id="link-peek-canvas" class="link-peek-canvas" width="0" height="0"></canvas>
           </div>
         </div>
 

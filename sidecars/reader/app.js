@@ -45,7 +45,7 @@ const PEN_SELECT = {
 };
 
 // ---------------------------------------------------------------------------
-// i18n (zh-CN / en, auto-detected from navigator.language, toggleable in More)
+// i18n (zh-CN / en, auto-detected from navigator.language, editable in Settings)
 // ---------------------------------------------------------------------------
 
 const I18N = {
@@ -110,17 +110,31 @@ const I18N = {
     areaOutside: '框选区域不在页面内',
     mhView: '视图与工具',
     mhExport: '导出与文件',
-    darkPages: '深色护眼页面',
-    autoHideBar: '自动隐藏顶栏',
-    showNativeAnnots: '显示 PDF 原生批注',
-    langToggle: '语言: 中文 / EN',
+    settings: '设置',
+    settingsMapBusy: '请先关闭导图。如正在索引，请等待完成或暂停，再打开设置。',
+    settingsLabels: {
+      'settings-title': '阅读器设置',
+      'settings-intro': '设置在此阅读器中立即生效，不会更改 PDF 或笔记。',
+      'settings-reading': '阅读与外观',
+      'settings-lang-label': '界面语言',
+      'settings-night-label': '深色 PDF 页面',
+      'settings-autohide-label': '自动隐藏顶栏',
+      'settings-features': '可选功能',
+      'settings-map-label': '知识导图与 PDF 初始化',
+      'settings-map-help': '首次打开时才加载。关闭会隐藏入口，保留卡片与索引；已加载的模块在重载阅读器后释放。',
+      'settings-previews-label': '悬停预览 PDF 内部链接',
+      'settings-previews-help': '关闭后不渲染预览图，链接仍可点击跳转。',
+      'settings-native-label': '列出 PDF 内嵌批注',
+      'settings-native-help': '关闭后阅读器不提取内嵌批注到列表或辅助标记，不影响原 PDF、链接及你的笔记。',
+      'settings-done': '完成',
+    },
     openTypora: '在 Typora 打开笔记',
     openMd: '打开 Markdown 笔记',
     exportPdf: '导出带批注 PDF',
     exportPdfShort: '导出 PDF',
     showFinder: '在 Finder 显示 PDF',
     openExternal: '用默认应用打开',
-    menuTip: 'H 荧光笔 · A/⌥拖拽 框选 · N 笔记 · K 导图 · ⌘F 搜索',
+    menuTip: (map) => `H 荧光笔 · A/⌥拖拽 框选 · N 笔记${map ? ' · K 导图' : ''} · ⌘F 搜索`,
     findPlaceholder: '在文档中搜索…（Enter 下一个，Shift+Enter 上一个）',
     findPrev: '上一个匹配',
     findNext: '下一个匹配',
@@ -265,17 +279,31 @@ const I18N = {
     areaOutside: 'Selected area is outside the page',
     mhView: 'View & Tools',
     mhExport: 'Export & Files',
-    darkPages: 'Dark Pages',
-    autoHideBar: 'Auto-hide Top Bar',
-    showNativeAnnots: 'Show Native PDF Annotations',
-    langToggle: 'Language: EN / 中文',
+    settings: 'Settings',
+    settingsMapBusy: 'Close the map or finish or pause indexing, then reopen Settings.',
+    settingsLabels: {
+      'settings-title': 'Reader settings',
+      'settings-intro': 'Changes apply immediately in this reader. Your PDF and notes stay unchanged.',
+      'settings-reading': 'Reading and appearance',
+      'settings-lang-label': 'Interface language',
+      'settings-night-label': 'Dark PDF pages',
+      'settings-autohide-label': 'Auto-hide top bar',
+      'settings-features': 'Optional features',
+      'settings-map-label': 'Knowledge map and PDF initialization',
+      'settings-map-help': 'Loads on first use. Turning it off hides the entry points and keeps saved maps and indexes. Loaded modules stay until you reload.',
+      'settings-previews-label': 'Preview internal PDF links on hover',
+      'settings-previews-help': 'Turn off thumbnail rendering without changing where links go.',
+      'settings-native-label': 'List annotations embedded in the PDF',
+      'settings-native-help': 'Turn off the separate extraction for the notes list and reader overlays. PDF content, links, and your own notes are unaffected.',
+      'settings-done': 'Done',
+    },
     openTypora: 'Open Notes in Typora',
     openMd: 'Open Markdown Notes',
     exportPdf: 'Export Annotated PDF',
     exportPdfShort: 'Export PDF',
     showFinder: 'Show PDF in Finder',
     openExternal: 'Open in Default App',
-    menuTip: 'H Pen · A/⌥Drag Area · N Notes · K Map · ⌘F Find',
+    menuTip: (map) => `H Pen · A/⌥Drag Area · N Notes${map ? ' · K Map' : ''} · ⌘F Find`,
     findPlaceholder: 'Find in document… (Enter next, Shift+Enter previous)',
     findPrev: 'Previous match',
     findNext: 'Next match',
@@ -372,6 +400,8 @@ const S = {
   items: [],
   nativeAnnots: [],
   showNativeAnnots: false,
+  linkPreviews: true,
+  knowledgeEnabled: true,
   sig: '',
   libSig: '',
   page: 1,
@@ -399,7 +429,7 @@ const S = {
   unanchorable: new Set(),
   ocrChecked: new Set(),
   night: false,
-  autoHideBar: false, // Fixed top bar by default (opt-in Auto-hide in More menu)
+  autoHideBar: false,
   backStack: [],
   forwardStack: [],
 };
@@ -514,7 +544,7 @@ function bookPageFor(pdfPage) {
 
 function loadPrefs() {
   try {
-    const p = JSON.parse(localStorage.getItem('pdf-reader-prefs') || '{}');
+    const p = storedReaderPrefs();
     if (COLORS.includes(p.color)) S.color = p.color;
     if (p.defaultZoom === 'page-width' || p.defaultZoom === 'page-fit') S.defaultZoom = p.defaultZoom;
     else if (p.zoomMode === 'page-width' || p.zoomMode === 'page-fit') S.defaultZoom = p.zoomMode;
@@ -532,22 +562,30 @@ function loadPrefs() {
     S.night = Boolean(p.night);
     S.autoHideBar = Boolean(p.autoHideBar);
     S.showNativeAnnots = Boolean(p.showNativeAnnots);
+    S.linkPreviews = p.linkPreviews !== false;
+    S.knowledgeEnabled = p.knowledgeEnabled !== false;
     if (p.lang === 'zh' || p.lang === 'en') S.lang = p.lang;
   } catch {}
 }
 
-function savePrefs() {
+function storedReaderPrefs() {
   try {
-    localStorage.setItem('pdf-reader-prefs', JSON.stringify({
-      color: S.color,
-      defaultZoom: S.defaultZoom,
-      docZoom: S.docZoom,
-      night: S.night,
-      autoHideBar: S.autoHideBar,
-      showNativeAnnots: S.showNativeAnnots,
-      lang: S.lang,
-    }));
+    const prefs = JSON.parse(localStorage.getItem('pdf-reader-prefs') || '{}');
+    if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) return prefs;
   } catch {}
+  return {};
+}
+
+function writeReaderPrefs(changes) {
+  try {
+    // A color or zoom change in another PDF tab must not undo a feature
+    // setting using that tab's stale in-memory values.
+    localStorage.setItem('pdf-reader-prefs', JSON.stringify({ ...storedReaderPrefs(), ...changes }));
+  } catch {}
+}
+
+function savePrefs() {
+  writeReaderPrefs({ color: S.color, defaultZoom: S.defaultZoom, docZoom: S.docZoom });
 }
 
 function cleanTitle(name) {
@@ -719,16 +757,16 @@ function applyI18n() {
     $('btn-knowledge').title = kLabel;
     $('btn-knowledge').setAttribute('aria-label', kLabel);
   }
-  $('mi-night').textContent = t.darkPages;
-  $('mi-autohide').textContent = t.autoHideBar;
-  $('mi-native').textContent = t.showNativeAnnots;
-  $('mi-lang').textContent = t.langToggle;
+  for (const [id, label] of Object.entries(t.settingsLabels)) $(id).textContent = label;
+  $('btn-settings').title = t.settings;
+  $('btn-settings').setAttribute('aria-label', t.settings);
+  $('settings-trigger-label').textContent = t.settings;
+  syncReaderSettings();
   $('mi-export').textContent = S.typora ? t.openTypora : t.openMd;
   $('mi-export-pdf').textContent = t.exportPdf;
   if ($('mi-project')) $('mi-project').textContent = S.lang === 'zh' ? '打开书本项目目录' : 'Open Book Project Folder';
   $('mi-reveal').textContent = t.showFinder;
   $('mi-external').textContent = t.openExternal;
-  $('mi-tip').textContent = t.menuTip;
   $('mi-update').textContent = t.checkUpdates(S.version || '2.0.0');
   $('upd-copy').textContent = t.copyCmd;
   $('upd-open').textContent = t.openRelease;
@@ -746,13 +784,15 @@ function applyI18n() {
 // backend calls (all POST; window.sidecar.fetch adds the pane token)
 // ---------------------------------------------------------------------------
 
-function post(path, payload = {}) {
-  if (window.sidecar?.fetch) return window.sidecar.fetch(path, { method: 'POST', body: JSON.stringify(payload) });
-  return fetch(path, { method: 'POST', body: JSON.stringify(payload), headers: { 'Content-Type': 'application/json' } });
+function post(path, payload = {}, options = {}) {
+  const init = { method: 'POST', body: JSON.stringify(payload) };
+  if (options.signal) init.signal = options.signal;
+  if (window.sidecar?.fetch) return window.sidecar.fetch(path, init);
+  return fetch(path, { ...init, headers: { 'Content-Type': 'application/json' } });
 }
 
-async function api(path, payload) {
-  const res = await post(path, payload);
+async function api(path, payload, options) {
+  const res = await post(path, payload, options);
   let data = null;
   try {
     data = await res.json();
@@ -1080,6 +1120,7 @@ function barLocked() {
     || !$('library-menu').classList.contains('hidden')
     || !$('more-menu').classList.contains('hidden')
     || !$('offset-popover').classList.contains('hidden')
+    || $('reader-settings').open
     || Boolean(window.__pdfReaderM1?.isNotesSplitOpen?.())
     || Boolean(window.__pdfReaderM1?.isKnowledgeOpen?.())
     || drawerOpen()
@@ -1125,8 +1166,10 @@ let peekTimer = 0;
 let peekDest = null;
 let peekActiveAnchor = null;
 let peekRenderTask = null;
+let peekGeneration = 0;
 
 function hideLinkPeek() {
+  peekGeneration++;
   clearTimeout(peekTimer);
   peekTimer = 0;
   peekDest = null;
@@ -1136,6 +1179,12 @@ function hideLinkPeek() {
     peekRenderTask = null;
   }
   $('link-peek').classList.add('hidden');
+}
+
+function releaseLinkPreview() {
+  hideLinkPeek();
+  const canvas = $('link-peek-canvas');
+  canvas.width = canvas.height = 0;
 }
 
 function extractInternalDest(anchorEl) {
@@ -1156,14 +1205,15 @@ function extractInternalDest(anchorEl) {
   }
 }
 
-async function showLinkPeek(anchorEl, dest) {
+async function showLinkPeek(anchorEl, dest, turn) {
   const pdf = S.pdf;
-  if (!pdf) return;
+  const current = () => S.linkPreviews && pdf === S.pdf && peekGeneration === turn && peekActiveAnchor === anchorEl;
+  if (!pdf || !current()) return;
   const resolved = await resolveDestTarget(dest);
-  if (!resolved || pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+  if (!resolved || !current()) return;
   const { pageNumber, explicit } = resolved;
   const page = await pdf.getPage(pageNumber);
-  if (pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+  if (!current()) return;
 
   const peek = $('link-peek');
   const canvas = $('link-peek-canvas');
@@ -1209,8 +1259,10 @@ async function showLinkPeek(anchorEl, dest) {
     await renderTask.promise;
   } catch {
     return;
+  } finally {
+    if (peekRenderTask === renderTask) peekRenderTask = null;
   }
-  if (pdf !== S.pdf || peekActiveAnchor !== anchorEl) return;
+  if (!current()) return;
 
   peekDest = dest;
   $('link-peek-label').textContent = T().linkPeekPage(T().shortPage(pageNumber, bookPageFor(pageNumber)));
@@ -1219,14 +1271,16 @@ async function showLinkPeek(anchorEl, dest) {
 }
 
 container.addEventListener('pointerover', (e) => {
+  if (!S.linkPreviews || e.pointerType === 'touch') return;
   const a = e.target.closest?.('.annotationLayer a');
   if (!a || a === peekActiveAnchor) return;
   const dest = extractInternalDest(a);
   if (!dest) return;
-  clearTimeout(peekTimer);
+  hideLinkPeek();
   peekActiveAnchor = a;
+  const turn = peekGeneration;
   peekTimer = setTimeout(() => {
-    showLinkPeek(a, dest).catch(() => {});
+    showLinkPeek(a, dest, turn).catch(() => {});
   }, 350);
 });
 
@@ -1490,6 +1544,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     return;
   }
   const old = S.pdf;
+  cancelNativeAnnots();
   const dz = S.docZoom[doc.id];
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
     S.zoomMode = 'custom';
@@ -1605,17 +1660,32 @@ async function loadLibrary() {
   $('mi-update').textContent = T().checkUpdates(S.version || '2.0.0');
 }
 
+let nativeAnnotsRequest = null;
+
+function cancelNativeAnnots() {
+  nativeAnnotsRequest?.abort();
+  nativeAnnotsRequest = null;
+}
+
+function refreshNativeAnnotsView() {
+  renderAllHighlights();
+  updateCounts();
+  if (drawerOpen()) renderDrawer();
+}
+
 async function loadNativeAnnots() {
-  if (!S.doc) return;
+  if (!S.showNativeAnnots || !S.doc || !S.pdf) return;
+  cancelNativeAnnots();
+  const request = nativeAnnotsRequest = new AbortController();
   const pdf = S.pdf;
   try {
-    const r = await api('/api/doc/native-annots', { doc: S.doc.id });
-    if (S.pdf !== pdf) return;
+    const r = await api('/api/doc/native-annots', { doc: S.doc.id }, { signal: request.signal });
+    if (nativeAnnotsRequest !== request || !S.showNativeAnnots || S.pdf !== pdf) return;
     S.nativeAnnots = Array.isArray(r.items) ? r.items : [];
-    renderAllHighlights();
-    updateCounts();
-    if (drawerOpen()) renderDrawer();
-  } catch {}
+    refreshNativeAnnotsView();
+  } catch {} finally {
+    if (nativeAnnotsRequest === request) nativeAnnotsRequest = null;
+  }
 }
 
 function goToPage(n, { recordHistory = false } = {}) {
@@ -3178,9 +3248,6 @@ function toggleMoreMenu() {
   const menu = $('more-menu');
   if (!menu.classList.contains('hidden')) return closeFloating();
   closeFloating();
-  menu.querySelector('[data-act="night"]').classList.toggle('checked', S.night);
-  menu.querySelector('[data-act="auto-hide"]').classList.toggle('checked', S.autoHideBar);
-  menu.querySelector('[data-act="native-annots"]').classList.toggle('checked', S.showNativeAnnots);
   menu.classList.remove('hidden');
   const btn = $('btn-more').getBoundingClientRect();
   const host = (appEl || viewerShell).getBoundingClientRect();
@@ -3199,6 +3266,87 @@ function closeFloating() {
 
 $('btn-library').addEventListener('click', toggleLibraryMenu);
 $('btn-more').addEventListener('click', toggleMoreMenu);
+const readerSettings = $('reader-settings');
+
+function syncReaderSettings() {
+  $('settings-lang').value = S.lang;
+  $('settings-night').checked = S.night;
+  $('settings-autohide').checked = S.autoHideBar;
+  $('settings-native').checked = S.showNativeAnnots;
+  $('settings-previews').checked = S.linkPreviews;
+  $('settings-map').checked = S.knowledgeEnabled;
+  const mapBusy = Boolean(window.__pdfReaderM1?.knowledgeInUse?.());
+  $('settings-map').disabled = mapBusy;
+  $('settings-map-help').textContent = mapBusy ? T().settingsMapBusy : T().settingsLabels['settings-map-help'];
+  $('btn-knowledge').hidden = $('mi-initialize').hidden = !S.knowledgeEnabled;
+  $('mi-tip').textContent = T().menuTip(S.knowledgeEnabled);
+}
+
+$('btn-settings').addEventListener('click', () => {
+  if (document.querySelector('dialog:modal, .modal:not(.hidden)')) return;
+  window.__pdfReaderM1?.cancelKnowledgeOpen?.();
+  // Do not commit/close annotation editors or discard an unsaved area draft
+  // when opening a settings sheet. Existing task and note controllers stay on.
+  for (const id of ['library-menu', 'more-menu', 'offset-popover']) $(id).classList.add('hidden');
+  showBar();
+  hideLinkPeek();
+  syncReaderSettings();
+  readerSettings.showModal();
+  $('settings-title').focus({ preventScroll: true });
+});
+
+readerSettings.addEventListener('close', () => {
+  if (!document.querySelector('dialog:modal')) $('btn-settings').focus({ preventScroll: true });
+});
+
+readerSettings.addEventListener('change', ({ target }) => {
+  let key;
+  switch (target.id) {
+    case 'settings-lang':
+      if (!['en', 'zh'].includes(target.value)) return;
+      S.lang = target.value;
+      writeReaderPrefs({ lang: S.lang });
+      applyI18n();
+      return;
+    case 'settings-night':
+      key = 'night';
+      S.night = target.checked;
+      document.body.classList.toggle('night-pages', S.night);
+      break;
+    case 'settings-autohide':
+      key = 'autoHideBar';
+      S.autoHideBar = target.checked;
+      showBar();
+      break;
+    case 'settings-previews':
+      key = 'linkPreviews';
+      S.linkPreviews = target.checked;
+      if (!S.linkPreviews) releaseLinkPreview();
+      break;
+    case 'settings-native':
+      key = 'showNativeAnnots';
+      S.showNativeAnnots = target.checked;
+      if (S.showNativeAnnots) void loadNativeAnnots();
+      else {
+        cancelNativeAnnots();
+        S.nativeAnnots = [];
+        if (S.filter === 'native') S.filter = 'all';
+        if (S.popItem?.source === 'pdf_native') closePopover(false);
+        refreshNativeAnnotsView();
+      }
+      break;
+    case 'settings-map':
+      if (window.__pdfReaderM1?.knowledgeInUse?.()) return syncReaderSettings();
+      key = 'knowledgeEnabled';
+      S.knowledgeEnabled = target.checked;
+      if (!S.knowledgeEnabled) window.__pdfReaderM1?.cancelKnowledgeOpen?.();
+      break;
+    default: return;
+  }
+  writeReaderPrefs({ [key]: S[key] });
+  syncReaderSettings();
+});
+
 $('btn-pick').addEventListener('click', pickAndOpen);
 $('btn-empty-open').addEventListener('click', pickAndOpen);
 $('btn-open-notes-root').addEventListener('click', () => {
@@ -3216,37 +3364,11 @@ $('more-menu').addEventListener('click', async (e) => {
     else navForward();
     return;
   }
-  if (act === 'initialize') return window.__pdfReaderM1.openKnowledge(true);
+  if (act === 'initialize') {
+    if (S.knowledgeEnabled) return window.__pdfReaderM1.openKnowledge(true);
+    return;
+  }
   if (act === 'rotate') return rotatePages();
-  if (act === 'night') {
-    S.night = !S.night;
-    document.body.classList.toggle('night-pages', S.night);
-    savePrefs();
-    return;
-  }
-  if (act === 'auto-hide') {
-    S.autoHideBar = !S.autoHideBar;
-    savePrefs();
-    showBar();
-    return;
-  }
-  if (act === 'native-annots') {
-    S.showNativeAnnots = !S.showNativeAnnots;
-    savePrefs();
-    if (S.showNativeAnnots && S.doc) await loadNativeAnnots();
-    else {
-      renderAllHighlights();
-      updateCounts();
-      if (drawerOpen()) renderDrawer();
-    }
-    return;
-  }
-  if (act === 'lang') {
-    S.lang = S.lang === 'zh' ? 'en' : 'zh';
-    savePrefs();
-    applyI18n();
-    return;
-  }
   if (act === 'check-update') {
     await checkForUpdates();
     return;
@@ -3265,6 +3387,7 @@ $('more-menu').addEventListener('click', async (e) => {
 
 document.addEventListener('pointerdown', (e) => {
   const t = e.target;
+  if (t.closest?.('#reader-settings, #btn-settings')) return;
   if (!t.closest?.('#library-menu, #btn-library')) $('library-menu').classList.add('hidden');
   if (!t.closest?.('#more-menu, #btn-more')) $('more-menu').classList.add('hidden');
   if (!t.closest?.('#offset-popover, #btn-page-offset')) $('offset-popover').classList.add('hidden');
@@ -4250,7 +4373,7 @@ window.addEventListener('keydown', (e) => {
   } else if (key === 'n') {
     stop();
     openPageNote();
-  } else if (key === 'k') {
+  } else if (key === 'k' && S.knowledgeEnabled) {
     stop();
     window.__pdfReaderM1?.openKnowledge?.();
   }
@@ -4536,6 +4659,8 @@ async function boot() {
     get doc() { return S.doc; },
     get page() { return S.page; },
     get lang() { return S.lang; },
+    get knowledgeEnabled() { return S.knowledgeEnabled; },
+    get settingsOpen() { return readerSettings.open; },
     get items() { return S.items; },
     set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },

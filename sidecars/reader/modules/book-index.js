@@ -1,5 +1,7 @@
 import { apiPost } from './api.js';
 import { graphPanel } from './graph-ai.js';
+import { pdfPageGroups } from './page-groups.js';
+export { pdfPageGroups };
 import { tr } from './state.js';
 import { on } from './bus.js';
 
@@ -76,24 +78,12 @@ export function roleName(role) {
   }[role];
 }
 
-// Only for navigation and range selection. These are physical PDF page
-// numbers, never fabricated chapter names or authorization to process text.
-export function pdfPageGroups(total) {
-  if (!Number.isSafeInteger(total) || total < 1) return [];
-  // Keep short handouts useful; cap the drawer at 100 items for large books.
-  const size = total <= 10 ? 1 : total <= 40 ? 5 : 20 * Math.ceil(total / 2000);
-  return Array.from({ length: Math.ceil(total / size) }, (_, i) => {
-    const first = i * size + 1;
-    const last = Math.min(total, first + size - 1);
-    return { first, last, label: 'PDF ' + describeRanges([[first, last]]) };
-  });
-}
-
 const request = (doc, op, fields = {}) => apiPost('/api/book-index', { doc: doc.id, fp: doc.fp, op, ...fields });
 const cursor = job => ({ token: job.token, next_page: job.next_page });
 const matches = (a, b) => a?.id === b?.id && a?.fp === b?.fp;
 const describeRanges = list => (list || []).map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join(', ');
 let running = null;
+export const isBookIndexRunning = () => running !== null;
 
 // One foreground reader owns at most one serial batch loop. Closing the dialog
 // leaves reading available. Changing the book or closing the reader stops scheduling.

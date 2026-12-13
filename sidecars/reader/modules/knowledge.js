@@ -1,6 +1,6 @@
 // A local map is scoped to one reader session and one PDF fingerprint.
 import { inspectBook, roleName } from './book-index.js';
-export { candidates, lookup } from './book-index.js';
+export { candidates, isBookIndexRunning, lookup } from './book-index.js';
 import { apiPost } from './api.js';
 import { M1State, tr } from './state.js';
 import { on } from './bus.js';

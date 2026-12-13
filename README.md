@@ -148,7 +148,7 @@ bash bin/install.sh --target deepseek-harness
 | Back / Forward jump history | `⌘[` / `⌘]` (or `↩` / `↪` in the top bar) |
 | Find in document / Search knowledge map | `⌘F` |
 | Zoom, Fit Width / Page & Rotate | `⌘+` / `⌘-`, pinch, `⌘0` (Fit Width / Page), `⋯ → Rotate 90°` |
-| Preview internal citation / link | Hover an internal link for `350ms`; click preview to jump |
+| Preview internal citation / link | Hover an internal link; click to jump. Turn previews off in **Settings** without disabling links. |
 | Book page offset | Click the page suffix in the top bar to set "Current PDF page = Book page 1" |
 | Highlight selected text | Select text → choose 🟨 **Key Point**, 🟥 **Hard**, 🟩 **Concept**, or 🟦 **Question** |
 | Highlighter Pen Mode | `H` (drag-select highlights immediately; exit via `Esc`, `⌘E`, or top-bar pill) |
@@ -157,8 +157,10 @@ bash bin/install.sh --target deepseek-harness
 | Split Notes & Page Note | `N` (or click **Notes** in the top bar / **＋ Page Note** in the `☰` drawer) |
 | Knowledge Map | `K` (`Esc` cancels active interaction or closes when idle) |
 | Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |
-| Night Mode (`Dark Pages`) | `⋯ → Dark Pages` |
+| Reader settings | **Settings** (gear): language, dark PDF pages, auto-hide, and optional features |
 | Initialize PDF / Typora / Export PDF / Book Project | `⋯` menu (**Initialize PDF**, **Open Notes in Typora**, **Export Annotated PDF**, **Open Book Project Folder**) |
+
+The knowledge-map interface loads on first use, not on PDF open. Turn off **Knowledge map and PDF initialization** to hide those entry points without deleting maps or local indexes. Loaded modules remain until a normal reload. Turning off link previews clears their image canvas; turning off the list of embedded annotations stops the separate reader extraction and clears its results. Navigation, PDF contents, and your own notes are unchanged. Preferences are saved in this reader's browser storage.
 
 ---
 
