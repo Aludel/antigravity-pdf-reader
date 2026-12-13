@@ -138,7 +138,7 @@ def _save_copy(pdf, dest: Path, custom: bool, check_publish) -> Path:
                 # This unique file was exclusively created. Never rename over another writer.
                 check_publish()
                 if not os.path.samestat(identity, tmp.lstat()):
-                    raise PdfError("Temporary PDF changed.")
+                    raise PdfError("Temporary PDF changed.") from exc
                 keep = True
                 return tmp
             try:
@@ -195,9 +195,13 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
         doc, opts["include_book_notes"], opts["include_knowledge"]
     )
     selected, skipped = [], []
+    skipped_editions = 0
     with pdf_layout.open_fitz(str(src)) as pdf:
         check_publish()
         for item, ai in _selected(items, opts, doc.get("fp", "")):
+            if (item.get("source_fp") or item.get("anchor_fp")) != doc["fp"]:
+                skipped_editions += 1
+                continue
             page = int(item.get("page") or 1)
             if 1 <= page <= pdf.page_count:
                 selected.append((item, ai))
@@ -210,4 +214,5 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
         )
         path = _save_copy(pdf, dest, custom, check_publish)
     return {"path": str(path), "exported_items": len(selected), "book_notes_source": source,
+            "skipped_editions": skipped_editions,
             "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

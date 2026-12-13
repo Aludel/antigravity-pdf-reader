@@ -264,6 +264,7 @@ export async function startAiAnnotationTask(payload) {
   emit('ai:launching', true);
   try {
     const request = {
+      fp: M1State.doc?.fp,
       retry_of: payload.taskId,
       execution_mode: payload.executionMode || 'mcp',
       recipient: payload.recipient,

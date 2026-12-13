@@ -309,7 +309,7 @@ export async function addToTray(payload) {
   const docId = M1State.doc ? M1State.doc.id : '';
   if (!docId) return null;
   try {
-    const res = await trayApi.add(docId, payload);
+    const res = await trayApi.add(docId, { ...payload, fp: M1State.doc.fp });
     if (M1State.doc && M1State.doc.id === docId) {
       setTray(res.items || [], res.sig || '0:0');
     }
@@ -343,6 +343,7 @@ function confirmHandoff(conversation, count) {
   });
 }
 
+let pendingHandoff;
 async function handleSendToChat(sendNow) {
   const conversation = currentChat();
   if (sendNow && !conversation) return renderTray();
@@ -370,7 +371,14 @@ async function handleSendToChat(sendNow) {
     const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
     if (!await confirmHandoff(sendNow ? conversation : '', selected.length)) return;
     if (!current()) return changed();
-    const res = await trayApi.handoff(docId, prompt, selected.map((it) => it.id));
+    const ids = selected.map(it => it.id);
+    const identity = JSON.stringify([docId, fp, prompt, ids, sendNow, conversation]);
+    if (pendingHandoff?.identity !== identity) {
+      const random = crypto.getRandomValues(new Uint8Array(32));
+      pendingHandoff = { identity, token: 'ho_' + Array.from(random, b => b.toString(16).padStart(2, '0')).join('') };
+    }
+    const res = await trayApi.handoff(docId, prompt, ids, fp, pendingHandoff.token);
+    pendingHandoff = null;
     const handoffId = res.handoff_id;
     if (!current()) return changed();
     if (!/^ho_[a-f0-9]{64}$/.test(handoffId)) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));

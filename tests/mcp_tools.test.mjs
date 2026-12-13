@@ -2,7 +2,7 @@
  * Node.js test suite (`npm test` / `node --test`) for `@aludel/pdf-reader` v2.
  *
  * Verifies:
- *   1. All 15 MCP tools and their explicit 4-hint annotations across
+ *   1. All 18 MCP tools and their explicit 4-hint annotations across
  *      `server/mcp_server.py` and `manifest.json`.
  *   2. Version sync, packaging metadata (`pyproject.toml`, `server.json`, `README.md`),
  *      and `skills/pdf-reader/SKILL.md` == `.agents/skills/pdf-reader/SKILL.md`.
@@ -344,7 +344,7 @@ doc.close()`,
     const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
     assert.equal(mode.status, 404, 'Retired auto-sync endpoint must reject stale clients');
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       item: {
         kind: 'highlight',
         page: 1,
@@ -359,7 +359,7 @@ doc.close()`,
     assert.ok(hlItem.id.startsWith('hl_'));
 
     const areaRes = await httpRequest(port, '/api/annot/upsert', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       item: {
         kind: 'area',
         page: 1,
@@ -424,7 +424,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.ok(modRes.body.includes('__pdfReaderM1'), 'modules/main.js should register __pdfReaderM1');
 
     const trayAddRes = await httpRequest(port, '/api/tray/add', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       page: 1,
       kind: 'selection',
       quote: 'Scaled dot-product attention',
@@ -456,7 +456,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.match(unsignedRemove.body, /tray version is required/);
 
     const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       prompt: 'Explain attention',
     });
     assert.equal(handoffRes.status, 200, handoffRes.body);
@@ -480,7 +480,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       assert.match(rejected.body, /recipient unavailable or changed/);
     }
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       prompt: 'Summarize this quote',
     });
     assert.equal(aiAnnRes.status, 200, aiAnnRes.body);

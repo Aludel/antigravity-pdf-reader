@@ -526,6 +526,13 @@ def register_doc(value: str, touch: bool = True) -> dict:
                     doc["counts"] = count_items(pdf_db.load_items_ro(conn, doc_id))
             else:
                 if doc.get("fp") != fp:
+                    pdf_db._bump_tray_version_tx(conn, doc["id"])
+                    pdf_db._bump_items_version_tx(conn, doc["id"], markdown_changed=False)
+                    # Preserve legacy rows but quarantine unverified geometry on replacement.
+                    for old in pdf_db.load_items_ro(conn, doc["id"]):
+                        if not old.get("source_fp"):
+                            old["source_fp"] = old.get("anchor_fp") or "unknown"
+                            pdf_db._upsert_annotation_tx(conn, doc["id"], old)
                     doc["pages"] = 0
                     doc["last_page"] = 1
                     doc.pop("meta_title", None)
@@ -955,6 +962,7 @@ def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict |
         raise PdfError("Invalid doc_id")
     explicit_id = bool(ITEM_ID_RE.match(str((patch or {}).get("id") or "")))
     item = sanitize_item(patch, None, author=author)
+    item["source_fp"] = _require_doc(doc_id)["fp"]
     validate_item(item)
     with _legacy_file_lock(doc_file(doc_id)):
         conn = _open_rw()
@@ -975,8 +983,42 @@ def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict |
     return item
 
 
+def _edit_version(item: dict) -> str:
+    # Auto-positioning is independent from edits to the note itself.
+    fields = {k: v for k, v in item.items() if k not in ("edit_version", "updated_at", "anchor_fp", "rects")}
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
+def _check_edit(conn, doc_id, existing, expected_fp, expected_version, restore=False):
+    doc = pdf_db.get_doc_ro(conn, doc_id)
+    if not doc or (expected_fp is not None and doc["fp"] != expected_fp):
+        raise PdfError("PDF changed. Reopen the document.")
+    if existing and existing.get("source_fp", doc["fp"]) != doc["fp"]:
+        raise PdfError("This annotation belongs to another PDF edition.")
+    if expected_version is not None:
+        if restore:
+            if existing:
+                raise PdfError("Annotation already exists. Refresh before restoring.")
+        elif not existing or _edit_version(existing) != expected_version:
+            raise PdfError("Annotation changed or was deleted. Reload before editing.")
+    return doc["fp"]
+
+
+def _reader_snapshot(doc_id):
+    with contextlib.closing(_open_ro()) as conn:
+        conn.execute("BEGIN")
+        doc = pdf_db.get_doc_ro(conn, doc_id)
+        if not doc:
+            raise PdfError("Document missing")
+        items = pdf_db.load_items_ro(conn, doc_id)
+        return {"doc": public_doc(doc), "sig": pdf_db.items_sig_ro(conn, doc_id),
+                "items": [dict(it, edit_version=_edit_version(it)) for it in items
+                          if it.get("source_fp", doc["fp"]) == doc["fp"]]}
+
+
 def upsert_item(
-    doc_id: str, patch: dict, author: str = "user", image_base64: str | None = None, *, sync: dict | None = None
+    doc_id: str, patch: dict, author: str = "user", image_base64: str | None = None, *, sync: dict | None = None,
+    expected_fp=None, expected_version=None, restore=False,
 ) -> dict:
     """Create or update one item (used by frontend RPC; supports undo recreation and area captures)."""
     if not DOC_ID_RE.match(str(doc_id or "")):
@@ -984,14 +1026,23 @@ def upsert_item(
     p = dict(patch or {})
     img_b64 = image_base64 or p.pop("image_base64", None) or p.pop("image_data_url", None)
 
+    if expected_fp is not None:
+        loaded = _require_doc(doc_id)
+        if loaded["fp"] != expected_fp or not _verified_book(loaded):
+            raise PdfError("PDF changed. Reopen before saving.")
+
+    saved_capture = None
+
     def _commit_upsert() -> dict:
+        nonlocal saved_capture
         if img_b64:
             kind = p.get("kind") if p.get("kind") in KINDS else "area"
             item_id = p.get("id") if ITEM_ID_RE.match(str(p.get("id") or "")) else new_item_id(kind)
             if not (str(item_id).startswith("ar_") or str(item_id).startswith("qa_")):
                 item_id = new_item_id("qa" if kind == "qa" else "area")
             p["id"] = item_id
-            p["image"] = save_capture_png(item_id, img_b64)
+            saved_capture = save_capture_png(new_item_id("qa" if kind == "qa" else "area"), img_b64)
+            p["image"] = saved_capture
         with _legacy_file_lock(doc_file(doc_id)):
             conn = _open_rw()
             try:
@@ -1005,9 +1056,18 @@ def upsert_item(
                         ).fetchone()
                         if row is not None:
                             existing = pdf_db._row_to_annotation(row)
+                    fp = _check_edit(conn, doc_id, existing, expected_fp, expected_version, restore)
                     item = sanitize_item(p, existing, author=author)
+                    if not existing:
+                        item["source_fp"] = fp
+                        if item.get("rects"):
+                            item["anchor_fp"] = fp
                     validate_item(item)
                     pdf_db._upsert_annotation_tx(conn, doc_id, item)
+                    if expected_fp is not None:
+                        item = pdf_db._row_to_annotation(conn.execute(
+                            "SELECT * FROM annotations WHERE doc_id=? AND id=?", (doc_id, item["id"])).fetchone())
+                        item["edit_version"] = _edit_version(item)
                     pdf_db._bump_items_version_tx(conn, doc_id)
                     pdf_db._bump_lib_version_tx(conn)
                     conn.execute("COMMIT")
@@ -1021,7 +1081,12 @@ def upsert_item(
 
     if img_b64:
         with FileLock(CAPTURES_DIR / ".captures"):
-            item = _commit_upsert()
+            try:
+                item = _commit_upsert()
+            except BaseException:
+                if saved_capture:
+                    (NOTES_ROOT / saved_capture).unlink(missing_ok=True)
+                raise
     else:
         item = _commit_upsert()
     after_items_changed(doc_id, sync)
@@ -1148,14 +1213,19 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
         return removed
 
 
-def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None) -> dict | None:
+def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None, expected_fp=None, expected_version=None) -> dict | None:
     """Delete an item, keeping any existing Markdown for review even on final deletion."""
+    if expected_fp is not None:
+        loaded = _require_doc(doc_id)
+        if loaded["fp"] != expected_fp or not _verified_book(loaded):
+            raise PdfError("PDF changed. Reopen before deleting.")
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
     with _legacy_file_lock(doc_file(doc_id)):
         conn = _open_rw()
         try:
-            gone, _ = pdf_db.delete_annotation_rw(conn, doc_id, item_id)
+            gone, _ = pdf_db.delete_annotation_rw(conn, doc_id, item_id, check=lambda row: _check_edit(
+                conn, doc_id, row, expected_fp, expected_version))
         finally:
             conn.close()
     if gone is None:
@@ -1181,10 +1251,14 @@ def save_anchor(doc_id: str, fp: str, item_id: str, rects: Any) -> bool:
                     conn.execute("COMMIT")
                     return False
                 row = conn.execute(
-                    "SELECT rects_json, anchor_fp FROM annotations WHERE doc_id = ? AND id = ?",
+                    "SELECT rects_json, anchor_fp, extra_json FROM annotations WHERE doc_id = ? AND id = ?",
                     (doc_id, item_id),
                 ).fetchone()
                 if row is None:
+                    conn.execute("COMMIT")
+                    return False
+                extra = pdf_db._safe_json_loads(row["extra_json"], {})
+                if extra.get("source_fp", fp) != fp:
                     conn.execute("COMMIT")
                     return False
                 existing_rects = pdf_db._safe_json_loads(row["rects_json"], [])
@@ -1629,14 +1703,46 @@ def create_markdown(md: Path, rendered: str) -> bool:
     return True
 
 
+def _markdown_sig(st, digest: str) -> str:
+    return f"{st.st_size}:{st.st_mtime_ns // 1_000_000}:{digest}"
+
+
+# Only cache hot polling paths. A forced recheck also covers coarse filesystem clocks.
+_sig_cache = {}
+
+
+def _poll_file_sig(path: Path) -> str:
+    try:
+        if not path.is_file():
+            return "0:0"
+        with path.open("rb") as f:
+            st = os.fstat(f.fileno())
+            identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            cached = _sig_cache.get(path)
+            now = time.monotonic()
+            if cached and cached[0] == identity and now - cached[1] < 10 and os.name != "nt":
+                return cached[2]
+            digest = hashlib.sha256()
+            for block in iter(lambda: f.read(65536), b""):
+                digest.update(block)
+            sig = _markdown_sig(st, digest.hexdigest())
+            if len(_sig_cache) >= 32:
+                _sig_cache.clear()
+            _sig_cache[path] = identity, now, sig
+            return sig
+    except FileNotFoundError:
+        return "0:0"
+
+
 def _read_original(md: Path) -> tuple[str | None, str]:
     """Read content and signature from the same handle, even across editor renames."""
     if md.exists() and not md.is_file():
         raise PdfError("Expected a regular Markdown file.")
     try:
-        with md.open("r", encoding="utf-8") as source:
+        with md.open("rb") as source:
             st = os.fstat(source.fileno())
-            return source.read(), f"{st.st_size}:{st.st_mtime_ns // 1_000_000}"
+            raw = source.read()
+            return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"), _markdown_sig(st, hashlib.sha256(raw).hexdigest())
     except FileNotFoundError:
         return None, "0:0"
 
@@ -1875,7 +1981,7 @@ def notes_my_write(
                     if not ok:
                         return stale(cleared)
                     status = _finish_markdown(conn, did, version, draft=False)
-                    sig = stat_sig(md)
+                    sig = _poll_file_sig(md)
                     return {
                         "ok": True, "conflict": False, **status,
                         "draft_version": cleared["draft_version"], "my_notes_version": new_ver,
@@ -2012,7 +2118,8 @@ def _resolve_doc_page_count(doc: dict) -> int:
     path = str(doc.get("path") or "").strip()
     if not path or not os.path.isfile(path):
         return 0
-    try:
+    # Fall back to the lightweight page-tree counter for unsupported PDFs.
+    with contextlib.suppress(Exception):
         if str(MODULE_DIR) not in sys.path:
             sys.path.insert(0, str(MODULE_DIR))
         import pdf_layout  # lazy import to keep top-level imports stdlib-only
@@ -2020,8 +2127,6 @@ def _resolve_doc_page_count(doc: dict) -> int:
         if pdf_layout.get_pymupdf():
             with pdf_layout.open_fitz(path) as d:
                 return int(d.page_count)
-    except Exception:
-        pass
     try:
         raw = Path(path).read_bytes()
         counts = [int(m.group(1)) for m in re.finditer(rb"/Type\s*/Pages\b[^>]*?/Count\s+(\d+)", raw)]
@@ -2055,9 +2160,12 @@ def tray_add(
     quote: str = "",
     bbox: Any = None,
     image_base64: str | bytes | None = None,
+    expected_fp: str | None = None,
 ) -> dict:
     doc = _require_doc(doc_id)
     did = doc["id"]
+    if expected_fp is not None and (doc["fp"] != expected_fp or not _verified_book(doc)):
+        raise PdfError("PDF changed. Reopen before adding a selection.")
     clean_kind = str(kind or "area").strip().lower()
     if clean_kind not in TRAY_KINDS:
         raise PdfError("Tray kind must be 'area' or 'selection'")
@@ -2079,6 +2187,7 @@ def tray_add(
                     did,
                     {
                         "id": item_id,
+                        "source_fp": doc["fp"] if expected_fp is None else expected_fp,
                         "page": pg,
                         "kind": clean_kind,
                         "quote": one_line(quote)[:4000],
@@ -2198,25 +2307,42 @@ def handoff_storage_id(token: str) -> str:
     return "snapshot_" + hashlib.sha256(token.encode("ascii")).hexdigest()
 
 
+def _request_digest(*fields) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def tray_handoff(
     doc_id: str,
     prompt: str = "",
     tray_ids: list[str] | None = None,
     ttl_seconds: int = CHAT_HANDOFF_TTL_SECONDS,
+    request_token: str | None = None,
+    expected_fp: str | None = None,
 ) -> dict:
     """Create an immutable `chat_handoff` snapshot task (24h TTL) for `pdf_current(handoff_id=...)`."""
     doc = _require_doc(doc_id)
-    handoff_id = new_item_id("handoff")
-    expected_fp = str(doc.get("fp") or "")
+    handoff_id = request_token or new_item_id("handoff")
+    storage_id = handoff_storage_id(handoff_id)
+    if expected_fp is not None and (expected_fp != doc["fp"] or not _verified_book(doc)):
+        raise PdfError("PDF changed. Reopen before sharing.")
+    expected_fp = doc["fp"]
+    request_digest = _request_digest(doc_id, expected_fp, prompt, tray_ids, ttl_seconds)
     with FileLock(CAPTURES_DIR / ".captures"):
         conn = _open_rw()
         try:
+            prior = pdf_db.get_ai_task_ro(conn, storage_id)
+            if prior:
+                if (prior["snapshot"].get("request_digest") != request_digest or prior["status"] != "queued"
+                        or (prior["expires_at"] or 0) <= time.time()):
+                    raise PdfError("Handoff changed or expired. Review the selection again.")
+                return {"handoff_id": handoff_id, "task": prior, "expires_at": prior["expires_at"]}
             snap = _freeze_tray_snapshot(conn, doc, tray_ids, str(prompt or ""), 0, None, "")
+            snap["request_digest"] = request_digest
             anchor = snap["anchor"]
             task = pdf_db.ai_task_create_rw(
                 conn,
                 {
-                    "id": handoff_storage_id(handoff_id),
+                    "id": storage_id,
                     "doc_id": doc["id"],
                     "owner_id": None,
                     "execution_mode": "mcp",
@@ -2252,6 +2378,7 @@ def ai_task_create(
     ttl_seconds: int = MCP_TASK_TTL_SECONDS,
     idempotency_key: str | None = None,
     retry_of: str | None = None,
+    requested_fp: str | None = None,
 ) -> dict:
     doc = _require_doc(doc_id)
     ex_mode = str(execution_mode or "").strip().lower()
@@ -2266,6 +2393,9 @@ def ai_task_create(
         if not cleaned:
             raise PdfError("Invalid anchor_bbox")
         clean_bbox = cleaned[0]
+    if requested_fp is not None and (requested_fp != doc["fp"] or not _verified_book(doc)):
+        raise PdfError("PDF changed. Reopen before submitting.")
+    request_digest = _request_digest(doc["fp"], prompt, tray_ids, anchor_page, clean_bbox, anchor_quote, retry_of)
     if idempotency_key:
         if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", idempotency_key):
             raise PdfError("Invalid idempotency key")
@@ -2283,6 +2413,8 @@ def ai_task_create(
             if idempotency_key:
                 existing = pdf_db.get_ai_task_ro(conn, task_id)
                 if existing:
+                    if existing["source_fp"] != expected_fp or existing["request_digest"] != request_digest:
+                        raise PdfError("Submission key reused for a different request.")
                     if (existing["status"] not in pdf_db.TERMINAL_TASK_STATUSES
                             and existing["expires_at"] is not None and existing["expires_at"] <= int(time.time())):
                         # Return the terminal state so the reader retires the old key
@@ -2312,6 +2444,7 @@ def ai_task_create(
                 conn,
                 {
                     "id": task_id,
+                    "request_digest": request_digest,
                     "doc_id": doc["id"],
                     "owner_id": eff_owner,
                     "execution_mode": ex_mode,
@@ -2492,6 +2625,7 @@ def ai_task_complete(
             "comment": clean_comment,
             "rects": [eff_bbox] if eff_bbox is not None else [],
             "anchor_fp": str(doc.get("fp") or ""),
+            "source_fp": str(doc.get("fp") or ""),
             "image": eff_image,
             "author": eff_author,
             "source_task_id": tid,
@@ -2613,6 +2747,25 @@ def _require_doc(doc_id: str) -> dict:
     return doc
 
 
+_checked_book = None
+
+
+def _verified_book(doc):
+    """Reuse a hash only for a stable file generation. Never skip verification on writes to the PDF."""
+    import pdf_index
+    global _checked_book
+    path = doc["path"]
+    before = pdf_index._signature(path)
+    key = path, doc["fp"], before
+    now = time.monotonic()
+    if os.name != "nt" and _checked_book and _checked_book[0] == key and now - _checked_book[1] < 5:
+        return True
+    if fingerprint(path) != doc["fp"] or pdf_index._signature(path) != before:
+        return False
+    _checked_book = key, now
+    return True
+
+
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
 
@@ -2636,7 +2789,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
     if method == "knowledge":
         import pdf_knowledge
         doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or p.get("fp") != doc["fp"] or fingerprint(doc["path"]) != doc["fp"]:
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
             raise PdfError("Document changed. Reopen the PDF.")
         if (p.get("op") in ("pin", "unpin") or (p.get("op") in ("add", "edit") and p.get("origin") != "supplement")):
             p["page"] = _validate_doc_page(doc, p.get("page"))
@@ -2655,9 +2808,9 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
                 return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
         with contextlib.closing(_open_rw()) as conn:
             res = pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
-        import pdf_project
-
-        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
+        if not res.get("unchanged_graph"):
+            import pdf_project
+            pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
         return res
 
     if method == "ensure_book_project":
@@ -2699,16 +2852,10 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
         pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
         md = markdown_path(doc)
-        return {
-            "doc": public_doc(doc),
-            "items": load_items(doc["id"]),
-            "sig": items_sig(doc["id"]),
-            "mdPath": str(md) if md.exists() else "",
-        }
+        return {**_reader_snapshot(doc["id"]), "mdPath": str(md) if md.exists() else ""}
 
     if method == "load_items":
-        doc_id = str(p.get("doc") or "")
-        return {"items": load_items(doc_id), "sig": items_sig(doc_id)}
+        return _reader_snapshot(str(p.get("doc") or ""))
 
     if method == "upsert_item":
         doc = _require_doc(str(p.get("doc") or ""))
@@ -2718,6 +2865,9 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         item = upsert_item(
             doc["id"],
             raw_item,
+            expected_fp=p.get("fp"),
+            expected_version=(p.get("expected_version") or "") if raw_item.get("id") else None,
+            restore=p.get("restore") is True,
             author=str(raw_item.get("author") or "user"),
             image_base64=str(img_b64) if img_b64 else None,
             sync=sync,
@@ -2727,7 +2877,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
     if method == "delete_item":
         doc = _require_doc(str(p.get("doc") or ""))
         sync = {}
-        gone = delete_item(doc["id"], str(p.get("id") or ""), sync=sync)
+        gone = delete_item(doc["id"], str(p.get("id") or ""), sync=sync, expected_fp=p.get("fp"),
+                           expected_version=(p.get("expected_version") or "") if "fp" in p else None)
         return {**sync, "item": gone, "sig": items_sig(doc["id"])}
 
     if method == "save_anchor":
@@ -2780,22 +2931,25 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
     if method == "poll_sigs":
         doc_id = str(p.get("doc") or "")
-        md_sig = "0:0"
-        if doc_id:
-            doc = get_doc(doc_id)
+        conn = _open_ro()
+        if conn is None:
+            return {"libSig": lib_sig(), "sig": items_sig(doc_id) if doc_id else "0:0",
+                    "traySig": "0:0", "mdSig": "0:0", "draftSig": "0:0", "activeTasks": []}
+        with contextlib.closing(conn):
+            conn.execute("BEGIN")
+            doc = pdf_db.get_doc_ro(conn, doc_id) if DOC_ID_RE.fullmatch(doc_id) else None
+            out = {"libSig": pdf_db.lib_sig_ro(conn), "sig": "0:0", "traySig": "0:0",
+                   "activeTasks": [], "mdSig": "0:0", "draftSig": "0:0"}
             if doc:
-                md = markdown_path(doc)
-                if md.is_file():
-                    md_sig = stat_sig(md)
-        return {
-            "libSig": lib_sig(),
-            "sig": items_sig(doc_id) if doc_id else "0:0",
-            "traySig": tray_sig(doc_id) if doc_id else "0:0",
-            **mirror_status(doc_id),
-            "mdSig": md_sig,
-            "draftSig": stat_sig(DRAFTS_DIR / f"{doc_id}.md") if DOC_ID_RE.match(doc_id) else "0:0",
-            "activeTasks": ai_task_list(doc_id=doc_id, active_only=True, target_mode="pdf_annotation") if doc_id else [],
-        }
+                out.update(_mirror_file_status(doc_id))
+                if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
+                    out["markdown_pending"] = True
+                out.update(sig=pdf_db.items_sig_ro(conn, doc_id), traySig=pdf_db.tray_sig_ro(conn, doc_id),
+                           activeTasks=pdf_db.list_ai_tasks_ro(conn, doc_id, target_mode="pdf_annotation"))
+        if doc:
+            out.update(mdSig=_poll_file_sig(markdown_path(doc)),
+                       draftSig=_poll_file_sig(DRAFTS_DIR / f"{doc_id}.md"))
+        return out
 
     if method == "tray_list":
         return tray_list(str(p.get("doc") or ""), selected_only=bool(p.get("selected_only", False)))
@@ -2808,6 +2962,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             quote=str(p.get("quote") or ""),
             bbox=p.get("bbox"),
             image_base64=p.get("image_base64") or p.get("image_data_url"),
+            expected_fp=p.get("fp"),
         )
 
     if method == "tray_update":
@@ -2832,6 +2987,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             prompt=str(p.get("prompt") or ""),
             tray_ids=p.get("tray_ids"),
             ttl_seconds=int(p.get("ttl_seconds") or CHAT_HANDOFF_TTL_SECONDS),
+            request_token=p.get("request_token"), expected_fp=p.get("fp"),
         )
 
     if method == "ai_task_create":
@@ -2847,7 +3003,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             owner_id=p.get("owner_id"),
             lease_seconds=int(p.get("lease_seconds") or 90),
             idempotency_key=p.get("idempotency_key"),
-            retry_of=p.get("retry_of"),
+            retry_of=p.get("retry_of"), requested_fp=p.get("fp"),
             ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
         )
 

@@ -1099,13 +1099,14 @@ class TestMcpEndToEnd(unittest.TestCase):
         import pymupdf
 
         doc = self.store.register_doc(str(self.pdf_path))
-        for page in (1, 2):
-            self.store.upsert_item(doc["id"], {"kind": "note", "page": page, "comment": f"Remark {page}"})
         with pymupdf.open(self.pdf_path) as pdf:
             pdf.delete_page(1)
             pdf.save(str(self.base / "short.pdf"))
         (self.base / "short.pdf").replace(self.pdf_path)
         self.store.register_doc(str(self.pdf_path))
+        # Exercise out-of-range annotations separately from edition quarantine.
+        for page in (1, 2):
+            self.store.upsert_item(doc["id"], {"kind": "note", "page": page, "comment": f"Remark {page}"})
         result = self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf", open_in="none", include_summary=True)
         self.assertEqual((result["exported_items"], result["skipped_items"], result["skipped_pages"]), (1, 1, [2]))
         with pymupdf.open(result["path"]) as pdf:
@@ -1179,6 +1180,23 @@ class TestMcpEndToEnd(unittest.TestCase):
             export()
         self.assertFalse(target.exists())
 
+    def test_pdf_export_skips_unverified_legacy_geometry(self):
+        import pymupdf
+        doc = self.store.register_doc(str(self.pdf_path))
+        self.store.upsert_item(doc["id"], {"kind": "highlight", "quote": "Scaled dot-product attention",
+                                          "page": 1, "rects": [[.1, .2, .3, .1]]})
+        conn = self.store._open_rw()
+        try:
+            conn.execute("UPDATE annotations SET extra_json='{}',anchor_fp='' WHERE doc_id=?", (doc["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+        result = self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf", open_in="none")
+        self.assertEqual((result["skipped_editions"], result["exported_items"]), (1, 0))
+        with pymupdf.open(result["path"]) as pdf:
+            self.assertEqual(list(pdf[0].annots()), [])
+        self.assertEqual(len(self.store.load_items(doc["id"])), 1)
+
     def test_pdf_export_does_not_reuse_rectangles_from_an_older_edition(self) -> None:
         import pymupdf
 
@@ -1194,11 +1212,9 @@ class TestMcpEndToEnd(unittest.TestCase):
         result = self.srv.pdf_export_notes(doc=current["id"], format="annotated_pdf", open_in="none")
         with pymupdf.open(result["path"]) as pdf:
             page = pdf[0]
-            self.assertEqual(len(list(page.annots())), 2)
-            marks = {a.type[1]: a for a in page.annots()}
-            self.assertEqual(set(marks), {"Highlight", "Text"})
-            self.assertTrue(marks["Highlight"].rect.intersects(page.search_for("Scaled dot-product attention")[0]))
-            self.assertIn("Check the old figure", marks["Text"].info["content"])
+            self.assertEqual(list(page.annots()), [])
+            self.assertEqual(result["skipped_editions"], 2)
+            self.assertEqual(len(self.store.load_items(doc["id"])), 2)
 
     def test_pdf_export_rejects_source_replaced_after_note_lookup(self) -> None:
         doc = self.store.register_doc(str(self.pdf_path))
@@ -3433,6 +3449,101 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.pdf_a.write_bytes(self.pdf_b.read_bytes())
         self.assertEqual(self.srv.pdf_search(query="gradient", doc=did)["total_hits"], 0)
         self.assertNotIn("Gradient descent", self.srv.pdf_read(doc=did, pages="1"))
+
+    def test_audit_upgrade_unversioned_tray_and_hash_invalidation(self):
+        store, did = self.store, self.doc_a["id"]
+        old = store.tray_add(did, 1, "selection", "legacy")["item"]
+        conn = store._open_rw()
+        try:
+            conn.execute("DROP INDEX tray_edition")
+            conn.execute("ALTER TABLE capture_tray DROP COLUMN source_fp")
+            conn.execute("UPDATE schema_meta SET value='3.3' WHERE key='schema_version'")
+            conn.commit()
+        finally:
+            conn.close()
+        conn = store._open_rw()
+        try:
+            self.assertEqual(conn.execute("SELECT source_fp FROM capture_tray WHERE id=?", (old["id"],)).fetchone()[0], "")
+        finally:
+            conn.close()
+        store.tray_add(did, 1, "selection", "current")
+        self.assertEqual([i["quote"] for i in store.tray_list(did)["items"]], ["current"])
+        with patch.object(store, "_checked_book", None), patch.object(store, "fingerprint", wraps=store.fingerprint) as probe:
+            self.assertTrue(store._verified_book(self.doc_a))
+            self.assertTrue(store._verified_book(self.doc_a))
+            if os.name != "nt":
+                self.assertEqual(probe.call_count, 1)
+            before = self.pdf_a.stat()
+            replacement = self.pdf_a.with_suffix(".new")
+            replacement.write_bytes(self.pdf_a.read_bytes()[:-1] + b"!")
+            os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+            replacement.replace(self.pdf_a)
+            self.assertFalse(store._verified_book(self.doc_a))
+
+    def test_audit_edition_tray_snapshot_and_stale_reader(self):
+        store, did, fp = self.store, self.doc_a["id"], self.doc_a["fp"]
+        old = store.tray_add(did, 1, "selection", "Alpha")["item"]
+        frozen = store.tray_handoff(did, "original")["task"]
+        store.upsert_item(did, {"kind": "highlight", "page": 1, "quote": "Alpha", "rects": [[.1,.2,.3,.1]]})
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        new = store.register_doc(str(self.pdf_a))
+        self.assertEqual(new["id"], did)
+        self.assertNotEqual(new["fp"], fp)
+        self.assertEqual(store.tray_list(did)["items"], [])
+        self.assertEqual(store._dispatch_rpc("load_doc_bundle", {"doc": did})["items"], [])
+        self.assertEqual(store.ai_task_get(frozen["id"])["snapshot"]["tray_items"][0]["quote"], "Alpha")
+        with self.assertRaises(store.PdfError):
+            store.tray_handoff(did, "new", [old["id"]])
+        with self.assertRaises(store.PdfError):
+            store.tray_add(did, 1, "selection", "Alpha", expected_fp=fp)
+        with self.assertRaises(store.PdfError):
+            store._dispatch_rpc("upsert_item", {"doc": did, "fp": fp, "item": {"kind": "note", "comment": "old"}})
+        self.assertEqual(len(store.load_items(did)), 1)
+
+    def test_audit_reader_version_conflict_and_explicit_restore(self):
+        rpc = self.store._dispatch_rpc
+        did = self.doc_a["id"]
+        req = {"doc": did, "fp": self.doc_a["fp"]}
+        item = rpc("upsert_item", {**req, "item": {"kind": "note", "page": 1, "comment": "first"}})["item"]
+        req["expected_version"] = item["edit_version"]
+        patch = {**item, "comment": "updated"}
+        updated = rpc("upsert_item", {**req, "item": patch})["item"]
+        with self.assertRaises(self.store.PdfError):
+            rpc("delete_item", {**req, "id": item["id"]})
+        with self.assertRaises(self.store.PdfError):
+            rpc("upsert_item", {**req, "item": item})
+        req["expected_version"] = updated["edit_version"]
+        rpc("delete_item", {**req, "id": item["id"]})
+        with self.assertRaises(self.store.PdfError):
+            rpc("upsert_item", {**req, "item": updated})
+        rpc("upsert_item", {**req, "item": updated, "restore": True})
+        with self.assertRaises(self.store.PdfError):
+            rpc("upsert_item", {**req, "item": updated, "restore": True})
+        self.store.append_item(did, {"kind": "note", "page": 1, "comment": "other window"})
+        bundle = rpc("load_items", {"doc": did})
+        self.assertEqual({i["comment"] for i in bundle["items"]}, {"updated", "other window"})
+        self.assertEqual(bundle["sig"], rpc("poll_sigs", {"doc": did})["sig"])
+
+    def test_audit_replay_and_poll_content(self):
+        did = self.doc_a["id"]
+        token = "ho_" + os.urandom(32).hex()
+        one = self.store.tray_handoff(did, "A", request_token=token)
+        self.assertEqual(one, self.store.tray_handoff(did, "A", request_token=token))
+        with self.assertRaises(self.store.PdfError):
+            self.store.tray_handoff(did, "B", request_token=token)
+        self.store.ai_task_create(did, "mcp", prompt="A", anchor_page=1, idempotency_key="audit")
+        with self.assertRaises(self.store.PdfError):
+            self.store.ai_task_create(did, "mcp", prompt="B", anchor_page=1, idempotency_key="audit")
+        md = self.store.markdown_path(self.doc_a)
+        md.write_text("ABC")
+        old = md.stat()
+        with patch.object(self.store, "_open_ro", wraps=self.store._open_ro) as opened:
+            before = self.store._dispatch_rpc("poll_sigs", {"doc": did})
+            self.assertEqual(opened.call_count, 1)
+        self.assertEqual(len(before["activeTasks"]), 1)
+        md.write_text("XYZ")
+        os.utime(md, ns=(old.st_atime_ns, old.st_mtime_ns))
+        self.assertNotEqual(before["mdSig"], self.store._dispatch_rpc("poll_sigs", {"doc": did})["mdSig"])
 
     def test_tray_snapshot_consistency_during_selection_change(self) -> None:
         did = self.doc_a["id"]

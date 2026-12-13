@@ -1693,7 +1693,7 @@ async function refreshItems() {
   if (!S.doc) return;
   const { pdf, sig } = S;
   const r = await api('/api/doc', { doc: S.doc.id });
-  if (S.pdf !== pdf || S.sig !== sig) return;
+  if (S.pdf !== pdf || S.sig !== sig || r.doc?.fp !== S.loadedFp) return;
   S.items = r.items || [];
   S.itemsReady = true;
   S.sig = r.sig || '';
@@ -2139,25 +2139,27 @@ function reportMirrorStatus(result) {
   }
 }
 
-async function saveItem(item, imageBase64 = '') {
+let localMutation = 0;
+async function saveItem(item, imageBase64 = '', restore = false) {
   const pdf = S.pdf;
-  const payload = { doc: S.doc.id, item };
+  const payload = { doc: S.doc.id, fp: S.loadedFp, item, restore,
+    expected_version: item.edit_version ?? itemById(item.id)?.edit_version };
   if (imageBase64) payload.image_base64 = imageBase64;
   const r = await api('/api/annot/upsert', payload);
   if (S.pdf !== pdf) return null;
   reportMirrorStatus(r);
   upsertLocal(r.item);
-  if (r.sig) S.sig = r.sig;
+  S.sig = 'dirty:' + (++localMutation); // A local delta is not a snapshot of concurrent writes.
   return r.item;
 }
 
-async function removeItem(id) {
+async function removeItem(id, expected = itemById(id)?.edit_version) {
   const pdf = S.pdf;
-  const r = await api('/api/annot/delete', { doc: S.doc.id, id });
+  const r = await api('/api/annot/delete', { doc: S.doc.id, fp: S.loadedFp, id, expected_version: expected });
   if (S.pdf !== pdf) return null;
   reportMirrorStatus(r);
   removeLocal(id);
-  if (r.sig) S.sig = r.sig;
+  S.sig = 'dirty:' + (++localMutation); // A local delta is not a snapshot of concurrent writes.
   return r.item;
 }
 
@@ -2169,26 +2171,30 @@ async function applyHistory(entry, direction) {
     if (entry.type === 'create' || entry.type === 'delete') {
       const recreate = (entry.type === 'create') === forward;
       for (const it of entry.items) {
-        if (recreate) await saveItem(clone(it));
-        else await removeItem(it.id);
+        if (recreate) Object.assign(it, await saveItem(clone(it), '', true));
+        else await removeItem(it.id, it.edit_version);
         if (S.pdf !== pdf) return;
       }
     } else if (entry.type === 'update') {
-      await saveItem(clone(forward ? entry.after : entry.before));
+      const target = forward ? entry.after : entry.before;
+      const source = forward ? entry.before : entry.after;
+      Object.assign(target, await saveItem({ ...clone(target), edit_version: source.edit_version }));
     }
   } catch (err) {
     toast(err.message);
+    return false;
   }
-  if (S.pdf !== pdf) return;
+  if (S.pdf !== pdf) return false;
   closePopover(false);
   afterItemsChanged();
+  return true;
 }
 
 async function undo() {
   const e = undoStack.pop();
   if (!e) return toast(T().nothingUndo);
   const pdf = S.pdf;
-  await applyHistory(e, 'undo');
+  if (!await applyHistory(e, 'undo')) return;
   if (S.pdf !== pdf) return;
   redoStack.push(e);
   toast(T().undone);
@@ -2198,7 +2204,7 @@ async function redo() {
   const e = redoStack.pop();
   if (!e) return toast(T().nothingRedo);
   const pdf = S.pdf;
-  await applyHistory(e, 'redo');
+  if (!await applyHistory(e, 'redo')) return;
   if (S.pdf !== pdf) return;
   undoStack.push(e);
   toast(T().redone);
@@ -2264,14 +2270,14 @@ async function updateItem(id, patch) {
   }
 }
 
-async function deleteItems(ids) {
+async function deleteItems(ids, expectedVersion) {
   const pdf = S.pdf;
   const gone = [];
   for (const id of ids) {
     const it = itemById(id);
     if (!it) continue;
     try {
-      await removeItem(id);
+      await removeItem(id, expectedVersion ?? it.edit_version);
       gone.push(clone(it));
     } catch (err) {
       toast(err.message);
@@ -3307,10 +3313,11 @@ function commentKey(it) {
 function saveCommentDraft(it) {
   const key = commentKey(it);
   if (commentWrites.has(key)) return commentWrites.get(key);
-  const text = commentDrafts.get(key);
-  if (text === undefined) return true;
+  const draft = commentDrafts.get(key);
+  if (!draft) return true;
+  const { text, version } = draft;
   const current = itemById(it.id);
-  if (!current || current.comment !== it.comment) {
+  if (!current || current.edit_version !== version) {
     toast(S.lang === 'zh' ? '批注已变更，请核对后再保存' : 'Annotation changed. Review before saving.');
     return false;
   }
@@ -3318,8 +3325,13 @@ function saveCommentDraft(it) {
     toast(S.lang === 'zh' ? '笔记不能为空，请使用删除按钮' : 'Empty note. Use Delete to remove it.');
     return false;
   }
-  const write = updateItem(it.id, { comment: text }).then(saved => {
-    if (!saved || commentDrafts.get(key) !== text) return false;
+  const write = updateItem(it.id, { comment: text, edit_version: version }).then(saved => {
+    if (!saved) return false;
+    const pending = commentDrafts.get(key);
+    if (pending !== draft) {
+      if (pending && pending.version === version) pending.version = saved.edit_version;
+      return false;
+    }
     commentDrafts.delete(key);
     return true;
   }).finally(() => {
@@ -3337,8 +3349,8 @@ function mountComment(node, it, autoEdit = false) {
     placeholder: T().commentPlaceholder,
     zh: S.lang === 'zh',
     autoEdit,
-    draft: commentDrafts.get(key),
-    onInput: text => commentDrafts.set(key, text),
+    draft: commentDrafts.get(key)?.text,
+    onInput: text => commentDrafts.set(key, { text, version: commentDrafts.get(key)?.version ?? it.edit_version }),
     onCancel: () => commentDrafts.delete(key),
     onSave: () => S.doc && key === commentKey(it) ? saveCommentDraft(it) : false,
   });
@@ -3743,7 +3755,7 @@ async function exportNotes(format = 'markdown', open = 'typora') {
     if (format === 'annotated_pdf') {
       const name = String(r.path || '').split(/[/\\]/).pop() || 'annotated.pdf';
       const info = window.__pdfReaderM1.pdfExportInfo(r, options);
-      toast(T().exportPdfOk(name) + info, r.skipped_items ? 10000 : 4200);
+      toast(T().exportPdfOk(name) + info, (r.skipped_items || r.skipped_editions) ? 10000 : 4200);
     } else if (open === 'typora') {
       if (r.review_required) {
         if (window.__pdfReaderM1?.reviewNotes) window.__pdfReaderM1.reviewNotes();
@@ -4327,7 +4339,10 @@ async function poll() {
     const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
-      else if (r.uiVersion !== bootUi && !S.popId) {
+      else if (r.uiVersion !== bootUi && !S.popId && !areaDraft && !commentDrafts.size
+          && !window.__pdfReaderM1?.isKnowledgeOpen?.() && !window.__pdfReaderM1?.isNotesSplitOpen?.()) {
+        if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf || S.popId
+            || document.querySelector('dialog[open], textarea:focus, input:focus')) return;
         location.reload();
         return;
       }
@@ -4341,6 +4356,7 @@ async function poll() {
       await handleNavRequest(r.navRequest);
     }
     if (S.pdf !== pdf || (S.doc?.id || '') !== docId) return;
+    if (r.doc && r.doc.fp !== S.loadedFp) return;
     const wasPending = S.markdownPending;
     if (epoch === mirrorEpoch && S.sig === sig) {
       if (!r.markdown_revision && !S.markdownRevision && r.draftSig !== undefined

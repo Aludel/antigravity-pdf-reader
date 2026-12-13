@@ -99,6 +99,10 @@ export function choosePdfExport(name) {
 
 export function pdfExportInfo(result, options) {
   const parts = [tr(`${result.exported_items} items`, `已导出 ${result.exported_items} 条标记与笔记`)];
+  if (result.skipped_editions) {
+    parts.push(tr('Skipped items from other or unknown editions (' + result.skipped_editions + ')',
+      '已跳过 ' + result.skipped_editions + ' 条版本不符或来源不明的批注'));
+  }
   if (result.skipped_items) {
     const pages = result.skipped_pages.slice(0, 8).join(', ') + (result.skipped_pages.length > 8 ? '…' : '');
     parts.push(tr(`Skipped ${result.skipped_items} items on missing pages ${pages}`,
