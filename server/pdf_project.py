@@ -901,26 +901,83 @@ def _ensure_dirs_safe(pdir: Path) -> Path:
     return sdir
 
 
+def _log_delta(path: Path, entry: str) -> dict[str, Any]:
+    # Persist the append, not another copy of the entire book history.
+    _reject_symlink(path, "study log")
+    if not path.is_file():
+        raise PdfError("Study log missing.")
+    with path.open("rb") as f:
+        digest = hashlib.sha256()
+        for block in iter(lambda: f.read(65536), b""):
+            digest.update(block)
+        return {"offset": f.tell(), "prefix": digest.hexdigest(), "append": "\n" + entry}
+
+
+def _apply_log_delta(path: Path, delta: dict[str, Any]) -> None:
+    # An interrupted append can leave any byte prefix, even half a UTF-8 character.
+    offset = delta["offset"]
+    payload = delta["append"].encode()
+    _reject_symlink(path, "study log")
+    with path.open("r+b") as f:
+        digest = hashlib.sha256()
+        while f.tell() < offset:
+            block = f.read(min(65536, offset - f.tell()))
+            if not block:
+                raise PdfError("Study log shortened during save. Review the pending entry.")
+            digest.update(block)
+        existing = f.read(len(payload) + 1)
+        if digest.hexdigest() != delta["prefix"] or not payload.startswith(existing):
+            raise PdfError("Study log changed during save. Preserved both versions for review.")
+        if len(existing) < len(payload):
+            # Append only, never seek-write over an external editor's new text.
+            with path.open("ab") as out:
+                if not os.path.samestat(os.fstat(f.fileno()), os.fstat(out.fileno())) or out.tell() != offset + len(existing):
+                    raise PdfError("Study log changed during save.")
+                out.write(payload[len(existing):])
+                out.flush()
+                os.fsync(out.fileno())
+        if not os.path.samestat(path.stat(), os.fstat(f.fileno())):
+            raise PdfError("Study log replaced during save.")
+
+
 def _recover_pending_tx(pdir: Path, meta_file: Path, meta: dict[str, Any]) -> None:
-    """Roll forward an interrupted staged memory write recorded in `meta['pending']`."""
+    """Finish a staged write only if each target is original or already published."""
     pending = meta.get("pending")
     if not isinstance(pending, dict):
         return
     tgt = pending.get("target")
-    if tgt == "brief" and isinstance(pending.get("updated_brief"), str):
-        brief_file = _validate_project_child(pdir, "BOOK_BRIEF.md")
-        pdf_store.write_text_atomic(brief_file, pending["updated_brief"])
-    elif tgt == "log" and isinstance(pending.get("updated_log"), str):
+    if tgt == "brief":
+        brief = _validate_project_child(pdir, "BOOK_BRIEF.md")
+        current = _read_existing_for_write(brief, pdir)
+        if current != pending["updated_brief"]:
+            if hashlib.sha256(current.encode()).hexdigest() != pending.get("base_hash"):
+                raise PdfError("Book brief changed. Preserved both versions for review.")
+            pdf_store.write_text_atomic(brief, pending["updated_brief"])
+    elif tgt in ("log", "session"):
         log_file = _validate_project_child(pdir, "STUDY_LOG.md")
-        pdf_store.write_text_atomic(log_file, pending["updated_log"])
-    elif tgt == "session" and isinstance(pending.get("updated_log"), str) and isinstance(pending.get("session_doc"), str):
-        cname = str(pending.get("candidate_name") or "")
-        if cname:
+        if tgt == "session":
+            cname = pending["candidate_name"]
+            if not cname or Path(cname).name != cname or not cname.endswith(".md"):
+                raise PdfError("Invalid session name.")
             _ensure_dirs_safe(pdir)
             candidate = _validate_project_child(pdir, "sessions", cname)
-            pdf_store.write_text_atomic(candidate, pending["session_doc"])
-        log_file = _validate_project_child(pdir, "STUDY_LOG.md")
-        pdf_store.write_text_atomic(log_file, pending["updated_log"])
+            if candidate.exists():
+                if candidate.read_text("utf-8") != pending["session_doc"]:
+                    raise PdfError("Session changed. Preserved both versions for review.")
+            else:
+                pdf_store.write_text_atomic(candidate, pending["session_doc"])
+        if "delta" in pending:
+            _apply_log_delta(log_file, pending["delta"])
+        else:
+            # v3.3 journals stored the full target. Only a strict extension is safe.
+            current = _read_existing_for_write(log_file, pdir)
+            target = pending["updated_log"]
+            if current != target:
+                if not current.strip() or not target.startswith(current.rstrip() + "\n\n"):
+                    raise PdfError("Study log changed. Review the pending legacy entry.")
+                pdf_store.write_text_atomic(log_file, target)
+    else:
+        raise PdfError("Invalid pending book transaction.")
     if isinstance(pending.get("next_log_entries"), int):
         meta["log_entries"] = int(pending["next_log_entries"])
     if isinstance(pending.get("next_last_log_at"), str):
@@ -996,15 +1053,6 @@ def refresh_status_md(doc: dict[str, Any], *, only_if_exists: bool = False) -> P
         snap = build_status_snapshot_ro(fresh_doc)
         pdf_store.write_text_atomic(status_file, render_status_markdown(snap))
         return status_file
-
-
-def refresh_status_best_effort(doc: dict[str, Any] | None, *, ensure: bool = False) -> None:
-    """Non-fatal hook for store/knowledge mutations; always reloads committed state and logs failures."""
-    if not doc or not isinstance(doc, dict) or not doc.get("id"):
-        return
-    refresh_status_best_effort_by_id(
-        str(doc.get("id")), expected_fp=str(doc.get("fp") or "") or None, ensure=ensure
-    )
 
 
 def refresh_status_best_effort_by_id(
@@ -1212,23 +1260,16 @@ def write_project_memory(
             staged["pending"] = {
                 "target": "brief",
                 "updated_brief": updated_brief,
+                "base_hash": hashlib.sha256(prev_brief.encode()).hexdigest(),
                 "idem_key": idem_key,
                 "digest": digest,
                 "result": result,
             }
             pdf_store.write_json_atomic(meta_file, staged)
-            try:
-                pdf_store.write_text_atomic(brief_file, updated_brief)
-                _record_idempotency(meta, idem_key, digest, result)
-                pdf_store.write_json_atomic(meta_file, meta)
-            except BaseException:
-                _restore_best_effort(brief_file, prev_brief)
-                _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
-                raise
+            _recover_pending_tx(pdir, meta_file, staged)
 
         elif tgt == "log":
             log_file = _validate_project_child(pdir, "STUDY_LOG.md")
-            prev_log = _read_existing_for_write(log_file, pdir)
             entry = _format_log_entry(
                 entry_id=entry_id,
                 stamp=stamp,
@@ -1239,7 +1280,6 @@ def write_project_memory(
                 doc=fresh_doc,
                 concepts=concept_list,
             )
-            updated_log = (prev_log.rstrip() + "\n\n" + entry) if prev_log.strip() else entry
             next_entries = int(meta.get("log_entries") or 0) + 1
             sessions_cnt = len(_list_session_names_ro(pdir, raise_on_symlink=True))
             result = {
@@ -1256,7 +1296,7 @@ def write_project_memory(
             staged = dict(meta)
             staged["pending"] = {
                 "target": "log",
-                "updated_log": updated_log,
+                "delta": _log_delta(log_file, entry),
                 "next_log_entries": next_entries,
                 "next_last_log_at": stamp,
                 "idem_key": idem_key,
@@ -1264,16 +1304,7 @@ def write_project_memory(
                 "result": result,
             }
             pdf_store.write_json_atomic(meta_file, staged)
-            try:
-                pdf_store.write_text_atomic(log_file, updated_log)
-                meta["log_entries"] = next_entries
-                meta["last_log_at"] = stamp
-                _record_idempotency(meta, idem_key, digest, result)
-                pdf_store.write_json_atomic(meta_file, meta)
-            except BaseException:
-                _restore_best_effort(log_file, prev_log)
-                _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
-                raise
+            _recover_pending_tx(pdir, meta_file, staged)
 
         else:  # session (write-ahead journaled so crash rolls forward & in-process failure rolls back)
             sdir = _ensure_dirs_safe(pdir)
@@ -1307,7 +1338,6 @@ def write_project_memory(
             )
 
             log_file = _validate_project_child(pdir, "STUDY_LOG.md")
-            prev_log = _read_existing_for_write(log_file, pdir)
             summary_raw = next(
                 (ln.lstrip("#-* ").strip() for ln in body.splitlines() if ln.strip() and not ln.strip().startswith("---")),
                 "",
@@ -1326,7 +1356,6 @@ def write_project_memory(
                 doc=fresh_doc,
                 concepts=concept_list,
             )
-            updated_log = (prev_log.rstrip() + "\n\n" + entry) if prev_log.strip() else entry
 
             sessions_before = len(_list_session_names_ro(pdir, raise_on_symlink=True))
             next_entries = int(meta.get("log_entries") or 0) + 1
@@ -1343,13 +1372,13 @@ def write_project_memory(
             }
 
             # Stage full transaction in meta.json first (crash-recoverable roll-forward);
-            # then commit STUDY_LOG.md -> session card -> finalized meta.json (rolling back on error).
+            # Publish the session before appending its pointer, then finalize metadata.
             staged = dict(meta)
             staged["pending"] = {
                 "target": "session",
                 "candidate_name": candidate.name,
                 "session_doc": session_doc,
-                "updated_log": updated_log,
+                "delta": _log_delta(log_file, entry),
                 "next_log_entries": next_entries,
                 "next_last_log_at": stamp,
                 "idem_key": idem_key,
@@ -1358,15 +1387,12 @@ def write_project_memory(
             }
             pdf_store.write_json_atomic(meta_file, staged)
             try:
-                pdf_store.write_text_atomic(log_file, updated_log)
-                pdf_store.write_text_atomic(candidate, session_doc)
-                meta["log_entries"] = next_entries
-                meta["last_log_at"] = stamp
-                _record_idempotency(meta, idem_key, digest, result)
-                pdf_store.write_json_atomic(meta_file, meta)
+                _recover_pending_tx(pdir, meta_file, staged)
             except BaseException:
-                _restore_best_effort(log_file, prev_log)
-                _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
+                # Before card publication nothing else was touched. After publication
+                # keep the journal so a retry reuses this exact filename and entry.
+                if not candidate.exists():
+                    _restore_best_effort(meta_file, prev_meta_raw, is_json=True)
                 raise
 
         # Derived STATUS.md mirror refresh never fails an already-committed memory write.

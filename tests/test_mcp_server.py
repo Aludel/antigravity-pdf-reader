@@ -1874,7 +1874,7 @@ class TestMcpEndToEnd(unittest.TestCase):
         # Non-fatal refresh_status_best_effort logs error to stderr instead of swallowing silently.
         stderr_buf = io.StringIO()
         with patch.object(pdf_project, "refresh_status_md", side_effect=OSError("disk busy")), patch.object(sys, "stderr", stderr_buf):
-            pdf_project.refresh_status_best_effort(self.store.get_doc(evil_doc_id), ensure=False)
+            pdf_project.refresh_status_best_effort_by_id(evil_doc_id, ensure=False)
         self.assertIn("book project refresh failed", stderr_buf.getvalue())
 
         # 9. Stale captured doc snapshot does not overwrite newer SQLite metadata in STATUS.md.
@@ -3735,6 +3735,41 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                     stream.close()
             proc.terminate()
             proc.wait(timeout=5)
+
+    def test_audit_recovery_preserves_external_brief_and_deduplicates_cards(self):
+        import pdf_project as project
+        doc = self.doc_a
+        project.ensure_book_project(doc)
+        folder = project.project_dir_for(doc)
+        brief = folder / "BOOK_BRIEF.md"
+        brief.write_text("external edit")
+        meta = project._meta_file_for_slug(project.book_slug(doc))
+        with self.assertRaises(self.store.PdfError):
+            project._recover_pending_tx(folder, meta, {"pending": {"target": "brief", "updated_brief": "older draft"}})
+        self.assertEqual(brief.read_text(), "external edit")
+        real = self.store.write_json_atomic
+        def fail_final(path, data):
+            if path == meta and data.get("log_entries") and "pending" not in data:
+                raise OSError("interrupted metadata commit")
+            return real(path, data)
+        fields = dict(target="session", title="audit", content="saved once", idempotency_key="audit-session")
+        with patch.object(self.store, "write_json_atomic", side_effect=fail_final):
+            with self.assertRaises(OSError):
+                project.write_project_memory(doc, **fields)
+        self.assertTrue(project.write_project_memory(doc, **fields)["replayed"])
+        self.assertEqual(len(list((folder / "sessions").glob("*.md"))), 1)
+        log = folder / "STUDY_LOG.md"
+        self.assertEqual(log.read_text().count("Saved full session note"), 1)
+        delta = project._log_delta(log, "中文")
+        with log.open("ab") as f:
+            f.write(delta["append"].encode()[:2])
+        project._apply_log_delta(log, delta)
+        project._apply_log_delta(log, delta)
+        self.assertTrue(log.read_text().endswith("中文"))
+        log.write_text("external edit")
+        with self.assertRaises(self.store.PdfError):
+            project._apply_log_delta(log, delta)
+        self.assertEqual(log.read_text(), "external edit")
 
     def test_submission_replay_and_retry_after_tray_cleanup(self) -> None:
         doc = self.doc_a["id"]
