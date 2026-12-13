@@ -44,6 +44,8 @@
 
 [开发进度与验收说明](docs/PROGRESS.md) · [知识图谱使用与实现](docs/knowledge-map.md) · [单书项目工作区与跨会话记忆](docs/book-project.md)
 
+知识图谱支持图上手工连线：[AI 自测](docs/knowledge-mastery.md)与[AI 连线建议](docs/knowledge-links.md)按书分别开启，默认不调用模型；阅读和查看 AI 答案不会自动推进掌握度。
+
 ## ✨ 核心亮点
 
 - **纯上下文供给模式（彻底告别双聊天框遮挡）**：

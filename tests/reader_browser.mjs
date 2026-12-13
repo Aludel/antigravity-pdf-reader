@@ -1411,3 +1411,7 @@ assert batch["phase"] == "done", batch
   }
   rmSync(root, { recursive: true, force: true });
 }
+
+// Keep the optional assessment on the same serial acceptance path used by CI.
+execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });

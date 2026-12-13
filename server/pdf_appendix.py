@@ -13,7 +13,8 @@ RULE = (0.77, 0.83, 0.86)
 KINDS = {"highlight": "荧光笔", "comment": "文字批注", "area": "区域批注",
          "ai_note": "AI 批注", "qa": "问答", "note": "逐页笔记"}
 ORIGINS = {"concept": "概念", "author": "作者观点", "method": "方法", "supplement": "书外补充"}
-RELATIONS = {"requires": "后续知识", "applies": "应用", "related": "相关", "contrasts": "对比"}
+RELATIONS = {"requires": "{a} 是 {b} 的先修", "applies": "{b} 使用 {a}",
+             "related": "{a} 与 {b} 相关", "contrasts": "{a} 与 {b} 对比"}
 
 
 def _annotation_entries(selected):
@@ -40,9 +41,11 @@ def _knowledge_entries(nodes, edges):
     names = {node["id"]: node["name"] for node in nodes}
     connections = defaultdict(list)
     for edge in edges:
-        target = names[edge["target"]]
+        source, target = edge["source"], edge["target"]
         reason = f"  ·  {edge['reason']}" if edge["reason"] else ""
-        connections[edge["source"]].append(f"{RELATIONS[edge['relation']]}   {target}{reason}")
+        sentence = RELATIONS[edge["relation"]].format(a=names[source], b=names[target]) + reason
+        connections[source].append(sentence)
+        connections[target].append(sentence)
     for node in sorted(nodes, key=lambda n: (not n["page"], n["page"], n["name"])):
         parts = [node["name"]]
         if node["aliases"]:

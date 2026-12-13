@@ -1,10 +1,11 @@
 import { apiPost } from './api.js';
 import { tr } from './state.js';
 import { copyChatPrompt } from './tray.js';
+import { directedRelation, edgeTitle, relationSentence } from './knowledge-links.js';
 
 const key = name => name.trim().normalize('NFKC').toLowerCase();
 function linkKey(a, b, rel) {
-  if (['related', 'contrasts'].includes(rel) && a > b) [a, b] = [b, a];
+  if (!directedRelation(rel) && a > b) [a, b] = [b, a];
   return JSON.stringify([a, b, rel]);
 }
 
@@ -34,8 +35,6 @@ function review(job, container, { data, sync, change, active, el, button }, disc
   container.append(el('p', '', tr(
     `${bookCount} new concepts${suppCount ? ` · ${suppCount} external supplements` : ''} · ${edges.length} links · ${job.skipped} unreadable pages · ${job.rejected} rejected`,
     `${bookCount} 个新知识点${suppCount ? ` · ${suppCount} 个书外补充` : ''} · ${edges.length} 条关系 · 跳过 ${job.skipped} 页无文字页 · 过滤 ${job.rejected} 条无效建议`)));
-  const labels = { requires: tr('Prerequisite', '先修'), applies: tr('Application', '应用'),
-    related: tr('Related', '相关'), contrasts: tr('Contrast', '对比') };
   const checked = new Map();
   const available = () => new Set([...data.nodes, ...nodes.filter(n => checked.get(n).checked)].map(n => n.name));
   for (const entry of [...nodes, ...edges]) {
@@ -44,8 +43,9 @@ function review(job, container, { data, sync, change, active, el, button }, disc
     box.type = 'checkbox';
     box.checked = true;
     checked.set(entry, box);
-    const title = entry.name || `${entry.source} → ${entry.target} · ${labels[entry.relation]} · ${entry.weight}/3`;
+    const title = entry.name || `${edgeTitle(entry.relation, entry.source, entry.target)} · ${entry.weight}/3`;
     label.append(box, el('strong', '', title));
+    if (!entry.name) label.append(el('small', '', relationSentence(entry.relation, entry.source, entry.target)));
     if (entry.origin === 'supplement') {
       const tag = el('span', 'kg-origin-pill kg-supp-badge', tr('External supplement', '书外补充'));
       tag.dataset.origin = 'supplement';

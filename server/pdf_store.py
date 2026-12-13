@@ -3098,6 +3098,63 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         with contextlib.closing(_open_rw()) as conn:
             return pdf_index.request(conn, doc, p)
 
+    if method == "knowledge_mastery":
+        import pdf_mastery
+
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
+            raise PdfError("Document changed. Reopen the PDF.")
+        open_conn = _open_ro if p.get("op", "read") == "read" else _open_rw
+        with contextlib.closing(open_conn()) as conn:
+            if conn is None:
+                raise PdfError("Open the knowledge map before assessing.")
+            result = pdf_mastery.request(conn, doc, p, verify=_verified_book)
+        if result.get("changed"):
+            import pdf_project
+
+            pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc["fp"], ensure=False)
+        return result
+
+    if method == "knowledge_links":
+        # This RPC is called by the reader gateway, never exposed as an MCP tool.
+        import pdf_knowledge
+        import pdf_learning_budget
+        import pdf_link_suggestions
+
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
+            raise PdfError("Document changed. Reopen before linking concepts.")
+        scope = doc["id"], doc["fp"]
+        op = p.get("op")
+        if op in ("prepare", "reserve", "commit"):
+            pdf_link_suggestions.check_range(p.get("first"), p.get("last"), _resolve_doc_page_count(doc))
+        if op in ("budget", "prepare", "validate"):
+            with contextlib.ExitStack() as stack:
+                conn = _open_ro()
+                if op == "budget":
+                    return pdf_learning_budget.summary(stack.enter_context(contextlib.closing(conn)) if conn else None)
+                if conn is None:
+                    raise PdfError("Open the knowledge map first.")
+                stack.callback(conn.close)
+                conn.execute("BEGIN")
+                if op == "prepare":
+                    return pdf_link_suggestions.prepare(conn, scope, p)
+                return pdf_link_suggestions.validate(conn, scope, p)
+        if op == "reserve":
+            with contextlib.closing(_open_rw()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                pdf_link_suggestions._snapshot(conn, scope, p["node"], p["revision"])
+                return pdf_learning_budget.reserve(conn)
+        if op == "commit":
+            with contextlib.closing(_open_rw()) as conn:
+                result = pdf_knowledge.request(
+                    conn, *scope, {**p, "op": "commit_link_suggestions"}, suggestions=True)
+            import pdf_project
+
+            pdf_project.refresh_status_best_effort_by_id(scope[0], expected_fp=scope[1], ensure=True)
+            return result
+        raise PdfError("Unknown connection suggestion action.")
+
     if method == "knowledge":
         import pdf_knowledge
         doc = _require_doc(str(p.get("doc") or ""))
