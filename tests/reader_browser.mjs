@@ -1484,6 +1484,7 @@ assert batch["phase"] == "done", batch
 }
 
 // Keep focused scenarios on the same serial acceptance path used by CI.
+execFileSync(process.execPath, ['tests/reader_chat_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/outline_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_graph_review_browser.mjs'], { stdio: 'inherit' });

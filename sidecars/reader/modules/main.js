@@ -4,7 +4,7 @@
  * and exposes offline KaTeX + dual-mode editor helpers on `window.__pdfReaderM1`.
  */
 
-import { emit } from './bus.js';
+import { emit, on } from './bus.js';
 import { M1State, setDoc, setPage, setLang, setActiveTasks, tr } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
@@ -22,6 +22,56 @@ import {
   onItemsChanged,
   onMdSigChanged,
 } from './notes-split.js';
+
+let readerChat;
+function initChatLauncher() {
+  const launch = document.getElementById('reader-chat-open');
+  if (!launch || !window.__pdfReaderLoadChat) return;
+  launch.closest('.viewer-shell').classList.toggle('has-host-ask', !window.__PDF_READER_STANDALONE__);
+  const refresh = () => {
+    const selection = document.getElementById('sel-chat');
+    if (selection) {
+      selection.hidden = !M1State.doc?.fp;
+      selection.querySelector('span').textContent = tr('Chat here', '就地对话');
+      selection.title = tr('Chat beside this selection', '在选中文字旁对话');
+    }
+    if (!readerChat) {
+      launch.hidden = !M1State.doc?.fp;
+      document.getElementById('reader-chat-label').textContent = tr('Chat', '对话');
+    }
+  };
+  on('state:doc', refresh);
+  on('state:lang', refresh);
+  refresh();
+  launch.onclick = () => void openReaderChat();
+}
+
+let chatLoading;
+async function openReaderChat(selection) {
+  const doc = M1State.doc;
+  if (!doc?.fp || !window.__pdfReaderLoadChat || chatLoading
+      || document.querySelector('dialog:modal, .modal:not(.hidden)')) return false;
+  if (!readerChat) {
+    const launch = document.getElementById('reader-chat-open');
+    const select = document.getElementById('sel-chat');
+    launch.disabled = select.disabled = true;
+    try {
+      chatLoading = window.__pdfReaderLoadChat();
+      const module = await chatLoading;
+      module.initReaderChat();
+      readerChat = module;
+    } catch {
+      window.__pdfReaderBridge?.toast(tr('Could not open chat. Try again.', '无法打开对话，请重试。'));
+    } finally {
+      chatLoading = null;
+      launch.disabled = select.disabled = false;
+    }
+  }
+  if (!readerChat || M1State.doc?.id !== doc.id || M1State.doc?.fp !== doc.fp
+      || document.querySelector('dialog:modal, .modal:not(.hidden)')) return false;
+  readerChat.openReaderChat(selection);
+  return true;
+}
 
 let knowledge;
 let openRequest = 0;
@@ -71,6 +121,7 @@ export function initM1() {
   initTray();
   initAiAnnot();
   initQuestion();
+  initChatLauncher();
   initNotesSplit();
 
   const bridge = window.__pdfReaderBridge;
@@ -89,7 +140,11 @@ export function initM1() {
     resolveAgentBrand,
     addToTray,
     openAnnotationQuestion,
+    openReaderChat,
+    positionReaderChat: () => readerChat?.schedulePosition(),
+    readerChatInUse: () => readerChat?.readerChatInUse() || false,
     refreshQuestionDestinations() {
+      readerChat?.syncReaderChat();
       renderChatAction();
       renderQuestionDestination();
     },

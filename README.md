@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Local <code>pdf.js</code> reading workbench &amp; 18-tool MCP server for <em>Google Antigravity</em>, <em>Claude Desktop</em>, <em>DeepSeek Harness</em>, and <em>ChatGPT</em> — distraction-free reading, precise context supply, button-first knowledge maps, and durable local notes.</strong>
+  <strong>Local <code>pdf.js</code> reading workbench &amp; host Agent chat (19 tools in the full source server) for <em>Google Antigravity</em>, <em>Claude Desktop</em>, <em>DeepSeek Harness</em>, and <em>ChatGPT</em> — distraction-free reading, precise context supply, button-first knowledge maps, and durable local notes.</strong>
 </p>
 
 <p align="center">
@@ -30,13 +30,13 @@
 
 ## Why PDF Reader
 
-Most AI PDF plugins embed a cramped second chat box on top of the document, duplicate model settings, and leave answers stranded inside ephemeral threads. **PDF Reader** takes the opposite approach:
+Read the PDF and ask your existing Agent without configuring another model. Choose whether an answer belongs in the conversation or beside the source passage.
 
-- **Pure Context Supply, Zero Duplicate Chat Box**: Keep using your host's native chat composer (`Ask anything`, Claude Desktop, or `dsh`) with full model switching, voice, `/` commands, `@` mentions, and streaming stop. The viewer reserves a 96px bottom safe area so the last page is never covered.
+- **Chat where you read**: Open the compact **Chat** pane over the PDF, collapse it while reading, and reopen it for replies. Your host’s native chat and model controls remain available.
 - **Explicit, Auditable Context Sharing**: Selecting text or collecting crops in the tray stays strictly local until you confirm sending. Nothing is silently streamed to a model, and your original PDF file is never modified.
 - **Built for Long-Form Technical & Academic Study**: Dual-column reordering, header/footer denoising, printed book page offsets, offline KaTeX math rendering, local macOS Vision OCR, per-book knowledge maps, and persistent book project workspaces turn reading into durable knowledge.
 - **Local-First & Zero npm Dependencies**: Runs on built-in Node.js APIs plus a single Python standard-library + PyMuPDF storage kernel (`server/pdf_store.py`).
-- **Supports AI annotation**.
+- **Agent annotations**: Save an answer as a reader annotation anchored to the selected text or crop. Export a separate annotated copy to share it; the original PDF stays unchanged.
 ---
 
 ## Core Workflows
@@ -55,7 +55,10 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
    - The annotation indicator pulses only once the agent reports that it has started generating.
 2. **Add to Chat (`+ Add to chat`)** — Collect text snippets and up to **8 crops across multiple pages** in the capture tray, write one question, review the item count and destination, and **Send to chat** (or **Copy question**).
    - Answers stay in the chat thread—even for a single item—without creating side notes or injecting image thumbnails into an unsent composer.
-   - Keep task/handoff references private: anyone with the reference and PDF Reader MCP access can retrieve the frozen snapshot for up to 24 hours. Only an annotation task can write back to the reader.
+   - Keep task/handoff references private: anyone with the reference and PDF Reader MCP access can retrieve the frozen snapshot for up to 24 hours. Only an annotation task can save a reader annotation.
+   - **Chat over the PDF** (current source): use **Chat** at the lower right for a question or follow-up. Only the question is shared by default. Optionally add the current page’s text layer (up to 4,000 characters) and review the exact excerpt first. No automatic OCR, page image, previous transcript, or note is attached.
+   - Any Agent with the reply tool can participate. Use a private conversation whose MCP server shares this reader’s local notes library. A host with an active conversation ID and `sendMessage` supports direct handoff; otherwise, copy the instruction into the **same** MCP-connected conversation. Anyone with the instruction and MCP access can submit one answer within 15 minutes via `pdf_chat_reply`. If the tool is unavailable, read the answer in the host. Keep the reader open: 90 seconds without a live connection closes the reply window. **Stop waiting** cannot recall a sent message.
+   - The [pane](docs/reader-conversation.md) shows the most recent 20 turns in memory only. Reloading or switching PDF edition or connected conversation clears this local view, not the host’s own chat. The tray still sends collected materials to the native chat.
 
 ### 2. Focused Reading, 4-Color Annotations, Split Writing & Complete Export
 
@@ -101,7 +104,7 @@ Opening or importing any PDF automatically provisions a dedicated workspace at `
 | **ChatGPT** | Local reader sharing explicitly confirmed text and crops | Private OpenAI Secure MCP Tunnel (annotation writeback & graph review) | [ChatGPT Setup Guide](integrations/chatgpt/README.md) |
 
 > **Release vs. Source Version**
-> Prebuilt **v2.0.0** packages (`.mcpb` / `.zip` on [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)) include **14 MCP tools** and predate the multi-capture tray, host annotation tasks, SQLite store, offline KaTeX, split notes, and knowledge map. The **current source** documented here provides **18 MCP tools**. Install the reader and MCP server from the same revision, and back up `~/Documents/PDF Notes` (including `.pdfnotes/`) before switching builds across SQLite schema versions (`TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py)).
+> Prebuilt **v2.0.0** packages (`.mcpb` / `.zip` on [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)) include **14 MCP tools** and predate the multi-capture tray, host annotation tasks, SQLite store, offline KaTeX, split notes, and knowledge map. The **current source** documented here provides **19 MCP tools** in the full server and **4** in the private ChatGPT connector. Install the reader and MCP server from the same revision, and back up `~/Documents/PDF Notes` (including `.pdfnotes/`) before switching builds across SQLite schema versions (`TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py)).
 
 **Upgrading the standalone reader:** Save edits and finish or cancel tasks in old browser tabs before updating. Reopen the PDF through your updated agent rather than reusing a bookmarked localhost URL. A compatible reader may use a new port while an older one is still running; the update does not terminate that process or delete notes. Without a connected host, run `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'` (use `python3 server/mcp_server.py` in a source checkout).
 
@@ -164,7 +167,7 @@ The knowledge-map interface loads on first use, not on PDF open. Turn off **Know
 
 ---
 
-## MCP Tools Reference (`pdf_reader_mcp` — 18 Tools)
+## MCP Tools Reference (`pdf_reader_mcp` — 19 Tools)
 
 | Tool | Safety Hint | Description |
 | :--- | :--- | :--- |
@@ -182,6 +185,7 @@ The knowledge-map interface loads on first use, not on PDF open. Turn off **Know
 | `pdf_add_note` | Write (Append) | Append a text highlight (`quote`), area capture note (`bbox`), page note, or complete an authorized `source_task_id` annotation (up to 20,000 characters) and stage Markdown drafts. |
 | `pdf_edit_note` | Destructive | Update a plugin note's comment/color or permanently delete it (native `pdf_*` annotations are read-only and protected). |
 | `pdf_export_notes` | Destructive (Overwrite) | Export working Markdown drafts or custom-path Markdown (with automatic relative image-path rewriting), open in Typora/Finder, or create a separate annotated PDF copy (never overwrites the source PDF). |
+| `pdf_chat_reply` | Write (Non-destructive) | Return one answer to the in-page conversation using a reader-issued token. Cannot read a selection or save an annotation. |
 | `pdf_graph_batch` | Write (Non-destructive) | Use a reader-issued token for indexed book batches or one card (links or self-check). Stage proposals only; the reader reviews and accepts them. |
 | `pdf_knowledge_read` | Read-Only | Inspect a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
 | `pdf_memory_read` | Read-Only | Inspect a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) and live plugin progress without creating or modifying files. |
@@ -194,7 +198,7 @@ The knowledge-map interface loads on first use, not on PDF open. Turn off **Know
 ```text
 plugin.json / manifest.json / package.json   Host manifests (Antigravity, Claude Desktop .mcpb, dsh)
 bin/mcp-launcher.mjs & bin/install.sh        Cross-platform Python/uv auto-discovery launcher & unified installer
-server/mcp_server.py & chatgpt_mcp.py        18-tool FastMCP server & ChatGPT private tunnel server
+server/mcp_server.py & chatgpt_mcp.py        19-tool FastMCP server & 4-tool ChatGPT private connector
 server/pdf_store.py & pdf_db.py              Pure-stdlib storage kernel, SQLite store, Markdown merge & stdio RPC
 server/pdf_layout.py & pdf_ocr_mac.py        Dual-column reorder, BM25 search, native annotations & macOS Vision OCR
 server/pdf_export.py & pdf_appendix.py       Single-file annotated PDF copy, printable summary & knowledge cards

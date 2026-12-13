@@ -1086,6 +1086,7 @@ eventBus.on('pagechanging', ({ pageNumber }) => {
 });
 
 eventBus.on('scalechanging', ({ scale, presetValue }) => {
+  window.__pdfReaderM1?.positionReaderChat?.();
   updateZoomLabel(scale, presetValue);
   if (!presetValue && S.zoomMode === 'custom' && Number.isFinite(scale) && scale >= 0.1 && scale <= 10) {
     S.customScale = Math.round(scale * 10000) / 10000;
@@ -1093,6 +1094,7 @@ eventBus.on('scalechanging', ({ scale, presetValue }) => {
 });
 
 eventBus.on('rotationchanging', () => {
+  window.__pdfReaderM1?.positionReaderChat?.();
   closePopover(true);
   hideSelToolbar();
   hideLinkPeek();
@@ -1269,7 +1271,14 @@ function tuckBar() {
 }
 
 container.addEventListener('scroll', () => {
-  hideSelToolbar();
+  const bar = $('sel-toolbar');
+  if (!$('sel-chat').hidden && !bar.classList.contains('hidden') && !lastFollowupItem && selectionInViewer()) {
+    const anchor = selectionAnchor();
+    if (anchor) placeFloating(bar, anchor);
+    else hideSelToolbar();
+  } else {
+    hideSelToolbar();
+  }
   hideLinkPeek();
   if (areaDraft && !pendingAreaCrop) cancelAreaDraft();
   if (container.scrollTop < 40) showBar();
@@ -3098,7 +3107,7 @@ function placeFloating(node, anchor) {
   const h = node.offsetHeight;
   let x = anchor.x - st.left - w / 2;
   let y = anchor.top - st.top - h - 8;
-  const minTop = 8;
+  const minTop = 8 + (node.id === 'sel-toolbar' ? $('capture-tray').offsetHeight : 0);
   if (y < minTop) y = anchor.bottom - st.top + 8;
   y = clamp(y, minTop, Math.max(minTop, st.height - h - 8));
   x = clamp(x, 6, Math.max(6, st.width - w - 6));
@@ -3109,11 +3118,16 @@ function placeFloating(node, anchor) {
 function selectionAnchor() {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const rects = [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width > 1 && r.height > 1 && r.height < 140);
+  const box = viewerShell.getBoundingClientRect();
+  const top = box.top + $('capture-tray').offsetHeight;
+  const rects = [...sel.getRangeAt(0).getClientRects()].filter(r =>
+    r.width > 1 && r.height > 1 && r.height < 140
+    && r.bottom > top && r.top < box.bottom && r.right > box.left && r.left < box.right);
   if (!rects.length) return null;
-  const left = Math.min(...rects.map((r) => r.left));
-  const right = Math.max(...rects.map((r) => r.right));
-  return { x: (left + right) / 2, top: Math.min(...rects.map((r) => r.top)), bottom: Math.max(...rects.map((r) => r.bottom)) };
+  const left = Math.max(box.left, Math.min(...rects.map(r => r.left)));
+  const right = Math.min(box.right, Math.max(...rects.map(r => r.right)));
+  return { x: (left + right) / 2, top: Math.max(top, Math.min(...rects.map(r => r.top))),
+    bottom: Math.min(box.bottom, Math.max(...rects.map(r => r.bottom))) };
 }
 
 function selectionInViewer() {
@@ -3502,6 +3516,22 @@ $('sel-toolbar').addEventListener('click', async (e) => {
   const parts = captureSelection();
   if (!parts.length) return hideSelToolbar();
   const q = mergeParts(parts);
+  if (act === 'chat') {
+    // Selection stays untouched until the reader can open a pane. The copy
+    // of these coordinates follows the PDF even when PDF.js re-renders text.
+    const sel = window.getSelection();
+    const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
+    const selection = {
+      parts: parts.map(({ page, quote, rects }) => ({ page, quote, rects })),
+      range: range?.cloneRange(),
+    };
+    if (await window.__pdfReaderM1?.openReaderChat?.(selection)) {
+      // Keep a newer selection made while the optional module was loading.
+      if (sel?.rangeCount && sel.getRangeAt(0) === range) sel.removeAllRanges();
+      hideSelToolbar();
+    }
+    return;
+  }
   if (act === 'copy') {
     copyText(q.quote);
     window.getSelection()?.removeAllRanges();
@@ -3764,6 +3794,14 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 
 // pointer interaction with the pages
+let selectionDragging = false;
+container.addEventListener('pointerdown', e => { selectionDragging = e.pointerType !== 'touch' && e.button === 0; });
+for (const event of ['pointerup', 'pointercancel']) {
+  window.addEventListener(event, () => { selectionDragging = false; }, true);
+}
+// Prevent the selection toolbar from blurring a native touch selection before
+// the button can capture it. Click still explicitly opens the composer.
+$('sel-chat').addEventListener('pointerdown', e => e.preventDefault());
 container.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || S.areaMode || e.altKey) return;
   setTimeout(() => {
@@ -3870,6 +3908,11 @@ document.addEventListener('selectionchange', () => {
   selReportTimer = setTimeout(() => {
     const sel = window.getSelection();
     if ((!sel || sel.isCollapsed) && !lastFollowupItem) hideSelToolbar();
+    // Native touch selection handles and keyboard selection may create or
+    // extend a range without a pointer-up on the viewer.
+    else if (!$('sel-chat').hidden && !selectionDragging && !S.areaMode && !S.pen
+        && !lastFollowupItem && !document.activeElement?.closest('#reader-chat')
+        && selectionInViewer() && !document.querySelector('dialog:modal')) showSelToolbar();
     reportState();
   }, 250);
 });
@@ -4654,7 +4697,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.keyCode === 229) return;
+  if (e.isComposing || e.keyCode === 229 || e.target?.closest?.('#reader-chat, #reader-chat-open')) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
   const inField = Boolean(e.target?.closest?.('input, select, textarea, [contenteditable]'));
@@ -4736,7 +4779,7 @@ window.addEventListener('keydown', (e) => {
     else undo();
     return;
   }
-  if (inField || mod || e.altKey || !S.pdf) return;
+  if (inField || mod || e.altKey || e.shiftKey || !S.pdf) return;
   if (e.key === 'ArrowLeft') {
     stop();
     pdfViewer.previousPage();
@@ -4977,6 +5020,7 @@ async function poll() {
       if (!bootUi) bootUi = r.uiVersion;
       else if (r.uiVersion !== bootUi && !S.popId && !areaDraft && !pendingAreaCrop && !areaDrag && !commentDrafts.size
           && !document.querySelector('dialog:modal')
+          && !window.__pdfReaderM1?.readerChatInUse?.()
           && !window.__pdfReaderM1?.isKnowledgeOpen?.() && !window.__pdfReaderM1?.isNotesSplitOpen?.()) {
         if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf || S.popId
             || document.querySelector('dialog[open], textarea:focus, input:focus')) return;
@@ -5051,6 +5095,18 @@ async function boot() {
       const content = await source.getTextContent();
       if (S.pdf !== pdf) throw new Error('Document changed');
       return content.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : '')).join('');
+    },
+    chatSelectionRect(page, rects) {
+      const div = pageView(page)?.div;
+      if (!div?.isConnected || !rects?.length) return null;
+      const p = div.getBoundingClientRect();
+      const display = rects.map(displayedRect);
+      return {
+        left: p.left + p.width * Math.min(...display.map(r => r[0])),
+        top: p.top + p.height * Math.min(...display.map(r => r[1])),
+        right: p.left + p.width * Math.max(...display.map(r => r[0] + r[2])),
+        bottom: p.top + p.height * Math.max(...display.map(r => r[1] + r[3])),
+      };
     },
     locateEvidence({ page, quote, bbox }) { return handleNavRequest({ page, quote, bbox }); },
     get typora() { return S.typora; },

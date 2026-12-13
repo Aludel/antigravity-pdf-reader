@@ -176,6 +176,38 @@
           <div id="viewer" class="pdfViewer"></div>
         </div>
 
+        <button id="reader-chat-open" type="button" aria-controls="reader-chat" aria-expanded="false" hidden>
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 13.5a5 5 0 0 1-5 5H9L4 22v-5a5 5 0 0 1-2-4V8a5 5 0 0 1 5-5h8.5a5 5 0 0 1 5 5Z"/><path d="M7 9h9m-9 4h5"/></svg>
+          <span id="reader-chat-label">Chat</span>
+          <i class="reader-chat-light" aria-hidden="true" hidden></i>
+        </button>
+        <section id="reader-chat" aria-labelledby="reader-chat-title" hidden>
+          <header>
+            <h2 id="reader-chat-title"></h2>
+            <i id="reader-chat-light" class="reader-chat-light" aria-hidden="true" hidden></i>
+            <button id="reader-chat-clear" type="button" class="tbtn"></button>
+            <button id="reader-chat-collapse" type="button" class="icon-btn">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
+            </button>
+          </header>
+          <div id="reader-chat-scroll">
+            <div id="reader-chat-empty">
+              <strong id="reader-chat-welcome"></strong>
+              <p id="reader-chat-help"></p>
+            </div>
+            <div id="reader-chat-log" role="log" aria-live="polite" aria-labelledby="reader-chat-title"></div>
+          </div>
+          <p id="reader-chat-status" role="status" hidden></p>
+          <div id="reader-chat-compose">
+            <textarea id="reader-chat-question" rows="2" maxlength="4000" dir="auto" autocomplete="off" spellcheck="false"></textarea>
+            <div>
+              <button id="reader-chat-page" type="button" aria-pressed="false"></button>
+              <button id="reader-chat-send" type="button" class="primary-btn small"></button>
+              <button id="reader-chat-stop" type="button" class="tbtn" hidden></button>
+            </div>
+          </div>
+        </section>
+
         <!-- Question materials are not shared until the reader confirms sending. -->
         <section id="capture-tray" class="capture-tray tray-empty" aria-labelledby="tray-heading">
           <div class="tray-intro">
@@ -268,6 +300,9 @@
             <span class="sep"></span>
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
             <button type="button" class="tbtn strong" data-act="annotate" id="sel-annotate" title="Answer as an annotation at this selection"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Ask &amp; annotate</span></button>
+            <button type="button" class="tbtn" data-act="chat" id="sel-chat" aria-controls="reader-chat" hidden>
+              <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-11 7l-6 2 2-6a8 8 0 1 1 15-3Z"/><path d="M9 10h7m-7 3h4"/></svg><span>Chat here</span>
+            </button>
             <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect this selection for a chat question">＋ Add to chat</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
           </div>
@@ -439,6 +474,7 @@
       <dialog id="handoff-review" class="question-dialog handoff-dialog" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
         <h2 id="handoff-title"></h2>
         <p id="handoff-target" class="handoff-target"></p>
+        <pre id="reader-chat-preview" dir="auto" hidden></pre>
         <p id="handoff-warning" class="handoff-warning"></p>
         <form method="dialog">
           <button id="handoff-cancel" class="tbtn" value="cancel" autofocus>Cancel</button>
