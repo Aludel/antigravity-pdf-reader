@@ -87,7 +87,7 @@ test('overlapping final retries and lost acknowledgements commit the same PDF on
   assert.deepEqual(readdirSync(runDir), []);
 });
 
-async function checkCaptureEnvelopes(url, headers, doc, notesDir, runDir) {
+async function checkCaptureEnvelopes(url, headers, { id: doc, fp }, notesDir, runDir) {
   const MiB = 1024 * 1024;
   // Keep saved PNGs at the store's 12 MiB limit. Legal whitespace in the
   // envelope pushes those requests over the old blanket 20 MiB HTTP cap.
@@ -97,7 +97,7 @@ async function checkCaptureEnvelopes(url, headers, doc, notesDir, runDir) {
     const image = 'data:image/png;base64,' + png.toString('base64');
     const area = { kind: 'area', page: 1, image_data_url: image };
     const payload = path === '/api/state' ? { doc, active_context: area }
-      : path === '/api/annot/upsert' ? { doc, item: area } : { doc, ...area };
+      : path === '/api/annot/upsert' ? { doc, fp, item: area } : { doc, fp, ...area };
     const res = await fetch(url + path, {
       method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload).padEnd(20 * MiB + 1),
@@ -638,7 +638,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     });
     assert.equal(JSON.parse(verified.body).ok, true);
     assert.equal(existsSync(myWrite.draft_path), false);
-    await checkCaptureEnvelopes(url, headers, doc.id, notesDir, runDir);
+    await checkCaptureEnvelopes(url, headers, doc, notesDir, runDir);
     await checkUploadLifecycle(port, headers, pdfPath, runDir);
     const stopped = once(child, 'exit');
     child.kill('SIGTERM');
