@@ -28,13 +28,14 @@
 
 ---
 
-## 🌐 一套代码，三大宿主原生适配
+## 🌐 阅读器与宿主适配
 
 | 宿主平台 | 可视化阅读器体验 | MCP 与 Skill 集成方式 | 一键安装方式 |
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | 右侧内嵌原生面板（`sidecar://pdf-reader/reader/`），底部预留 `96px` 安全区 | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` 或解压 `pdf-reader-v2.0.0.zip` |
 | **Claude Desktop** *(及 Claude Code)* | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 原生 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击安装 `pdf-reader-v2.0.0.mcpb` 或运行 `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client`（`cordis.patch.yml`）+ `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
+| **ChatGPT** | 本地阅读器，按勾选分享截图和选文 | 私有 Secure MCP Tunnel，支持批注回写和全书建图 | [连接指南](integrations/chatgpt/README.md) |
 
 ---
 

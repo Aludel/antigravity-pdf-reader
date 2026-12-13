@@ -231,7 +231,7 @@ export function renderTray() {
   if (copy) {
     copy.disabled = launching || busy || !selectedCount;
     copy.textContent = tr(`Copy question (${selectedCount})`, `复制提问指令 (${selectedCount})`);
-    copy.title = tr('Paste into a host with PDF Reader MCP. Expires in 24 hours.', '粘贴到支持 PDF Reader MCP 的对话中，24 小时有效。');
+    copy.title = tr('Paste into ChatGPT or another host connected to PDF Reader MCP. Valid for 24 hours.', '粘贴到已连接 PDF Reader 的 ChatGPT 或其他 MCP 对话中，24 小时有效。');
   }
   if (btnChat) {
     btnChat.classList.toggle('hidden', !currentChat());
