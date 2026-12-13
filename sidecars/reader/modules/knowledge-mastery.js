@@ -100,14 +100,14 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
           attempt, context, generation, answer: reviewed, own_answer: true, practice: practiceOnly && practice,
         });
         if (!ready.token) return ready; // identical, previously evaluated answer
-        // The message itself contains the learner's answer. A delayed token
-        // response must not bypass cancellation or an intervening opt-out.
+        // Avoid sending a known-revoked token. This status can become stale in
+        // transit, so the handoff contains only the token, never the answer.
         const approved = await request('read', { attempt });
         if (approved.settings.generation !== generation || approved.preview?.context !== context
             || approved.assessment?.id !== attempt || approved.assessment.status !== 'pending') {
           throw new Error(tr('Self-check changed. Review it again.', '自测已变化，请重新核对。'));
         }
-        delivery = await deliverCard(chat, ready.token, valid, reviewed);
+        delivery = await deliverCard(chat, ready.token, valid, 'mastery');
         answer = '';
         own = practice = false;
         return approved;
@@ -202,8 +202,8 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     const chat = currentChat();
     const recipient = chat ? tr('Current Agent: ', '当前 Agent：') + chat.id + ' · ' : '';
     body.append(control('p', 'kg-mastery-destination', recipient + tr(
-      'Send or copy your answer and a 15-minute token for this question and the excerpts below. Uses one reader attempt. You confirm progress.',
-      '发送或复制将包含你的答案，以及仅限下列题目和原文的 15 分钟令牌。占用一次阅读器额度，进度由你确认。',
+      'Send or copy a 15-minute token. It lets the Agent retrieve your answer, this question and the excerpts below while this check is active. Uses one reader attempt. You confirm progress.',
+      '发送或复制一枚 15 分钟令牌。自测有效期间，Agent 可凭它读取你的答案、题目和下列原文。占用一次阅读器额度，进度由你确认。',
     )));
     for (const source of preview.sources) {
       const item = control('blockquote', 'kg-mastery-source');

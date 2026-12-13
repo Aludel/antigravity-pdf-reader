@@ -139,7 +139,7 @@ book.save(sys.argv[1])
   await phoneStar.locator('.kg-star-svg').tap();
   await narrow.locator('.kg-editor[open]').waitFor();
   assert.equal(await narrow.locator('.kg-edit-form [name=name]').inputValue(), names[1]);
-  await narrow.locator('.kg-editor-footer .kg-ghost-btn').tap();
+  await narrow.locator('.kg-editor-footer').getByRole('button', { name: 'Close', exact: true }).tap();
   assert.equal(await phoneLabel.isVisible(), true);
   assert.equal(await narrow.locator('.kg-graph.kg-has-hover').count(), 0, 'tap must not create a stuck mouse preview');
   console.log('Star name modes and direct-neighbor preview browser acceptance passed');

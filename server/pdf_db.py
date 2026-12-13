@@ -673,6 +673,10 @@ def read_all_ocr_pages_ro(conn: sqlite3.Connection, doc_id: str) -> tuple[int, s
     return ver, fp, lang, pages
 
 
+def ocr_mirror_pending_ro(conn: sqlite3.Connection, doc_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM ocr_mirror_pending WHERE doc_id=?", (doc_id,)).fetchone() is not None
+
+
 def list_pending_ocr_mirrors_ro(conn: sqlite3.Connection) -> list[tuple[str, int]]:
     rows = conn.execute(
         "SELECT doc_id, target_version FROM ocr_mirror_pending ORDER BY updated_at ASC"
@@ -1731,10 +1735,7 @@ def ai_task_update_stage_rw(
             )
         db_now = _db_epoch_now_tx(conn)
         if task["execution_mode"] == "direct":
-            if task["owner_id"]:
-                if not owner_id or task["owner_id"] != owner_id:
-                    raise PdfError(f"AI task '{task_id}' owner mismatch")
-            elif not owner_id:
+            if not owner_id or task["owner_id"] != owner_id:
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
             if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
                 raise PdfError(f"AI task '{task_id}' lease has expired")
@@ -1817,10 +1818,10 @@ def ai_task_fail_rw(
             conn.execute("COMMIT")
             return task, True
         if task["execution_mode"] == "direct":
-            if task["owner_id"]:
-                if not owner_id or task["owner_id"] != owner_id:
-                    raise PdfError(f"AI task '{task_id}' owner mismatch")
-            elif not owner_id:
+            # A destination can fail before the provider claim. Only that
+            # terminal failure is allowed without an assigned task owner.
+            preclaim = task["owner_id"] is None and task["status"] == "queued"
+            if not owner_id or (not preclaim and task["owner_id"] != owner_id):
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
         conn.execute(
             "UPDATE ai_tasks SET status = 'error', error_msg = ?, result_text = ?, updated_at = ? WHERE id = ?",
@@ -1931,10 +1932,7 @@ def ai_task_complete_rw(
 
         db_now = _db_epoch_now_tx(conn)
         if task["execution_mode"] == "direct":
-            if task["owner_id"]:
-                if not owner_id or task["owner_id"] != owner_id:
-                    raise PdfError(f"AI task '{task_id}' owner mismatch")
-            elif not owner_id:
+            if not owner_id or task["owner_id"] != owner_id:
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
             if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
                 raise PdfError(f"AI task '{task_id}' lease has expired")

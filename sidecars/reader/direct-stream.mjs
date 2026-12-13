@@ -1,15 +1,16 @@
 // Legacy response decoders only. No credentials, network transport or gateway imports.
 export function extractJsonObject(raw) {
   const text = String(raw || '').trim();
-  const fence = text.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
-  const candidate = fence ? fence[1].trim() : text;
-  try {
-    return JSON.parse(candidate);
-  } catch {}
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
+  // Fence-like text inside a JSON string is valid response data, not framing.
+  try { return JSON.parse(text); } catch {}
+  const fence = text.match(/^[ \t]*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$/im);
+  if (fence) {
+    try { return JSON.parse(fence[1]); } catch {}
+  }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
   if (start !== -1 && end > start) {
-    return JSON.parse(candidate.slice(start, end + 1));
+    return JSON.parse(text.slice(start, end + 1));
   }
   throw new Error('Malformed JSON object');
 }

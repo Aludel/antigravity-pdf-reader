@@ -34,7 +34,7 @@ tunnel-client run --profile pdf-reader
 | 比较截图、解释选文 | 选文或框图后点“＋ 加入对话”，勾选材料，填写问题，点击“复制提问指令”，粘贴到已连接的对话 | pdf_current 读取冻结的勾选内容，最多 8 张 PNG。只在聊天回答 |
 | 保存答案 | 选文或框图后点“提问并批注”，核对预览，点击“复制批注指令”并粘贴到对话 | pdf_current 读取任务，pdf_add_note 按原锚点回写一次。在阅读器导出带批注副本 |
 | 按范围建图 | 先索引所需页面，按需 OCR，选择“Agent 生成知识图谱”并复制 Agent 指令 | pdf_graph_batch 分批读取正文和缓存 OCR，提交候选。在阅读器刷新进度、审核、保存 |
-| 连线建议或自测 | 「Agent → 让 Agent 推荐连线」或卡片「更多 → Agent 自测」，核对后复制指令 | pdf_graph_batch 仅获取本次单卡任务，暂存建议。自测指令包含作答内容，须在阅读器确认进度 |
+| 连线建议或自测 | 「Agent → 让 Agent 推荐连线」或卡片「更多 → Agent 自测」，核对后复制指令 | pdf_graph_batch 仅获取本次单卡任务，暂存建议。自测令牌仅在授权有效时可读取作答内容，须在阅读器确认进度 |
 
 材料经工具返回给 ChatGPT，输入框不会预先显示图片缩略图。截图过大时可让 ChatGPT 先用 include_capture=false 读取清单，再按 image_index 从 1 开始逐张读取。单张超限需重新框选。扫描页可直接截图提问，建图需要可读文本。
 
@@ -42,4 +42,4 @@ tunnel-client run --profile pdf-reader
 
 ## English quick guide
 
-Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify only the three tools above are listed. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions include your answer. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.
+Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify only the three tools above are listed. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions contain only the token; the answer is available to the host through the authorized tool call until revocation or expiry. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.

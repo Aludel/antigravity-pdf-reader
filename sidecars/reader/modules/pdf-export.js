@@ -121,8 +121,8 @@ export function pdfExportInfo(result, options) {
   }
   if (result.skipped_items) {
     const pages = result.skipped_pages.slice(0, 8).join(', ') + (result.skipped_pages.length > 8 ? '…' : '');
-    parts.push(tr(`Skipped ${result.skipped_items} items on missing pages ${pages}`,
-      `已跳过 ${result.skipped_items} 条越界批注（页码 ${pages}）`));
+    parts.push(tr(`Skipped ${result.skipped_items} items with no usable page or anchor (p. ${pages})`,
+      `已跳过 ${result.skipped_items} 条没有可用页码或定位的批注（页码 ${pages}）`));
   }
   if (result.appendix_pages) {
     parts.push(tr(`Appendix pages: ${result.appendix_pages}`, `附录 ${result.appendix_pages} 页`));

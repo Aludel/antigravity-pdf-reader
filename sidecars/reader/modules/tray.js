@@ -28,7 +28,7 @@ export async function copyChatPrompt(text, current, success) {
   let copied = false;
   try {
     const b = getBridge();
-    if (b?.copyText) copied = await b.copyText(text, true);
+    if (b?.copyText) copied = await b.copyText(text, true, current);
     else {
       await navigator.clipboard.writeText(text);
       copied = true;

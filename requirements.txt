@@ -3,4 +3,5 @@
 packaging>=23.2
 mcp>=1.26.0,<2
 pymupdf>=1.25.0
+cryptography>=42
 # pypdf works as a fallback if PyMuPDF cannot be installed (no page images then)

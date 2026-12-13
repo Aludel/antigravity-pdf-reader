@@ -157,6 +157,7 @@ def validate(conn, scope, data):
     seen = {pdf_relations.key(e["source"], e["target"], e["relation"]) for e in pdf_relations.read_links(conn, scope)}
     subject = _terms(node)
     accepted = []
+    staged_requires = []
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -184,10 +185,12 @@ def validate(conn, scope, data):
             continue
         src, dst = (tid, node["id"]) if direction == "to_new" else (node["id"], tid)
         k = pdf_relations.key(src, dst, rv)
-        if (k in seen or pdf_relations.makes_cycle(conn, scope, k)
+        if (k in seen or pdf_relations.makes_cycle(conn, scope, k, staged_requires)
                 or (rv == "related" and any({e[0], e[1]} == {src, dst} for e in seen))):
             continue
         seen.add(k)
+        if rv == "requires":
+            staged_requires.append(k)
         explicit = _explicit(rv, exact, [_clean(node["name"])], [_clean(other["name"])])
         # Do not auto-save a positive clause clipped inside a negation or condition.
         standalone = explicit and _standalone_assertion(

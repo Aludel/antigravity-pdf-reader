@@ -30,7 +30,7 @@ book.save(sys.argv[1])
   const [chunk] = await once(reader.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
   const url = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0] + '/?file=' + encodeURIComponent(pdf);
   browser = await chromium.launch();
-  const errors = [], aiRequests = [];
+  const errors = [], aiRequests = [], writes = [];
   async function book(options) {
     const page = await browser.newPage({ ...options, locale: 'en-US', reducedMotion: 'reduce' });
     page.setDefaultTimeout(10_000);
@@ -42,7 +42,11 @@ book.save(sys.argv[1])
         const op = req.postDataJSON()?.op;
         if (!['read', 'status'].includes(op)) aiRequests.push(path + ':' + op);
       }
-      if (path === '/api/knowledge' && req.postDataJSON()?.link_grant) aiRequests.push('unexpected grant');
+      if (path === '/api/knowledge') {
+        const body = req.postDataJSON();
+        if (body?.link_grant) aiRequests.push('unexpected grant');
+        if (body?.op && body.op !== 'read') writes.push(body.op);
+      }
     });
     await page.goto(url);
     await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
@@ -63,6 +67,10 @@ book.save(sys.argv[1])
   }
   const status = () => page.locator('#kg-action-status').innerText();
   const node = name => page.getByRole('button', { name, exact: true });
+  const center = async name => {
+    const box = await node(name).locator('.kg-star-svg').boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
   const idle = () => page.waitForFunction(() => document.querySelector('#knowledge-map[open]')?.dataset.action === undefined);
   const active = kind => page.waitForFunction(kind => document.querySelector('#knowledge-map[open]')?.dataset.action === kind, kind);
   const saved = async (op, trigger) => {
@@ -120,9 +128,14 @@ book.save(sys.argv[1])
   await saved('review_rollback', () => editor.locator('.kg-stage-rollback').click());
   assert.equal(await stage('Vector'), 1);
   assert.match(await editor.locator('.kg-stage-meta').innerText(), /Learned.*Mentions 1/);
-  await saved('review_rollback', () => editor.locator('.kg-stage-rollback').press('Enter'));
+  await editor.locator('.kg-stage-rollback').focus();
+  await saved('review_rollback', () => page.keyboard.down('Enter'));
   assert.equal(await stage('Vector'), 0);
   assert.equal(await editor.locator('.kg-stage-rollback').count(), 0);
+  assert.ok(await editor.locator('.kg-card-learn').evaluate(b => b === document.activeElement));
+  await page.keyboard.down('Enter'); // Native repeat now lands on Learn.
+  await page.keyboard.up('Enter');
+  assert.equal(await stage('Vector'), 0, 'a held key does not re-advance the stage after Step back');
   await title.fill('Discard this');
   assert.equal(await editor.locator('.kg-card-actions').getAttribute('inert'), '');
   await closeEditor();
@@ -134,14 +147,24 @@ book.save(sys.argv[1])
   await editor.locator('.kg-editor-error').filter({ hasText: /already exists/ }).waitFor();
   assert.equal(await title.inputValue(), 'Matrix', 'rejected save retains draft');
   await title.fill('Vector');
-  await editor.locator('[name=summary]').fill('A direction and a length.');
+  const summary = editor.locator('[name=summary]');
+  await summary.fill('A direction and a length.');
+  await summary.press('End');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await summary.inputValue(), 'A direction and a length.\n\n', 'multiline input keeps native Enter');
   await saved('edit', () => editor.locator('.kg-save').click());
   assert.equal((await read()).nodes.find(n => n.name === 'Vector').summary, 'A direction and a length.');
   assert.equal(await page.isVisible('.kg-details'), false);
 
   // Toolbar does not implicitly use the selected star. Choose a line first.
   await page.click('.kg-star-names-toggle');
-  await page.locator('.kg-action-link').press('Enter');
+  await page.locator('.kg-action-link').focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter'); // Focus moved from Link to the first swatch.
+  await page.keyboard.up('Enter');
+  assert.equal(await palette.isVisible(), true, 'a held key cannot also choose a line style');
   assert.deepEqual(await palette.locator('button').evaluateAll(buttons => buttons.map(b => b.dataset.relation)),
     ['requires', 'applies', 'related', 'contrasts']);
   for (const relation of ['requires', 'applies']) assert.equal(await pick(relation).locator('.kg-relation-arrow').count(), 1);
@@ -149,15 +172,44 @@ book.save(sys.argv[1])
   assert.equal(await palette.locator('input, select, textarea').count(), 0);
   await page.keyboard.press('ArrowRight');
   assert.equal(await pick('applies').evaluate(b => b === document.activeElement), true);
-  await page.keyboard.press('Enter');
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter'); // Focus moved from the swatch to the canvas.
+  await page.keyboard.up('Enter');
   await active('link');
   assert.equal(await page.locator('[data-link-source]').count(), 0);
-  await node('Matrix').press('Enter');
+  await node('Matrix').focus();
+  await page.keyboard.down('Enter');
+  await page.keyboard.down('Enter'); // Focus moved from the source to the next star.
+  await page.keyboard.up('Enter');
+  assert.equal((await read()).edges.length, 0, 'a held key cannot also commit the next endpoint');
   await node('Vector').hover();
   await page.locator('.kg-drawing-line[marker-mid]').waitFor();
   assert.equal(await page.locator('.kg-star-peek strong').innerText(), 'Vector',
     'hover names must still identify targets while drawing with labels hidden');
   assert.equal(await node('Matrix').getAttribute('aria-disabled'), 'true');
+  await page.keyboard.press('Tab');
+  assert.ok(await node('Linear map').evaluate(b => b === document.activeElement));
+  assert.equal(await page.locator('.kg-star-peek strong').innerText(), 'Linear map');
+  assert.equal(await node('Linear map').getAttribute('aria-describedby'), 'kg-action-status kg-star-peek');
+  assert.deepEqual(await page.locator('.kg-node.is-lit').evaluateAll(nodes => nodes.map(b => b.getAttribute('aria-label'))),
+    ['Linear map']);
+  const previewMidpoint = async (source, target) => {
+    const canvasPoint = name => node(name).evaluate(b => ['--kg-x', '--kg-y'].map(k => parseFloat(b.style.getPropertyValue(k))));
+    const [a, b] = await Promise.all([canvasPoint(source), canvasPoint(target)]);
+    const d = await page.locator('.kg-drawing-line').getAttribute('d');
+    const [, x, y] = d.match(/ L([\d.\-]+) ([\d.\-]+)/);
+    assert.deepEqual([Number(x), Number(y)], a.map((v, i) => (v + b[i]) / 2));
+  };
+  await previewMidpoint('Matrix', 'Linear map');
+  const [vx, vy] = await center('Vector');
+  await page.mouse.move(vx + 1, vy);
+  assert.equal(await page.locator('.kg-star-peek strong').innerText(), 'Vector', 'mouse motion reclaims the preview');
+  await previewMidpoint('Matrix', 'Vector');
+  // Focus is still on Linear map. Enter must first show that target, not save
+  // to a different star from the one visible on the canvas.
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.kg-star-peek strong').innerText(), 'Linear map');
+  await previewMidpoint('Matrix', 'Linear map');
   assert.equal((await read()).edges.length, 0);
   await page.keyboard.press('Escape');
   await idle();
@@ -235,6 +287,20 @@ book.save(sys.argv[1])
   assert.equal(created.source, (await read()).nodes.find(n => n.name === 'Matrix').id);
   assert.equal(created.target, (await read()).nodes.find(n => n.name === 'Vector').id);
   await idle();
+  await page.locator('.kg-search').fill('');
+  const beforeNoop = await read(), writeCount = writes.length;
+  await node('Vector').click();
+  const mainButton = editor.locator('.kg-save');
+  assert.equal(await mainButton.innerText(), 'Close');
+  await title.fill('Edited title');
+  assert.equal(await mainButton.innerText(), 'Save card');
+  assert.equal(await editor.locator('.kg-editor-footer .kg-ghost-btn').isVisible(), true);
+  await title.fill('Vector');
+  assert.equal(await mainButton.innerText(), 'Close');
+  await title.press('Enter');
+  await editor.waitFor({ state: 'hidden' });
+  assert.equal(writes.length, writeCount, 'reverting field edits and closing issues no request');
+  assert.deepEqual(await read(), beforeNoop, 'closing does not change the graph revision');
   await saved('undo_link', () => page.locator('.kg-link-undo').click());
   assert.equal((await read()).edges.length, 0);
 
@@ -265,6 +331,16 @@ book.save(sys.argv[1])
   const reversed = (await read()).edges[0];
   assert.equal(reversed.source, created.target);
   assert.equal(reversed.reason, 'Line 1\\nLine 2');
+  const edgeRevision = (await read()).revision;
+  await node('Matrix').click();
+  await editor.locator('.kg-connection-edit').click();
+  await editor.locator('.kg-link-reverse').click();
+  await editor.locator('.kg-link-reverse').click();
+  assert.equal(await editor.locator('.kg-link').innerText(), 'Back to card');
+  await editor.locator('.kg-link').click();
+  await editor.locator('.kg-edit-form').waitFor();
+  await closeEditor();
+  assert.equal((await read()).revision, edgeRevision, 'closing an unchanged edge preserves undo, too');
   // Don't replace the saved reason or alter the revision on duplicate drawing.
   const beforeDuplicate = (await read()).revision;
   await arm('requires');
@@ -281,10 +357,6 @@ book.save(sys.argv[1])
 
   // Pointer drag between stars draws a line only in an armed mode.
   await arm('related');
-  const center = async name => {
-    const box = await node(name).locator('.kg-star-svg').boundingBox();
-    return [box.x + box.width / 2, box.y + box.height / 2];
-  };
   const start = await center('Vector'), end = await center('Matrix');
   await page.mouse.move(...start);
   await page.mouse.down();

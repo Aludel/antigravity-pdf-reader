@@ -46,8 +46,9 @@ def _selected(items: list[dict], opts: dict, fp: str):
         yield item, ai
 
 
-def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> list[int]:
+def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[tuple[dict, bool]], list[int]]:
     offsets = {}
+    exported: list[tuple[dict, bool]] = []
     skipped_pages: list[int] = []
     for item, ai in selected:
         pno = int(item.get("page") or 1)
@@ -103,7 +104,8 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> list[int]:
             annot.set_info(title=title)
             annot.set_colors(stroke=rgb)
             annot.update()
-    return skipped_pages
+        exported.append((item, ai))
+    return exported, skipped_pages
 
 
 def _check_deadline(deadline_ms):
@@ -211,14 +213,12 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
             else:
                 skipped.append(page)
         fz = pdf_layout.get_pymupdf()
-        unanchored_skipped = _add_annotations(pdf, fz, selected)
-        if unanchored_skipped:
-            skipped.extend(unanchored_skipped)
-        exported_count = len(selected) - len(unanchored_skipped)
+        exported, unanchored_skipped = _add_annotations(pdf, fz, selected)
+        skipped.extend(unanchored_skipped)
         appendix = pdf_appendix.append_sections(
-            pdf, fz, doc, text, selected if opts["include_summary"] else [], graph
+            pdf, fz, doc, text, exported if opts["include_summary"] else [], graph
         )
         path = _save_copy(pdf, dest, custom, check_publish)
-    return {"path": str(path), "exported_items": exported_count, "book_notes_source": source,
+    return {"path": str(path), "exported_items": len(exported), "book_notes_source": source,
             "skipped_editions": skipped_editions,
             "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

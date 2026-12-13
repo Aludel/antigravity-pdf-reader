@@ -157,6 +157,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, revision, 
         : tr('No supported new connections.', '未找到有依据的新关系。');
       if (!edges.length) return;
       const boxes = [];
+      let ambiguous = false;
       const save = action(tr('Save selected links', '保存所选关系'), async () => {
         const ids = boxes.filter(c => c.checked).map(c => c.value);
         if (!ids.length) return;
@@ -167,9 +168,13 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, revision, 
           if (live()) setGraph(result.graph);
           modal.close();
         } catch (err) {
-          // The same IDs recover the transaction receipt on an ambiguous reply.
-          for (const box of boxes) box.disabled = true;
-          save.textContent = tr('Retry this save', '重试原保存');
+          if (!err.transactionRejected || ambiguous) {
+            // Only an unconfirmed save must keep its original selection for
+            // receipt replay. A known rollback can be corrected and resubmitted.
+            ambiguous = true;
+            for (const box of boxes) box.disabled = true;
+            save.textContent = tr('Retry this save', '重试原保存');
+          }
           throw err;
         } finally {
           saving = dismiss.disabled = false;

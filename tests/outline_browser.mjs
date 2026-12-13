@@ -10,6 +10,7 @@ import { join } from 'node:path';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = mkdtempSync(join(tmpdir(), 'reader-outline-'));
 const handout = join(root, 'handout.pdf'), book = join(root, 'book.pdf'), broken = join(root, 'broken.pdf');
+const missing = join(root, 'missing.pdf'), named = join(root, 'named.pdf'), external = join(root, 'external.pdf');
 const python = process.env.PDF_READER_PYTHON || 'python3';
 let reader, browser;
 try {
@@ -25,7 +26,24 @@ with pymupdf.open() as doc:
     doc.save(sys.argv[2])
     doc.set_toc([[1, "Heading with no destination", -1]])
     doc.save(sys.argv[3])
-`, handout, book, broken]);
+    doc.set_toc([[1, "Dangling named bookmark", 1]])
+    ref = doc.get_outline_xrefs()[0]
+    doc.xref_set_key(ref, "A", "null")
+    doc.xref_set_key(ref, "Dest", "(missing-chapter)")
+    doc.save(sys.argv[4])
+    doc.set_toc([[1, "Named chapter", 12]])
+    ref = doc.get_outline_xrefs()[0]
+    doc.xref_set_key(ref, "A", "null")
+    doc.xref_set_key(ref, "Dest", "(methods)")
+    doc.xref_set_key(doc.pdf_catalog(), "Names", f"<< /Dests << /Names [(methods) [{doc.page_xref(11)} 0 R /Fit]] >> >>")
+    doc.save(sys.argv[5])
+    doc.set_toc([[1, "Removed chapter", 1], [1, "Companion site", 1]])
+    missing, ext = doc.get_outline_xrefs()
+    doc.xref_set_key(missing, "A", "null")
+    doc.xref_set_key(missing, "Dest", "(missing-chapter)")
+    doc.xref_set_key(ext, "A", "<< /S /URI /URI (https://example.com/companion) >>")
+    doc.save(sys.argv[6])
+`, handout, book, broken, missing, named, external]);
   reader = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
     env: { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
       PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_AI_PROVIDER: 'disabled',
@@ -97,6 +115,23 @@ with pymupdf.open() as doc:
 
   await open(broken);
   assert.deepEqual(await page.locator('.toc-range').allTextContents(), ['PDF 1–20', 'PDF 21–40', 'PDF 41–43']);
+  await open(missing);
+  assert.deepEqual(await page.locator('.toc-range').allTextContents(), ['PDF 1–20', 'PDF 21–40', 'PDF 41–43']);
+  await page.locator('.toc-range').nth(1).click();
+  await page.waitForFunction(() => window.__pdfReaderBridge.page === 21);
+
+  await open(external);
+  assert.deepEqual(await page.locator('.toc-item').allTextContents(), [
+    'PDF 1–20', 'PDF 21–40', 'PDF 41–43', 'Companion site',
+  ]);
+  await page.evaluate(() => { window.open = url => { window.lastOpenedUrl = url; }; });
+  await page.getByRole('button', { name: 'Companion site' }).click();
+  assert.equal(await page.evaluate(() => window.lastOpenedUrl), 'https://example.com/companion');
+
+  await open(named);
+  assert.deepEqual(await page.locator('.toc-item').allTextContents(), ['Named chapter']);
+  await page.locator('.toc-item').click();
+  await page.waitForFunction(() => window.__pdfReaderBridge.page === 12);
   assert.deepEqual(errors, []);
   console.log('Native outline and page-range fallback browser acceptance passed');
 } finally {

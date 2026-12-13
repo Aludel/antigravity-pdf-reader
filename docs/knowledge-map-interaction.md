@@ -3,12 +3,12 @@
 ## Create and edit
 
 - **New** opens a centered editor. The title is enough to create a card tied to the current PDF page; details and source fields are optional.
-- Click a star to edit that card in the same editor. Pan, drag and zoom remain canvas interactions. Keyboard focus provides the same preview as hover.
+- Click a star to edit that card in the same editor. Close an unchanged card without writing; save edits explicitly. Pan, drag and zoom remain canvas interactions. Keyboard focus provides the same preview as hover.
 - **Rollback one stage** moves *Reviewed → Learned → Not studied*. It is independent of mention count and does not delete the card, its connections, or its sources. Each write checks the edition, graph revision and expected stage. A manual rollback invalidates assessments that would recreate the reverted progress.
 
 ## Draw connections
 
-**Link → line style → start star → end star**. The second star completes the link. There is no required form or separate save step. The same controls work with pointer, touch, and keyboard; Escape cancels before a save is submitted. After submission, the reader shows the result rather than pretending it could still cancel.
+**Link → line style → start star → end star**. Choosing the end star submits the link without a separate save step. The same controls work with pointer, touch, and keyboard. Escape cancels before submission; after a successful save, use **Undo link**. To reverse a saved link or add an optional note, open either card and choose **Edit link**.
 
 | Line type | Meaning | Direction |
 | --- | --- | --- |

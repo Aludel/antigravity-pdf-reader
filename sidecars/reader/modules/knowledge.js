@@ -476,6 +476,13 @@ export async function openKnowledge(initialize = false) {
   const dialog = el('dialog', 'kg-dialog');
   dialog.id = 'knowledge-map';
   dialog.setAttribute('aria-label', tr('Knowledge map', '知识导图'));
+  // Native Enter activation repeats and may hit a different control after
+  // choosing a link endpoint or saving a stage change moves focus.
+  dialog.addEventListener('keydown', e => {
+    if (!e.repeat || e.isComposing) return;
+    if ((e.key === 'Enter' && e.target.matches('button, summary, input'))
+        || (e.key === ' ' && e.target.matches('button, summary'))) e.preventDefault();
+  }, true);
   const resizer = el('div', 'kg-resizer hidden');
   resizer.id = 'kg-resizer';
   resizer.setAttribute('role', 'separator');
@@ -535,6 +542,8 @@ export async function openKnowledge(initialize = false) {
 
   let starMap = null;
   let positionPeek = () => {};
+  let refreshStarPreview = () => {};
+  let updateStarPointer = () => {};
   let previewLine = null;
 
   function applyDockWidth(pct) {
@@ -857,13 +866,13 @@ export async function openKnowledge(initialize = false) {
     if (next) {
       closeMenus();
       dismissPalette();
-      peek.hidden = true;
     } else {
       if (editor.open) editor.close();
       editorContent.replaceChildren();
       editorFooter.replaceChildren();
       editorError.textContent = editorStatus.textContent = '';
     }
+    refreshStarPreview();
   }
 
   // One native modal for new cards, inline card editing, existing edges and
@@ -925,10 +934,17 @@ export async function openKnowledge(initialize = false) {
         b.removeAttribute('aria-disabled');
         b.removeAttribute('tabindex');
       }
-      if (accepts && actionStatus.textContent) b.setAttribute('aria-describedby', actionStatus.id);
-      else b.removeAttribute('aria-describedby');
+      describeTarget(b);
     }
     syncFeedback();
+  }
+
+  function describeTarget(b) {
+    const description = [];
+    if (b.hasAttribute('data-action-target') && actionStatus.textContent) description.push(actionStatus.id);
+    if (b.classList.contains('is-peeked') && !peek.hidden) description.push(peek.id);
+    if (description.length) b.setAttribute('aria-describedby', description.join(' '));
+    else b.removeAttribute('aria-describedby');
   }
 
   function resetAction(restore = false, message = '') {
@@ -1340,15 +1356,9 @@ export async function openKnowledge(initialize = false) {
     const target = document.elementFromPoint(e.clientX, e.clientY)?.closest('.kg-node');
     return target && graph.contains(target) ? starMap?.byId.get(target.dataset.id) : null;
   }
-  frame.addEventListener('pointerleave', () => previewConnection(null));
+  frame.addEventListener('pointerleave', e => updateStarPointer(e, true));
   frame.addEventListener('pointermove', e => {
-    if (linkSource && !drag) {
-      const rect = frame.getBoundingClientRect();
-      previewConnection(starAt(e) || {
-        x: (e.clientX - rect.left - view.x) / view.scale,
-        y: (e.clientY - rect.top - view.y) / view.scale,
-      });
-    }
+    if (!drag) updateStarPointer(e);
     if (!drag || e.pointerId !== drag.id) return;
     view.x = drag.vx + (e.clientX - drag.sx);
     view.y = drag.vy + (e.clientY - drag.sy);
@@ -1601,6 +1611,8 @@ export async function openKnowledge(initialize = false) {
     previewConnection(null);
     peek.hidden = true;
     positionPeek = () => {};
+    refreshStarPreview = () => {};
+    updateStarPointer = () => {};
     frame.classList.remove('is-node-dragging');
     graph.replaceChildren();
     syncStarNames();
@@ -1765,7 +1777,9 @@ export async function openKnowledge(initialize = false) {
     }
 
     let pointerStar = null;
+    let pointerPoint = null;
     let keyboardStar = null;
+    let previewInput = 'pointer';
     let previewStar = null;
     positionPeek = () => {
       if (peek.hidden || !previewStar) return;
@@ -1779,17 +1793,22 @@ export async function openKnowledge(initialize = false) {
       peek.style.top = clamp(above >= 6 ? above : bottom + 4, 6, bounds.height - peek.offsetHeight - 6) + 'px';
     };
     function syncStarPreview() {
-      const id = starMap?.dragging?.id || pointerStar || keyboardStar;
-      if (id === previewStar) return;
+      const id = draft ? null : starMap?.dragging?.id || (previewInput === 'keyboard' ? keyboardStar : pointerStar);
+      if (linkSource || previewLine) {
+        const node = starMap?.byId.get(id);
+        previewConnection(!draft && (node || (previewInput === 'pointer' && pointerPoint)));
+      }
+      const hovered = nodeById.get(id);
+      const showPeek = Boolean(stars && hovered && !starMap?.dragging);
+      if (id === previewStar && showPeek === !peek.hidden) return;
       previewStar = id;
-      if ((pointerStar || keyboardStar) && touchedStar) {
+      if (id && touchedStar) {
         nodeEls.get(touchedStar)?.classList.remove('is-touch-peek');
         touchedStar = null;
       }
       const lit = id ? adjacent.get(id) : null;
       graph.classList.toggle('kg-has-hover', Boolean(lit));
-      const hovered = nodeById.get(id);
-      peek.hidden = !stars || !hovered || Boolean(starMap?.dragging || draft);
+      peek.hidden = !showPeek;
       if (!peek.hidden) {
         const meta = [types[hovered.origin], stages[hovered.stage]];
         if (hovered.page) meta.push(tr(`p.${hovered.page}`, `第 ${hovered.page} 页`));
@@ -1800,15 +1819,34 @@ export async function openKnowledge(initialize = false) {
         positionPeek();
       }
       for (const [nid, nodeEl] of nodeEls) {
-        if (nid === id && !peek.hidden) nodeEl.setAttribute('aria-describedby', peek.id);
-        else if (nodeEl.getAttribute('aria-describedby') === peek.id) nodeEl.removeAttribute('aria-describedby');
         nodeEl.classList.toggle('is-lit', Boolean(lit?.has(nid)));
         nodeEl.classList.toggle('is-peeked', nid === id);
+        describeTarget(nodeEl);
       }
       for (const edgeEl of edgeEls) {
         edgeEl.classList.toggle('is-lit', Boolean(id && (edgeEl.dataset.source === id || edgeEl.dataset.target === id)));
       }
     }
+    refreshStarPreview = syncStarPreview;
+    updateStarPointer = (event, left = false) => {
+      if (left) {
+        pointerStar = pointerPoint = null;
+      } else {
+        if (event.pointerType === 'touch' && !linkSource) return;
+        previewInput = 'pointer';
+        // While drawing from a dragged star the pointer is captured by the
+        // source. Hit-test so both the snap and the card preview use the target.
+        pointerStar = (linkSource ? starAt(event)?.id : event.target.closest('.kg-node')?.dataset.id) || null;
+        if (linkSource && !pointerStar) {
+          const rect = frame.getBoundingClientRect();
+          pointerPoint = {
+            x: (event.clientX - rect.left - view.x) / view.scale,
+            y: (event.clientY - rect.top - view.y) / view.scale,
+          };
+        } else pointerPoint = null;
+      }
+      syncStarPreview();
+    };
 
     function moveStar(sn, x, y) {
       sn.x = x;
@@ -1822,6 +1860,14 @@ export async function openKnowledge(initialize = false) {
     function selectNode(n, origin, keyboard) {
       if (pendingOperation || draft) return;
       if (action?.kind === 'link') {
+        // If the mouse moved since focus landed here, don't let a keyboard
+        // activation silently write to a star other than the one being shown.
+        if (keyboard && previewStar && previewStar !== n.id) {
+          previewInput = 'keyboard';
+          keyboardStar = n.id;
+          syncStarPreview();
+          return;
+        }
         if (linkSource) linkTarget(n);
         else chooseSource(n, keyboard);
         return;
@@ -1870,27 +1916,26 @@ export async function openKnowledge(initialize = false) {
       b.append(el('span', 'kg-node-label', n.name));
       if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
       b.addEventListener('pointerenter', e => {
-        if (e.pointerType === 'touch') return;
+        if (e.pointerType === 'touch' || previewInput === 'keyboard') return;
         pointerStar = n.id;
         syncStarPreview();
       });
       const leave = e => {
         if (e.pointerType === 'touch' || pointerStar !== n.id) return;
-        pointerStar = null;
+        pointerStar = pointerPoint = null;
         syncStarPreview();
       };
       b.addEventListener('pointerleave', leave);
       b.addEventListener('pointercancel', leave);
       b.addEventListener('focus', () => {
         if (!b.matches(':focus-visible')) return;
+        previewInput = 'keyboard';
         keyboardStar = n.id;
-        if (linkSource) previewConnection(starMap?.byId.get(n.id));
         syncStarPreview();
       });
       b.addEventListener('blur', () => {
         if (keyboardStar !== n.id) return;
         keyboardStar = null;
-        if (linkSource) previewConnection(null);
         syncStarPreview();
       });
 
@@ -1916,7 +1961,6 @@ export async function openKnowledge(initialize = false) {
               return;
             }
             starMap.dragging = sn;
-            peek.hidden = true;
             b.classList.add('is-dragging-node');
             frame.classList.add('is-node-dragging');
             syncStarPreview();
@@ -2030,10 +2074,12 @@ export async function openKnowledge(initialize = false) {
       showLocation();
     };
     type.onchange();
-    const save = el('button', 'kg-save', tr('Save card', '保存卡片'));
+    const saveLabel = tr('Save card', '保存卡片');
+    const save = el('button', 'kg-save', saveLabel);
     save.type = 'submit';
     const actions = el('div', 'kg-form-actions');
-    actions.append(button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn'), save);
+    const cancelBtn = button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn');
+    actions.append(cancelBtn, save);
     extras.append(use, anchor);
     form.append(location, extras, actions);
     form.addEventListener('invalid', e => {
@@ -2041,6 +2087,7 @@ export async function openKnowledge(initialize = false) {
     }, true);
     form.onsubmit = e => {
       e.preventDefault();
+      if (node.id && snapshot() === initial) return cancel();
       if (!name.value.trim()) {
         name.setCustomValidity(tr('Enter a card title.', '请输入卡片标题。'));
         return name.reportValidity();
@@ -2059,6 +2106,9 @@ export async function openKnowledge(initialize = false) {
       if (!node.id || draft !== entry || !form.isConnected) return;
       const dirty = snapshot() !== initial;
       draft.dirty = dirty;
+      save.textContent = dirty ? saveLabel : tr('Close', '关闭');
+      save.formNoValidate = !dirty;
+      cancelBtn.hidden = !dirty;
       // A progress change, a jump or an Agent result must never silently
       // replace a user's unsaved edits with a new card snapshot.
       for (const part of editorContent.children) {
@@ -2068,6 +2118,7 @@ export async function openKnowledge(initialize = false) {
     }
     form.addEventListener('input', trackEdits);
     form.addEventListener('change', trackEdits);
+    trackEdits();
     presentEditor(form, heading, name);
   }
 

@@ -74,7 +74,7 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
 Press `K` (or click the Map button) to open the per-edition knowledge workbench ([guide](docs/knowledge-map.md)):
 
 - **Direct View Switch & Compact Top Bar**: Switch instantly between **Star Map** (all relationships) and **Route** (prerequisite-ordered learning path), filter isolated nodes, search inline (`⌘F`), pan with two fingers, and dock or resize the panel.
-- **Card-First Direct Actions**: Select any card to act immediately from its top bar—advance mastery in one click (`✓ Mark Learned` → half-lit star, `★ Mark Reviewed` → full-lit star, `＋ Mention Again` → brighter halo), click **Link** to connect cards via 4 pill relation buttons with line previews and direction flip (explicit save + undo), jump straight back to the source page (`p.X`), edit, or open `⋯` for **Find in book**, **Neighbors** (with a top return bar), opt-in **AI Self-Check**, or delete. Reading a page or viewing an AI answer never auto-advances mastery.
+- **Edit, review, and draw links**: Click a star to edit its card in the same centered window used for new cards. Mark it learned or reviewed, step back a stage, jump to its PDF page (`p.X`), or use `⋯` for **Find evidence in book**, **Show neighbors**, opt-in **Agent self-check**, or deletion. To draw a link, click **Link**, choose a line style, then click the start and end stars. The second click saves; **Undo link** reverses it. Reading a page or viewing an Agent answer never advances mastery.
 - **3-Step Guided PDF Initialization** (`More → Initialize PDF` or **Initialize** inside the map):
   1. **Local Index & Scan Check**: Index the whole book, a bookmark interval, or a custom page range (with quick ranges when no outline exists). Indexing is resumable and reports scanned/low-text pages and indexed ranges.
   2. **Local macOS Vision OCR**: When scanned pages are detected, inspect flagged pages and run single-page or throttled, pausable **serial batch OCR** locally on macOS.
@@ -102,6 +102,8 @@ Opening or importing any PDF automatically provisions a dedicated workspace at `
 
 > **Release vs. Source Version**
 > Prebuilt **v2.0.0** packages (`.mcpb` / `.zip` on [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)) include **14 MCP tools** and predate the multi-capture tray, host annotation tasks, SQLite store, offline KaTeX, split notes, and knowledge map. The **current source** documented here provides **18 MCP tools**. Install the reader and MCP server from the same revision, and back up `~/Documents/PDF Notes` (including `.pdfnotes/`) before switching builds across SQLite schema versions (`TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py)).
+
+**Upgrading the standalone reader:** Save edits and finish or cancel tasks in old browser tabs before updating. Reopen the PDF through your updated agent rather than reusing a bookmarked localhost URL. A compatible reader may use a new port while an older one is still running; the update does not terminate that process or delete notes. Without a connected host, run `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'` (use `python3 server/mcp_server.py` in a source checkout).
 
 ### Prerequisites
 

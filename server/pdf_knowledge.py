@@ -293,6 +293,8 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict, *, sugge
             else:
                 selected = _mutate(conn, scope, data)
             conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope)
+            from pdf_mastery import invalidate_agent_pending
+            invalidate_agent_pending(conn, *scope)
             revision += 1
         if data.get("delta") is True and data.get("op") in ("skip", "restore"):
             conn.execute("COMMIT")

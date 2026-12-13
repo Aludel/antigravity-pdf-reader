@@ -110,12 +110,22 @@ export function editConnectionForm({ original, source, target, el, svg, field, b
   note.rows = 2;
   note.maxLength = 1600;
   advanced.open = Boolean(original.reason || (original.weight && original.weight !== 2));
-  const save = el('button', 'kg-link', tr('Save changes', '保存修改'));
+  const save = el('button', 'kg-link');
   save.type = 'submit';
   const actions = el('div', 'kg-form-actions');
-  actions.append(button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn'), save);
+  const cancelBtn = button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn');
+  actions.append(cancelBtn, save);
   form.append(advanced, actions);
 
+  const initial = snapshot();
+  function snapshot() {
+    return JSON.stringify([relation, flipped, strength.value, note.value]);
+  }
+  function trackEdits() {
+    const dirty = snapshot() !== initial;
+    save.textContent = dirty ? tr('Save changes', '保存修改') : tr('Back to card', '返回卡片');
+    cancelBtn.hidden = !dirty;
+  }
   function endpoints() {
     return flipped ? [target, source] : [source, target];
   }
@@ -124,9 +134,13 @@ export function editConnectionForm({ original, source, target, el, svg, field, b
     reverse.setAttribute('aria-pressed', String(flipped));
     const [a, b] = endpoints();
     direction.textContent = relationSentence(relation, a.name, b.name);
+    trackEdits();
   }
+  form.addEventListener('input', trackEdits);
+  form.addEventListener('change', trackEdits);
   form.onsubmit = e => {
     e.preventDefault();
+    if (snapshot() === initial) return cancel();
     const [a, b] = endpoints();
     change('replace_link', {
       source: a.id, target: b.id, relation, weight: Number(strength.value), reason: note.value, original,

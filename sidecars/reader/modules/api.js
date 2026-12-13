@@ -23,7 +23,9 @@ export async function apiPost(path, body = {}) {
     throw new Error(`${path} → HTTP ${res.status}`);
   }
   if (!res.ok || (data && data.ok === false && !data.cancelled && !data.conflict)) {
-    throw new Error((data && data.error) || `${path} → HTTP ${res.status}`);
+    const error = new Error((data && data.error) || `${path} → HTTP ${res.status}`);
+    if (res.ok && data?.transaction_rejected === true) error.transactionRejected = true;
+    throw error;
   }
   return data;
 }

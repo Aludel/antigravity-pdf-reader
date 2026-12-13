@@ -57,6 +57,17 @@ other.save(sys.argv[3])
   const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+  // An in-place update can serve new assets from a still-running old gateway.
+  // Refuse to boot that mixed pair before requesting application modules/API state.
+  const obsolete = await context.newPage();
+  const obsoleteRequests = [];
+  obsolete.on('request', r => obsoleteRequests.push(new URL(r.url()).pathname));
+  await obsolete.route('**/api/health', r => r.fulfill({ json: { ok: true, mode: 'standalone' } }));
+  await obsolete.goto(url + '/?file=' + encodeURIComponent(pdf));
+  await obsolete.getByText(/older reader|旧版阅读器/).waitFor();
+  assert.ok(obsoleteRequests.includes('/api/health'));
+  assert.ok(obsoleteRequests.every(p => p !== '/app.js' && p !== '/api/ai/config' && p !== '/api/state'));
+  await obsolete.close();
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -651,7 +662,7 @@ assert host.pdf_add_note(source_task_id=tid, comment="Agent explanation saved")[
   assert.equal(heldAgentTask.status, 'queued');
   let navSequence = Date.now();
   function requestOpen(id) {
-    const path = join(root, 'run', 'open_request.json');
+    const path = join(root, 'run', 'open_request-standalone-v2.json');
     writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
     renameSync(path + '.next', path);
   }
@@ -1267,7 +1278,14 @@ with pymupdf.open() as doc:
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
   if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
   await page.click('.kg-focus-exit');
+  const indexStatus = page.waitForResponse(r => r.url().endsWith('/api/book-index')
+    && r.request().postDataJSON()?.op === 'status');
+  const indexPages = page.waitForRequest(r => r.url().endsWith('/api/book-index')
+    && r.postDataJSON()?.op === 'pages');
   await initialize();
+  const indexSnapshot = await (await indexStatus).json();
+  assert.match(indexSnapshot.index_scope, /^[a-f0-9]{64}$/);
+  assert.equal((await indexPages).postDataJSON().index_scope, indexSnapshot.index_scope);
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
@@ -1284,7 +1302,10 @@ with pymupdf.open() as doc:
     await page.waitForSelector('.kg-progress');
     return page.evaluate(() => window.copied.at(-1).match(/kg_[a-f0-9]{64}/)[0]);
   };
+  const firstGraphStart = page.waitForRequest(r => r.url().endsWith('/api/graph/run')
+    && r.postDataJSON()?.op === 'start');
   const firstToken = await copyGraph();
+  assert.equal((await firstGraphStart).postDataJSON().index_scope, indexSnapshot.index_scope);
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -1329,6 +1350,9 @@ assert batch['phase'] == 'done', batch
   assert.ok(await page.isDisabled('.kg-accept-graph'));
   await page.click('.kg-select-all');
   await page.locator('.kg-ai label input').first().uncheck();
+  await page.click('.kg-ai > summary');
+  await page.click('.kg-ai > summary');
+  assert.equal(await page.locator('.kg-ai label input').first().isChecked(), false);
   assert.ok(await page.locator('.kg-ai label input').last().isDisabled());
   assert.ok(await page.isDisabled('.kg-accept-graph'));
   await page.locator('.kg-ai label input').first().check();
@@ -1347,6 +1371,16 @@ assert batch['phase'] == 'done', batch
   await page.waitForSelector('.kg-host-copy:enabled');
   assert.equal(await page.evaluate(() => window.copied.length), beforeCancel);
   const graphToken = await copyGraph();
+  // Canceling either confirmation must not stop the active Agent progress poll.
+  for (const selector of ['.kg-discard', '.kg-host-copy']) {
+    await page.click(selector);
+    await page.waitForSelector('dialog.kg-graph-confirm[open]');
+    const nextPoll = page.waitForResponse(response =>
+      response.url().endsWith('/api/graph/run') && response.request().postDataJSON()?.op === 'status');
+    await page.keyboard.press('Escape');
+    await nextPoll;
+    assert.equal(await page.locator('.kg-graph-confirm[open]').count(), 0);
+  }
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -1424,3 +1458,5 @@ execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });
+
+execFileSync(process.execPath, ['tests/reader_review_browser.mjs'], { stdio: 'inherit' });

@@ -242,6 +242,8 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
 
   let state, seq = 0, batchOcrStop = false, batchOcrRunning = false;
   let keepGapsOpen = false;
+  let keepManualOcrOpen = false, manualOcrPage = null, manualOcrRunning = false;
+  const ocrAttempts = new Map();
 
   function fail(err) {
     if (!active()) return;
@@ -252,7 +254,7 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
   }
 
   async function start(op, fields) {
-    if (!active()) return;
+    if (!active() || manualOcrRunning || batchOcrRunning) return;
     if (running) {
       error.textContent = tr('Another scan is finishing. Refresh to continue.', '上一次扫描正在结束，请刷新后继续。');
       return;
@@ -334,6 +336,82 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     actions.append(range);
   }
 
+  async function refreshAfterOcr(valid, preserveGaps) {
+    const latest = await request(doc, 'status');
+    if (!valid()) return;
+    keepGapsOpen = preserveGaps;
+    latest.reviews = Object.assign(Object.create(null), latest.reviews);
+    render(latest, false);
+  }
+
+  function ocrButton(getPage, valid, { preserveGaps = false } = {}) {
+    const label = () => {
+      const result = ocrAttempts.get(getPage(false));
+      return result === 'done' ? tr('Run OCR again', '重新运行 OCR')
+        : result === 'empty' ? tr('No text · retry', '无文字 · 重试')
+        : result === 'error' ? tr('Retry OCR', '重试 OCR') : tr('Local OCR', '本地 OCR');
+    };
+    const ocr = button(label(), async () => {
+      if (!valid() || batchOcrRunning || manualOcrRunning) return;
+      const page = getPage(true);
+      if (!page) return;
+      const force = ocrAttempts.has(page);
+      manualOcrRunning = true;
+      error.textContent = '';
+      ocr.disabled = true;
+      ocr.textContent = tr('Recognizing…', '识别中…');
+      try {
+        const answer = await request(doc, 'ocr', { page, ...(force ? { force: true } : {}) });
+        if (!valid()) return;
+        ocrAttempts.set(page, answer.recognized ? 'done' : 'empty');
+        if (answer.recognized || answer.index_changed) await refreshAfterOcr(valid, preserveGaps);
+      } catch (err) {
+        if (valid()) {
+          ocrAttempts.set(page, 'error');
+          error.textContent = err.message;
+        }
+      } finally {
+        manualOcrRunning = false;
+        if (valid()) {
+          ocr.disabled = false;
+          ocr.textContent = label();
+        }
+      }
+    }, 'kg-ocr');
+    return { ocr, update: () => { if (!ocr.disabled) ocr.textContent = label(); } };
+  }
+
+  function manualOcr(valid) {
+    const manual = el('details', 'kg-ocr-page');
+    manual.open = keepManualOcrOpen;
+    manual.ontoggle = () => { if (valid()) keepManualOcrOpen = manual.open; };
+    const input = el('input');
+    Object.assign(input, {
+      type: 'number', min: 1, max: state.total, required: true,
+      value: Math.min(state.total, Math.max(1, manualOcrPage || window.__pdfReaderBridge.page || 1)),
+    });
+    input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
+    const { ocr, update } = ocrButton(showError => {
+      if (showError && !input.reportValidity()) return null;
+      if (!input.validity.valid) return null;
+      if (showError) {
+        keepManualOcrOpen = manual.open;
+        manualOcrPage = input.valueAsNumber;
+      }
+      return input.valueAsNumber;
+    }, valid);
+    input.oninput = update;
+    const row = el('div', 'kg-ocr-manual-row');
+    row.append(input, ocr);
+    manual.append(
+      el('summary', '', tr('OCR any PDF page', '指定页码运行本地 OCR')),
+      el('p', '', tr('Enter the PDF physical page number. You can scan a page before indexing the rest of the book.',
+        '请输入 PDF 物理页码。无需先建立全书索引，也可识别单页。')),
+      row,
+    );
+    return manual;
+  }
+
   function render(snapshot, busy, err) {
     if (!active()) return false;
     if (err) { fail(err); return true; }
@@ -374,35 +452,42 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     if (unfinished) actions.append(button(tr('Resume', '继续初始化'), () => start('resume'), 'kg-resume'));
     if (!node || !indexed) options();
     results.replaceChildren();
+    const turn = ++seq;
     if (!indexed) {
       results.append(el('p', 'kg-draft-help', tr(
         'Indexing only runs on this device. It does not send text to the Agent.',
         '索引只在本机运行，不会把文字发给 Agent。')));
+      if (state.can_ocr) results.append(manualOcr(() => active() && seq === turn));
       if (!node) {
         const valid = () => active() && details.contains(section);
         results.append(graphPanel({
           doc, state: { ...state, readable: 0, ranges: state.ranges || [] }, data, sync, jump,
           autoOpen: autoOpenAi, active: valid, change, el, button,
+          refreshIndex: () => refresh({ autoOpenAi: true }),
         }));
       }
     } else {
-      const turn = ++seq;
       readResults(turn).catch(err => { if (active() && turn === seq) fail(err); });
     }
     return true;
   }
 
   async function readResults(turn) {
-    const cached = state;
+    const cached = { ...state, job: { ...state.job } };
     const valid = () => active() && turn === seq;
     const read = async first => {
-      const res = await request(doc, 'pages', { ...cursor(cached.job), signature: cached.signature, first, last: cached.total });
+      const res = await request(doc, 'pages', {
+        ...cursor(cached.job), signature: cached.signature, index_scope: cached.index_scope,
+        first, last: cached.total,
+      });
       return res.pages;
     };
     const report = await collectIndex(cached, node, read, valid);
     if (!valid() || !report) return;
     results.replaceChildren();
-    const { empty, failed, count, ranges } = report;
+    const { empty, failed, count } = report;
+    // The displayed authorization must use the exact ranges from the status digest.
+    const ranges = Array.isArray(cached.ranges) ? cached.ranges : report.ranges;
     const readable = count - empty.length - failed.length;
     if (ranges.length) {
       rangesLine.hidden = false;
@@ -437,48 +522,6 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
       results.append(banner);
     }
 
-    async function refreshInPlace(keepOpen) {
-      keepGapsOpen = keepOpen;
-      const latest = await request(doc, 'status');
-      if (!valid()) return;
-      latest.reviews = Object.assign(Object.create(null), latest.reviews);
-      state = latest;
-      const pct = state.total > 0 ? Math.round((state.indexed / state.total) * 100) : 0;
-      progress.max = Math.max(1, state.total);
-      progress.value = state.indexed;
-      status.textContent = `${state.indexed}/${state.total}${tr(` pages indexed (${pct}%)`, ` 页已处理（${pct}%）`)}`;
-      const nextTurn = ++seq;
-      await readResults(nextTurn);
-    }
-
-    function ocrButton(getPage, { preserveGaps = false } = {}) {
-      const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
-        const page = getPage();
-        if (!page || batchOcrRunning) return;
-        error.textContent = '';
-        ocr.disabled = true;
-        ocr.textContent = tr('Recognizing…', '识别中…');
-        try {
-          const answer = await request(doc, 'ocr', { page });
-          if (!valid()) return;
-          if (answer.recognized) {
-            ocr.textContent = tr('Done ✓', '已识别 ✓');
-            await refreshInPlace(preserveGaps);
-          } else {
-            ocr.textContent = tr('No text · retry', '无文字 · 重试');
-            ocr.disabled = false;
-          }
-        } catch (err) {
-          if (valid()) {
-            error.textContent = err.message;
-            ocr.textContent = tr('Retry OCR', '重试 OCR');
-            ocr.disabled = false;
-          }
-        }
-      }, 'kg-ocr');
-      return ocr;
-    }
-
     if (scanPages.length) {
       const gaps = el('details', 'kg-gaps');
       gaps.open = keepGapsOpen || isScanHeavy;
@@ -498,14 +541,14 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
         const batchStatus = el('span', 'kg-ocr-batch-status', '');
         batchStatus.setAttribute('role', 'status');
         const batchBtn = button(tr(`Batch OCR (${scanPages.length} pages)`, `批量串行 OCR（${scanPages.length} 页）`), async () => {
-          if (batchOcrRunning) return;
+          if (batchOcrRunning || manualOcrRunning) return;
           batchOcrRunning = true;
           batchOcrStop = false;
           batchBtn.hidden = true;
           pauseBtn.hidden = false;
           pauseBtn.disabled = false;
           error.textContent = '';
-          let recognized = 0;
+          let recognized = 0, indexChanged = false;
           try {
             for (let i = 0; i < scanPages.length; i += 1) {
               if (!valid() || batchOcrStop) break;
@@ -514,7 +557,8 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
                 `OCR ${i + 1}/${scanPages.length} (p.${p})…`,
                 `正在 OCR ${i + 1}/${scanPages.length}（第 ${p} 页）…`);
               const ans = await request(doc, 'ocr', { page: p });
-              if (ans?.recognized) recognized += 1;
+              if (ans.recognized && !ans.cached) recognized += 1;
+              if (ans.index_changed) indexChanged = true;
               if (!valid() || batchOcrStop) break;
               // Cool-down yield between pages to protect fanless M1 thermals.
               if (i + 1 < scanPages.length) await new Promise(r => setTimeout(r, 120));
@@ -522,14 +566,19 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
           } catch (err) {
             if (valid()) error.textContent = err.message;
           } finally {
-            batchOcrRunning = false;
-            if (valid()) {
-              pauseBtn.hidden = true;
-              batchBtn.hidden = false;
-              batchStatus.textContent = batchOcrStop
-                ? tr(`Paused (${recognized} recognized).`, `已暂停（新识别 ${recognized} 页）。`)
-                : tr(`Finished (${recognized} recognized).`, `完成（新识别 ${recognized} 页）。`);
-              if (recognized > 0) await refreshInPlace(true);
+            try {
+              if (valid()) {
+                pauseBtn.hidden = true;
+                batchBtn.hidden = false;
+                batchStatus.textContent = batchOcrStop
+                  ? tr(`Paused (${recognized} recognized).`, `已暂停（新识别 ${recognized} 页）。`)
+                  : tr(`Finished (${recognized} recognized).`, `完成（新识别 ${recognized} 页）。`);
+                if (recognized > 0 || indexChanged) await refreshAfterOcr(valid, true);
+              }
+            } catch (err) {
+              if (valid()) error.textContent = err.message;
+            } finally {
+              batchOcrRunning = false;
             }
           }
         }, 'kg-ocr-batch');
@@ -551,7 +600,7 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
           const tag = failed.includes(page) ? tr(' · Failed', ' · 失败')
             : lowTextPages.includes(page) ? tr(' · Low text', ' · 字少') : '';
           row.append(button('p.' + page + tag, () => jump({ page })));
-          if (state.can_ocr) row.append(ocrButton(() => page, { preserveGaps: true }));
+          if (state.can_ocr) row.append(ocrButton(() => page, valid, { preserveGaps: true }).ocr);
           next.before(row);
         }
         offset += 20;
@@ -561,30 +610,14 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
       results.append(gaps);
     }
 
-    if (state.can_ocr) {
-      const manual = el('details', 'kg-ocr-page');
-      const input = el('input');
-      Object.assign(input, {
-        type: 'number', min: 1, max: state.total, required: true,
-        value: Math.min(state.total, Math.max(1, window.__pdfReaderBridge.page || 1)),
-      });
-      input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
-      const row = el('div', 'kg-ocr-manual-row');
-      row.append(input, ocrButton(() => (input.reportValidity() ? input.valueAsNumber : null)));
-      manual.append(
-        el('summary', '', tr('OCR any PDF page', '指定页码运行本地 OCR')),
-        el('p', '', tr('For scanned pages with selectable headers, enter the PDF physical page number.',
-          '若扫描页仅有页眉可选文字，可输入 PDF 物理页码补充识别正文。')),
-        row,
-      );
-      results.append(manual);
-    }
+    if (state.can_ocr) results.append(manualOcr(valid));
 
     // Step 2: optional Agent handoff for indexed pages.
     if (!node) {
       results.append(graphPanel({
         doc, state: { ...cached, readable, ranges }, data, sync, jump,
         autoOpen: autoOpenAi, active: valid, change, el, button,
+        refreshIndex: () => refresh({ autoOpenAi: true }),
       }));
     }
 

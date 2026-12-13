@@ -148,12 +148,12 @@ const I18N = {
     closeEsc: '关闭 (Esc)',
     cancelEsc: '取消 (Esc)',
     deleteNote: '删除批注',
-    backTitle: (p) => (p ? `返回第 ${p} 页 (⌘[)` : '跳转后退 (⌘[)'),
-    fwdTitle: (p) => (p ? `前进到第 ${p} 页 (⌘])` : '跳转前进 (⌘])'),
+    backTitle: (p, shortcut = true) => (p ? '返回第 ' + p + ' 页' : '跳转后退') + (shortcut ? ' (⌘[)' : ''),
+    fwdTitle: (p, shortcut = true) => (p ? '前进到第 ' + p + ' 页' : '跳转前进') + (shortcut ? ' (⌘])' : ''),
     linkPeekCta: '点击跳转',
     linkPeekPage: (p) => `预览 · ${p}`,
     tocLoading: '正在加载目录…',
-    tocEmpty: '没有可用的内置目录。点击页段跳到该段首页。',
+    tocEmpty: '没有可跳转到本 PDF 页面的书签。点击页段可跳到该段首页。',
     noDoc: '尚未打开 PDF',
     notesEmpty: '暂无笔记。拖选文字高亮、按 H 用荧光笔，或按 A / Option+拖拽 框选公式图表。',
     notesCatEmpty: '此分类下暂无笔记',
@@ -303,12 +303,12 @@ const I18N = {
     closeEsc: 'Close (Esc)',
     cancelEsc: 'Cancel (Esc)',
     deleteNote: 'Delete note',
-    backTitle: (p) => (p ? `Back to p. ${p} (⌘[)` : 'Jump back (⌘[)'),
-    fwdTitle: (p) => (p ? `Forward to p. ${p} (⌘])` : 'Jump forward (⌘])'),
+    backTitle: (p, shortcut = true) => (p ? 'Back to p. ' + p : 'Jump back') + (shortcut ? ' (⌘[)' : ''),
+    fwdTitle: (p, shortcut = true) => (p ? 'Forward to p. ' + p : 'Jump forward') + (shortcut ? ' (⌘])' : ''),
     linkPeekCta: 'Click to jump',
     linkPeekPage: (p) => `Peek · ${p}`,
     tocLoading: 'Loading table of contents…',
-    tocEmpty: 'No usable bookmarks. Select a range to jump to its first page.',
+    tocEmpty: 'No bookmarks go to a page in this PDF. Select a range to jump to its first page.',
     noDoc: 'No PDF open yet',
     notesEmpty: 'No notes yet. Select text to highlight, press H for Pen, or A / Option+drag to crop an area.',
     notesCatEmpty: 'No notes in this category',
@@ -393,6 +393,7 @@ const S = {
   loadToken: 0,
   initialPage: 1,
   outline: null,
+  tocUsesPageGroups: false,
   library: [],
   typora: false,
   unanchorable: new Set(),
@@ -566,12 +567,16 @@ function toast(msg, ms = 2600) {
   toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
 
-async function copyText(text, silent = false) {
+async function copyText(text, silent = false, current = () => true) {
+  if (!current()) return false;
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
     copied = true;
   } catch {
+    // A textarea appended to body cannot take focus behind a native modal.
+    // execCommand may still report success while retaining the old clipboard.
+    if (!current() || document.querySelector('dialog:modal')) return false;
     const ta = el('textarea');
     ta.value = text;
     ta.style.cssText = 'position:fixed;opacity:0';
@@ -876,6 +881,12 @@ function updateNavHistoryUI() {
   bFwd.disabled = !S.pdf || !S.forwardStack.length;
   bBack.title = T().backTitle(lastBack?.page || 0);
   bFwd.title = T().fwdTitle(lastFwd?.page || 0);
+  const menuBack = $('mi-jump-back');
+  const menuFwd = $('mi-jump-forward');
+  menuBack.hidden = bBack.disabled;
+  menuFwd.hidden = bFwd.disabled;
+  menuBack.textContent = T().backTitle(lastBack?.page || 0, false);
+  menuFwd.textContent = T().fwdTitle(lastFwd?.page || 0, false);
 }
 
 $('btn-back').addEventListener('click', navBack);
@@ -983,7 +994,7 @@ function updatePageUI() {
   const showBook = Boolean(S.pdf && bp && bp !== String(S.page));
   pill.textContent = showBook ? (S.lang === 'zh' ? `书${bp}` : `bk ${bp}`) : '';
   pill.classList.toggle('hidden', !showBook);
-  if (S.outline?.length === 0 && S.drawerTab === 'toc' && drawerOpen()) markCurrentPageGroup();
+  if (S.tocUsesPageGroups && S.drawerTab === 'toc' && drawerOpen()) markCurrentPageGroup();
 }
 
 function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.currentScaleValue) {
@@ -1505,6 +1516,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     activeId: null,
     popId: null,
     outline: null,
+    tocUsesPageGroups: false,
     initialPage: clamp(page || doc.last_page || 1, 1, pdf.numPages),
     backStack: [],
     forwardStack: [],
@@ -1554,11 +1566,7 @@ async function openDoc(doc, { page = 0 } = {}) {
     }
   }).catch(() => {});
 
-  pdf.getOutline().catch(() => []).then((o) => {
-    if (pdf !== S.pdf) return;
-    S.outline = hasTocDestination(o) ? o : [];
-    if (drawerOpen() && S.drawerTab === 'toc') renderDrawer();
-  });
+  void loadPdfOutline(pdf);
 
   if (S.showNativeAnnots) loadNativeAnnots();
   reportState({ immediate: true });
@@ -3202,6 +3210,12 @@ $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   closeFloating();
+  if (act === 'jump-back' || act === 'jump-forward') {
+    $('btn-more').focus();
+    if (act === 'jump-back') navBack();
+    else navForward();
+    return;
+  }
   if (act === 'initialize') return window.__pdfReaderM1.openKnowledge(true);
   if (act === 'rotate') return rotatePages();
   if (act === 'night') {
@@ -3673,10 +3687,38 @@ function markCurrentPageGroup() {
   }
 }
 
-function hasTocDestination(items, level = 0) {
-  return Array.isArray(items) && items.some(item => item && (
-    item.dest || item.url || (level < 4 && hasTocDestination(item.items, level + 1))
-  ));
+async function hasLocalTocDestination(pdf, items, level = 0) {
+  if (!Array.isArray(items)) return false;
+  for (const item of items) {
+    if (pdf !== S.pdf) return false;
+    // A named destination may have been removed while a bookmark still
+    // refers to it. Explicit destinations can also refer to missing pages.
+    // Stop after the first navigable bookmark rather than resolving every row.
+    if (item?.dest && await resolveDestTarget(item.dest).catch(() => null)) return true;
+    if (level < 4 && item?.items?.length && await hasLocalTocDestination(pdf, item.items, level + 1)) return true;
+  }
+  return false;
+}
+
+function externalTocItems(items, level = 0, external = []) {
+  if (!Array.isArray(items)) return external;
+  for (const item of items) {
+    // PDF.js has already resolved the URL. Retain working external links
+    // alongside the physical PDF ranges without displaying dead headings.
+    if (item?.url) external.push({ title: item.title, url: item.url });
+    if (level < 4 && item?.items?.length) externalTocItems(item.items, level + 1, external);
+  }
+  return external;
+}
+
+async function loadPdfOutline(pdf) {
+  const items = await pdf.getOutline().catch(() => []);
+  if (pdf !== S.pdf) return;
+  const usable = await hasLocalTocDestination(pdf, items);
+  if (pdf !== S.pdf) return;
+  S.tocUsesPageGroups = !usable;
+  S.outline = usable ? items : externalTocItems(items);
+  if (drawerOpen() && S.drawerTab === 'toc') renderDrawer();
 }
 
 function renderToc(body) {
@@ -3684,7 +3726,7 @@ function renderToc(body) {
     body.append(el('div', 'drawer-empty', T().tocLoading));
     return;
   }
-  if (!S.outline.length) {
+  if (S.tocUsesPageGroups) {
     const pdf = S.pdf;
     body.append(el('p', 'toc-fallback-note', T().tocEmpty));
     for (const { first, last, label } of window.__pdfReaderM1.pdfPageGroups(S.pages)) {
@@ -3700,7 +3742,6 @@ function renderToc(body) {
       body.append(b);
     }
     markCurrentPageGroup();
-    return;
   }
   const walk = (items, level) => {
     for (const item of items) {

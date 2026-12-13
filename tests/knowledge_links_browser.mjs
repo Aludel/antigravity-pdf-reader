@@ -146,6 +146,24 @@ assert pdf_graph_batch(token, 0, {'edges': [edge]})['phase'] == 'done'
   assert.equal((await read()).edges.length, 0);
   assert.equal(await page.isDisabled('.kg-ai-links-accept'), true);
   await page.check('.kg-ai-link-suggestion input');
+  // A validated rollback is different from a disconnected response: here the
+  // gateway explicitly refuses an outdated checkbox choice and changes nothing.
+  const rejectChoice = async route => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'accept') return route.continue();
+    const response = await route.fetch({ postData: JSON.stringify({ ...body, ids: ['outdated-choice'] }) });
+    assert.equal((await response.json()).transaction_rejected, true);
+    await route.fulfill({ response });
+  };
+  await page.route('**/api/knowledge/links', rejectChoice);
+  await page.click('.kg-ai-links-accept');
+  await page.locator('.kg-ai-link-status').filter({ hasText: 'Unknown connection suggestion' }).waitFor();
+  assert.equal(await page.locator('.kg-ai-link-suggestion input').isEnabled(), true);
+  await page.locator('.kg-ai-link-suggestion input').uncheck();
+  assert.equal(await page.isDisabled('.kg-ai-links-accept'), true);
+  assert.equal((await read()).edges.length, 0);
+  await page.unroute('**/api/knowledge/links', rejectChoice);
+  await page.locator('.kg-ai-link-suggestion input').check();
   let lost;
   await page.route('**/api/knowledge/links', async route => {
     const body = route.request().postDataJSON();

@@ -34,7 +34,7 @@ function element() {
 
 const ids = ['ns-merge', 'ns-merge-path', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
   'ns-merge-copy', 'ns-proposal', 'ns-original', 'ns-merge-title', 'ns-merge-help', 'ns-original-label',
-  'ns-proposal-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
+  'ns-proposal-label', 'ns-merge-steps', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
   'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
   'ns-mode-overview', 'ns-conflict-comparison', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
 const ui = Object.fromEntries(ids.map(id => [id, element()]));
@@ -440,4 +440,50 @@ test('resolveAgentBrand maps direct providers and host agents to branded beacons
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { provider: 'openai', model: 'gpt-4o' }).id, 'generic');
   assert.equal(resolveAgentBrand({ execution_mode: 'direct' }, { hostAgent: 'claude', provider: 'openai', model: 'gpt-4o', recipient: 'OpenAI' }).id, 'generic');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, {}).id, 'generic');
+});
+
+test('merge review keeps its ordered line summary current while editing', async t => {
+  const res = { path: 'fixture.md', full_md: 'Intro\nProof\nExample\nEnd', merged_md_hash: 'h1',
+    draft_path: 'draft.md', draft_version: 1, draft_text: 'draft', proposed_md: 'Intro\nProof\nNew\nEnd' };
+  notesMyApi.read = async () => ({ ...res });
+  setDoc({ id: 'line-summary' });
+  await ui['ns-tab-book'].fire();
+  await ui['ns-confirm-btn'].fire();
+  assert.equal(ui['ns-merge'].open, true);
+  t.after(() => ui['ns-merge-close'].fire());
+  const steps = ui['ns-merge-steps'];
+  assert.match(steps.textContent, /\+1 \/ -1 lines/);
+  function editProposal(text) {
+    ui['ns-proposal'].value = text;
+    ui['ns-proposal'].fire('input');
+    return steps.textContent;
+  }
+  assert.match(editProposal(res.full_md), /No line differences/);
+  assert.match(editProposal('Intro\nExample\nProof\nEnd'), /\+1 \/ -1 lines/);
+  assert.match(editProposal('Intro\nProof\nProof\nExample\nEnd'), /\+1 \/ -0 lines/);
+  assert.match(editProposal(res.full_md + '\nChapter 1\nChapter 2\nChapter 3'), /\+3 \/ -0 lines/);
+});
+
+test('unfinished Markdown URLs stay literal and escaped labels render without placeholders', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  const url = 'https://example.org/paper';
+  for (const prefix of ['[Paper](', '![Paper](']) {
+    assert.equal(renderMdMath(prefix + url), '<p>' + prefix + url + '</p>');
+    assert.match(renderMdMath(prefix + url + ')'), /href="https:\/\/example.org\/paper"/);
+  }
+  assert.match(renderMdMath('[A\\_1 and **bold**](' + url + ')'), /A_1 and <strong>bold<\/strong><\/a>/);
+  assert.match(renderMdMath('![Figure \\_2](.pdfnotes/captures/cap.png)'), /data-capture="cap.png">Figure _2<\/span>/);
+  assert.match(renderMdMath('[Paper](https://example.org/paper_(English)?v=1&lang=en)'), /href="https:\/\/example.org\/paper_\(English\)\?v=1&amp;lang=en"/);
+});
+
+test('a relation at the start of a LaTeX line is not a Markdown quote', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  for (const [open, close] of [['$$', '$$'], ['\\[', '\\]'], ['\\begin{aligned}', '\\end{aligned}']]) {
+    const math = renderMdMath(open + '\na\n> b\n' + close + '\n> A genuine quote');
+    assert.match(math, /a\n&gt; b[\s\S]*?<\/code><\/div>\n<blockquote>\n<p>A genuine quote<\/p>/);
+    assert.doesNotMatch(math, /M1PH/);
+  }
+  const quotedMath = renderMdMath('> $$\n> a\n> > b\n> $$');
+  assert.match(quotedMath, /^<blockquote>\n<div .*><code>a\n&gt; b<\/code><\/div>\n<\/blockquote>$/);
+  assert.match(renderMdMath('$$\n> A separate quote while writing'), /<blockquote>\n<p>A separate quote/);
 });
