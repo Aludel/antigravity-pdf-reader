@@ -71,8 +71,10 @@ try {
     return { doc: params, node: added.selected };
   }, source);
   await page.click('#btn-knowledge');
+  await page.click('.kg-more-tools > summary');
+  await page.click('.kg-action-mastery');
   await page.locator('.kg-node').filter({ hasText: 'Gradient descent' }).click();
-  await page.click('.kg-mastery summary');
+  await page.locator('.kg-mastery[open]').waitFor();
   const enabled = page.locator('.kg-mastery-enabled');
   await enabled.waitFor();
   assert.equal(await enabled.isChecked(), false);

@@ -101,6 +101,7 @@ pdf.save(sys.argv[1])
   const add = async name => {
     await page.click('.kg-add');
     await page.fill('.kg-edit-form [name=name]', name);
+    await page.click('.kg-edit-options summary');
     await page.fill('.kg-edit-form [name=summary]', 'Private synthetic summary, do not send');
     await page.click('.kg-save');
     await page.locator('.kg-card-title-group h2').filter({ hasText: new RegExp('^' + name + '$') }).waitFor();
@@ -109,10 +110,12 @@ pdf.save(sys.argv[1])
   await add('Matrix multiplication');
   assert.equal(packets.length, 0, 'default-off must never call a model');
 
-  await page.click('.kg-connect');
+  await page.click('.kg-action-link');
+  await page.click('.kg-relation-pick[data-relation=requires]');
+  await node('Matrix multiplication').press('Enter');
   await node('Addition').press('Enter');
   await page.waitForSelector('.kg-link-preview');
-  await page.selectOption('.kg-link-preview [name=relation]', 'requires');
+  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'requires');
   await page.click('.kg-link-reverse');
   assert.match(await page.innerText('.kg-link-direction'), /Addition.*(?:prerequisite|先修)/);
   assert.equal((await read()).edges.length, 0, 'preview alone must never write');
@@ -124,30 +127,52 @@ pdf.save(sys.argv[1])
   await page.waitForSelector('.kg-edge-requires', { state: 'detached' });
   assert.equal((await read()).edges.length, 0);
 
+  async function dragToAddition() {
+    const port = page.locator('.kg-link-port');
+    // The graph can refit by one frame when the relation picker collapses.
+    // Wait for Playwright to see a stable, hit-testable port before raw mouse input.
+    await port.click({ trial: true });
+    const begin = await port.boundingBox();
+    const end = await node('Addition').boundingBox();
+    await page.mouse.move(begin.x + begin.width / 2, begin.y + begin.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 12 });
+    await page.waitForSelector('.kg-link-guide');
+    await page.mouse.up();
+  }
   await node('Matrix multiplication').click();
-  const port = page.locator('.kg-link-port');
-  const begin = await port.boundingBox();
-  const end = await node('Addition').boundingBox();
-  await page.mouse.move(begin.x + begin.width / 2, begin.y + begin.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 12 });
-  await page.waitForSelector('.kg-link-guide');
-  await page.mouse.up();
+  await dragToAddition();
+  await page.waitForSelector('.kg-relation-picker');
+  assert.equal(await page.locator('.kg-link-preview').count(), 0);
+  assert.equal((await read()).edges.length, 0, 'dragging endpoints does not pick a type or write a link');
+  await page.click('.kg-relation-pick[data-relation=applies]');
   await page.waitForSelector('.kg-link-preview');
-  await page.selectOption('.kg-link-preview [name=relation]', 'applies');
+  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'applies');
   await page.click('.kg-link-preview .kg-link');
   await page.waitForSelector('.kg-edge-applies[marker-mid]');
   await page.click('.kg-link-undo');
   await page.waitForSelector('.kg-edge-applies', { state: 'detached' });
-  await page.click('.kg-connect');
+  await page.click('.kg-action-link');
+  await page.click('.kg-relation-pick[data-relation=contrasts]');
+  await dragToAddition();
+  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'contrasts');
+  assert.equal(await page.locator('.kg-relation-picker').isVisible(), false, 'a pre-chosen type is reused by dragging');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.kg-link-preview', { state: 'detached' });
+  assert.equal((await read()).edges.length, 0, 'typed drag still requires explicit Save');
+  await page.click('.kg-action-link');
+  await page.click('.kg-relation-pick[data-relation=related]');
   await node('Addition').press('Escape');
   assert.equal((await read()).edges.length, 0, 'keyboard cancellation must not write');
 
   const enable = async mode => {
+    await page.click('.kg-more-tools > summary');
     await page.click('.kg-ai-links-settings');
     await page.selectOption('.kg-link-ai-dialog [name=mode]', mode);
     await page.click('.kg-ai-links-enable');
-    await page.waitForSelector('.kg-ai-links-settings[aria-pressed=true]');
+    await page.waitForSelector('.kg-ai-links-settings[aria-pressed=true]', { state: 'attached' });
+    await page.waitForSelector('.kg-ai-on');
+    assert.equal(await page.locator('.kg-more-tools').getAttribute('open'), null);
   };
   await enable('suggest');
   await add('Scalar multiplication');
@@ -175,10 +200,31 @@ with pdf_store._open_rw() as conn:
     conn.execute("BEGIN IMMEDIATE")
     pdf_learning_budget.reserve(conn)
 `], { env: { ...process.env, PDF_READER_NOTES_DIR: join(root, 'notes'), PDF_READER_RUN_DIR: join(root, 'run') } });
+  await page.click('.kg-more-tools > summary');
   await page.click('.kg-ai-links-settings');
   await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /3\/5/ }).waitFor();
+  let failedStop;
+  const dropFirstStop = route => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'revoke' || failedStop) return route.continue();
+    failedStop = body;
+    return route.abort();
+  };
+  await page.route('**/api/knowledge/links', dropFirstStop);
   await page.click('.kg-ai-links-off');
-  await page.waitForSelector('.kg-ai-links-settings[aria-pressed=false]');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-status')
+    .filter({ hasText: /server did not confirm|未收到服务端确认/ }).waitFor();
+  await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
+  const retriedStop = page.waitForResponse(r => r.url().endsWith('/api/knowledge/links')
+    && r.request().postDataJSON().op === 'revoke');
+  await page.locator('.kg-ai-links-off').filter({ hasText: /Retry stop|重试停止/ }).click();
+  const stopResponse = await retriedStop;
+  assert.deepEqual(stopResponse.request().postDataJSON(), failedStop);
+  assert.equal((await stopResponse.json()).ok, true);
+  await page.unroute('**/api/knowledge/links', dropFirstStop);
+  await page.waitForSelector('.kg-link-ai-dialog', { state: 'detached' });
+  await page.waitForSelector('.kg-ai-links-settings[aria-pressed=false]', { state: 'attached' });
+  await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
 
   await enable('auto');
   let dropped = 0;
@@ -204,16 +250,19 @@ with pdf_store._open_rw() as conn:
   assert.equal((await read()).edges.length, 1);
   await add('Exponentiation');
   await allowance.filter({ hasText: /1\/5/ }).waitFor();
+  await page.click('.kg-more-tools > summary');
   await page.click('.kg-ai-links-settings');
   await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
   await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
   const interruptBudget = route => route.request().postDataJSON().op === 'budget'
     ? route.fulfill({ json: { ok: false, error: 'Temporary budget read failure' } }) : route.continue();
   await page.route('**/api/knowledge/links', interruptBudget);
+  await page.click('.kg-more-tools > summary');
   await page.click('.kg-ai-links-settings');
   await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /unavailable|暂时无法/ }).waitFor();
   await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
   await page.unroute('**/api/knowledge/links', interruptBudget);
+  await page.click('.kg-more-tools > summary');
   await page.click('.kg-ai-links-settings');
   await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
   await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
