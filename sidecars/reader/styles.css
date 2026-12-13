@@ -1922,6 +1922,7 @@ body.kg-resizing .kg-resizer::after {
   border-color: transparent;
   color: var(--ag-fg);
 }
+.kg-dialog button.kg-focus:disabled { opacity: 0.38; cursor: default; }
 .kg-dialog button.kg-add {
   background: color-mix(in srgb, var(--ag-accent) 13%, transparent);
   border-color: color-mix(in srgb, var(--ag-accent) 28%, transparent);
@@ -2827,6 +2828,7 @@ body.kg-resizing .kg-resizer::after {
 }
 .kg-dialog .kg-graph-footer button.kg-accept-graph { background: var(--ag-accent); border-color: transparent; color: var(--ag-accent-fg); font-weight: 600; }
 .kg-dialog .kg-graph-footer button.kg-discard { color: var(--ag-fg-2); background: transparent; border-color: transparent; }
+.kg-ai .kg-supp-badge { margin-left: 4px; vertical-align: 1px; }
 
 @container kg-panel (max-width: 740px) {
   .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 58%) minmax(0, 1fr); }

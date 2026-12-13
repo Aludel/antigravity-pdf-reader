@@ -14,6 +14,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 export const PLUGIN_ROOT = join(__dirname, '..', '..');
 export const LAUNCHER = join(PLUGIN_ROOT, 'bin', 'mcp-launcher.mjs');
 export const SKILL_PATH = join(PLUGIN_ROOT, 'skills', 'pdf-reader', 'SKILL.md');
+export const INIT_SKILL_PATH = join(PLUGIN_ROOT, 'skills', 'pdf-init', 'SKILL.md');
 
 export const name = 'pdf-reader';
 
@@ -24,17 +25,25 @@ export function apply(ctx, config = {}) {
     ...(config.pythonPath ? { PDF_READER_PYTHON: String(config.pythonPath) } : {}),
   };
 
-  // 1. Register the skill if DeepSeek Harness's skill registry is present on context
+  // 1. Register skills if DeepSeek Harness's skill registry is present on context
   if (ctx?.skills && typeof ctx.skills.register === 'function') {
-    try {
-      const content = readFileSync(SKILL_PATH, 'utf-8');
-      ctx.skills.register({
+    for (const entry of [
+      {
         name: 'pdf-reader',
         description: 'Read, search, highlight, crop equations, and sync PDF reading notes to Markdown / Typora.',
         path: SKILL_PATH,
-        content,
-      });
-    } catch {}
+      },
+      {
+        name: 'pdf-init',
+        description: 'Initialize a local PDF for study and build an evidence-backed full-book knowledge map via pdf_graph_batch.',
+        path: INIT_SKILL_PATH,
+      },
+    ]) {
+      try {
+        const content = readFileSync(entry.path, 'utf-8');
+        ctx.skills.register({ ...entry, content });
+      } catch {}
+    }
   }
 
   // 2. Mount the stdio MCP server through @deepseek-ai/dsh-mcp-client if available

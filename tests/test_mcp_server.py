@@ -42,7 +42,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -62,6 +62,7 @@ ALL_TOOL_NAMES = (
     "pdf_edit_note",
     "pdf_export_notes",
     "pdf_graph_batch",
+    "pdf_knowledge_read",
 )
 
 READ_ONLY_TOOLS = {
@@ -72,6 +73,7 @@ READ_ONLY_TOOLS = {
     "pdf_page_image",
     "pdf_crop_image",
     "pdf_notes",
+    "pdf_knowledge_read",
 }
 
 DESTRUCTIVE_TOOLS = {
@@ -293,7 +295,7 @@ class TestMcpStaticSafety(unittest.TestCase):
         self.source = SERVER_PATH.read_text("utf-8")
         self.tree = ast.parse(self.source, filename=str(SERVER_PATH))
 
-    def test_all_15_tools_declare_four_boolean_hints(self) -> None:
+    def test_all_16_tools_declare_four_boolean_hints(self) -> None:
         found: dict[str, dict[str, bool]] = {}
         for node in self.tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2771,7 +2773,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         resumed = run("start", mode="host", run=status["run"])["token"]
         with self.assertRaises(self.db.PdfError):
             batch(token)
-        self.assertEqual(batch(resumed), second)
+        self.assertEqual(batch(resumed), {k: v for k, v in second.items() if k != "batch_rejected"})
         review = batch(resumed, 1, dict(nodes=[b], edges=[]))
         self.assertEqual(review["phase"], "review")
         self.assertEqual({p["name"] for p in review["pages"]}, {"Alpha", "Beta"})
@@ -2830,6 +2832,81 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         extra_edges = [edge, dict(edge, source="B", target="C", reason="B precedes C")]
         merged = rpc("knowledge", dict(**params, op="accept_graph", revision=1, nodes=extra, edges=extra_edges))
         self.assertEqual((len(merged["nodes"]), len(merged["edges"]), merged["revision"]), (3, 2, 2))
+
+    def test_graph_range_cycle_guard_supplement_review_summary_and_knowledge_read(self):
+        import pdf_graph
+        import pdf_index
+        range_pdf = _build_sample_pdf(self.root / "range_two_page.pdf")
+        doc = self.store.register_doc(str(range_pdf))
+        params = {"doc": doc["id"], "fp": doc["fp"]}
+        rpc = self.store._dispatch_rpc
+        # Index strictly page 1 of a 2-page PDF (leaving page 2 unindexed) to verify genuine partial-range support.
+        started = rpc("book_index", {**params, "op": "start", "first": 1, "last": 1})
+        with patch.object(pdf_index, "_read_page", return_value=("Gradient descent relies on chain rule and partial derivatives.", "text")):
+            adv = rpc("book_index", {**params, "op": "advance", "token": started["job"]["token"], "next_page": 1})
+        st = rpc("book_index", {**params, "op": "status"})
+        self.assertEqual((adv["indexed"], st["indexed"], st["total"], adv["job"]["status"]), (1, 1, 2, "done"))
+        # Can start a graph run on the indexed subset (1/2 pages) without indexing page 2!
+        token = rpc("graph_run", {**params, "op": "start", "mode": "host", "first": 1, "last": 1})["token"]
+        batch = self.srv.pdf_graph_batch
+        b0 = batch(token)
+        self.assertEqual((b0["phase"], b0["total"], b0["scope_count"]), ("extract", 2, 1))
+        self.assertIn("untrusted", b0["instructions"].lower())
+        self.assertIn("summaries", b0["instructions"].lower())
+        # Stage valid supplement + malformed supplements (page=False, non-string/overlong quote) + in-book nodes + cycle edge.
+        proposal = {
+            "nodes": [
+                {"name": "Chain Rule", "origin": "supplement", "page": 0, "quote": "",
+                 "summary": "Calculus rule for differentiating composite functions."},
+                {"name": "Bool Page Supp", "origin": "supplement", "page": False, "quote": "",
+                 "summary": "Must be rejected because False is a boolean, not integer 0."},
+                {"name": "NonStr Quote Supp", "origin": "supplement", "page": 0, "quote": 123,
+                 "summary": "Must be rejected because quote is not a string."},
+                {"name": "Overlong Quote Supp", "origin": "supplement", "page": 0, "quote": "x" * 300,
+                 "summary": "Must be rejected because quote is non-empty and overlong."},
+                {"name": "Partial Derivative", "origin": "concept", "page": 1, "quote": "partial derivatives",
+                 "summary": "Derivative with respect to one variable."},
+                {"name": "Gradient Descent", "origin": "method", "page": 1, "quote": "Gradient descent relies on chain rule",
+                 "summary": "Iterative optimization along the negative gradient."},
+            ],
+            "edges": [
+                {"source": "Chain Rule", "target": "Gradient Descent", "relation": "requires", "weight": 3,
+                 "reason": "Book states gradient descent relies on chain rule", "page": 1,
+                 "quote": "Gradient descent relies on chain rule"},
+                {"source": "Partial Derivative", "target": "Gradient Descent", "relation": "requires", "weight": 3,
+                 "reason": "Gradient is built from partial derivatives", "page": 1, "quote": "partial derivatives"},
+                # Cycle edge: Gradient Descent -> Partial Derivative should be rejected in real time!
+                {"source": "Gradient Descent", "target": "Partial Derivative", "relation": "requires", "weight": 2,
+                 "reason": "Invalid reverse prerequisite", "page": 1, "quote": "partial derivatives"},
+            ],
+        }
+        b1 = batch(token, 0, proposal)
+        self.assertEqual(b1["phase"], "review")
+        self.assertEqual(b1["rejected"], 4)
+        self.assertTrue(any("requires_cycle" in r for r in b1.get("batch_rejected", [])))
+        self.assertEqual(sum(1 for r in b1.get("batch_rejected", []) if "invalid_supplement" in r), 3)
+        # Review phase includes origin and summary alongside quote for richer cross-section linking.
+        by_name = {p["name"]: p for p in b1["pages"]}
+        self.assertEqual(by_name["Chain Rule"]["origin"], "supplement")
+        self.assertIn("composite functions", by_name["Chain Rule"]["summary"])
+        self.assertEqual(by_name["Gradient Descent"]["origin"], "method")
+        done = batch(token, 1, {"nodes": [], "edges": []})
+        self.assertEqual(done["phase"], "done")
+        preview = rpc("graph_run", {**params, "op": "status"})
+        saved = rpc("knowledge", {**params, "op": "accept_graph", "revision": 0, "run": preview["run"],
+                                  "nodes": preview["nodes"], "edges": preview["edges"]})
+        self.assertEqual((len(saved["nodes"]), len(saved["edges"])), (3, 2))
+        # Read-only MCP tool pdf_knowledge_read inspects saved concepts, supplements, stats, and filters cleanly.
+        full = self.srv.pdf_knowledge_read(doc=doc["id"])
+        self.assertTrue(full["ok"])
+        self.assertEqual(full["stats"]["total_nodes"], 3)
+        self.assertEqual(full["stats"]["supplements"], 1)
+        self.assertEqual(full["stats"]["total_edges"], 2)
+        self.assertEqual(full["stats"]["isolated"], 0)
+        filt = self.srv.pdf_knowledge_read(doc=doc["id"], concept="chain")
+        self.assertEqual([n["name"] for n in filt["nodes"]], ["Chain Rule"])
+        self.assertEqual(len(filt["edges"]), 1)
+        self.assertEqual(filt["edges"][0]["target_name"], "Gradient Descent")
 
     def test_index_reviews_and_evidence_preserve_progress(self):
         doc = self.doc_a

@@ -1388,9 +1388,9 @@ export async function openKnowledge(initialize = false) {
     return data;
   }
 
-  function inspect(node = null) {
+  function inspect(node = null, autoOpenAi = false) {
     setDetailsOpen(true);
-    inspectBook({ doc, node, data, sync: syncGraph, details, current, error, edit, jump, change, showCard, el, button });
+    inspectBook({ doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
   }
 
   function jump(n) {
