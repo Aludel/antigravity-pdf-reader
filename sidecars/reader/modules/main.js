@@ -65,6 +65,9 @@ export function initM1() {
     openKnowledge,
     closeKnowledge,
     isKnowledgeOpen,
+    relayoutSidebars() {
+      emit('layout:sidebars');
+    },
     choosePdfExport,
     pdfExportInfo,
     reviewNotes() {

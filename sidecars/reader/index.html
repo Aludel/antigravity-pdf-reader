@@ -11,7 +11,7 @@
 </head>
 <body>
   <div id="app" class="app">
-    <!-- ===== full-width 38px top bar above stage (never hidden or squeezed by sidebars/notes) ===== -->
+    <!-- ===== full-width 36px top bar above stage (never hidden or squeezed by sidebars/notes) ===== -->
     <header id="topbar" class="topbar">
       <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
@@ -50,8 +50,8 @@
         <button id="btn-area" type="button" class="icon-btn" title="Area Marquee (A or Option+Drag)" aria-label="Area marquee">
           <svg class="ico" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
         </button>
-        <button id="btn-page-note" type="button" class="icon-btn" title="Add Page Note (N)" aria-label="Page note">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+        <button id="btn-page-note" type="button" class="icon-btn" title="Notes Sidebar (N)" aria-label="Page note">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
         </button>
         <span class="tb-sep" aria-hidden="true"></span>
         <button id="btn-knowledge" type="button" class="icon-btn kg-entry-btn" title="Knowledge Map (K)" aria-label="Knowledge Map">
@@ -61,7 +61,7 @@
           <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         </button>
         <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="Contents & Notes" aria-label="Contents and notes">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
           <span id="badge-count" class="badge hidden">0</span>
         </button>
         <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
@@ -120,17 +120,17 @@
           <div id="viewer" class="pdfViewer"></div>
         </div>
 
-        <!-- ===== top multi-capture tray (0px when empty, compact 56px bar when populated) ===== -->
-        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Capture tray">
+        <!-- ===== top multi-item collector bar (0px when empty, compact bar when populated) ===== -->
+        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Multi-select Q&A and AI annotation collector">
           <div id="tray-cards" class="tray-cards"></div>
           <div class="tray-controls">
-            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected captures…" autocomplete="off">
+            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected items or request an AI note…" autocomplete="off">
             <button id="tray-send-chat" type="button" class="tbtn hidden">Send to current chat</button>
             <button id="tray-copy-chat" type="button" class="tbtn">Copy question</button>
-            <button id="tray-ai-note" type="button" class="primary-btn small">Write AI Note</button>
+            <button id="tray-ai-note" type="button" class="primary-btn small">AI Note</button>
             <button id="tray-direct" type="button" class="tbtn hidden"></button>
             <button id="tray-clear-selected" type="button" class="tbtn hidden">Clear selected</button>
-            <button id="tray-clear" type="button" class="pill-x" title="Clear tray" aria-label="Clear tray">×</button>
+            <button id="tray-clear" type="button" class="pill-x" title="Clear collector" aria-label="Clear collector">×</button>
           </div>
         </section>
 
@@ -148,9 +148,9 @@
             <button id="pen-close" type="button" class="pill-x" title="Exit pen (Esc)" aria-label="Exit pen">×</button>
           </div>
 
-          <!-- slim 28px pinned context chip -->
+          <!-- slim pinned context chip -->
           <div id="ctx-chip" class="top-pill ctx-chip hidden" role="status" aria-live="polite">
-            <span class="ctx-pin" aria-hidden="true">📌</span>
+            <span class="ctx-pin" aria-hidden="true"><svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg></span>
             <span id="ctx-chip-text" class="ctx-chip-text"></span>
             <button id="ctx-preview-btn" type="button" class="pill-act">Preview</button>
             <button id="ctx-clear-btn" type="button" class="pill-x" title="Clear pinned context" aria-label="Clear context">×</button>
@@ -213,8 +213,8 @@
             </div>
             <span class="sep"></span>
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
-            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin">📌 Pin Context</button>
-            <button type="button" class="tbtn" data-act="tray" id="sel-tray">＋ Tray</button>
+            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin" title="Single quick ask: pin this selection and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
+            <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect multiple items across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
           </div>
           <div id="sel-followup-row" class="sel-row hidden">
@@ -234,8 +234,8 @@
             <button type="button" class="swatch sw-blue" data-area-color="blue" title="Save area note: Question"></button>
           </div>
           <span class="sep"></span>
-          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin">📌 Pin Context</button>
-          <button type="button" class="tbtn" data-area-act="tray" id="area-tray">＋ Tray</button>
+          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin" title="Single quick ask: pin this crop and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
+          <button type="button" class="tbtn" data-area-act="tray" id="area-tray" title="Collect multiple crops/texts across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
           <button type="button" class="tbtn" data-area-act="copy" id="area-copy">Copy Image</button>
           <button type="button" class="pill-x" data-area-act="cancel" id="area-cancel" title="Cancel (Esc)" aria-label="Cancel">×</button>
         </div>
@@ -249,7 +249,8 @@
               <button type="button" class="swatch sw-green" data-color="green" title="Concept"></button>
               <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
             </div>
-            <button id="pop-pin" type="button" class="tbtn strong" title="Pin as question context">📌 Context</button>
+            <span id="pop-badge" class="pop-kind-badge hidden"></span>
+            <button id="pop-pin" type="button" class="tbtn strong" title="Single quick ask: pin this annotation and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
             <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text or image">Copy</button>
             <button id="pop-delete" type="button" class="icon-btn danger" title="Delete note" aria-label="Delete">
               <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
@@ -261,7 +262,7 @@
 
         <!-- ===== page note editor (positioned near top-center, away from bottom Ask pill) ===== -->
         <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="Page note">
-          <div class="pn-head" id="pn-head-label">📝 Page 1 Note</div>
+          <div class="pn-head" id="pn-head-label">Page 1 Note</div>
           <textarea id="pn-text" class="pop-comment" rows="4" placeholder="Write takeaways, summary, or open questions for this page… (⌘Enter to save)"></textarea>
           <div class="pn-actions">
             <button id="pn-cancel" type="button" class="ghost-btn small">Cancel</button>
@@ -436,7 +437,7 @@
         </div>
       </section>
 
-      <!-- ===== responsive drawer (docked 280px when stage >= 680px, overlay when < 680px) ===== -->
+      <!-- ===== docked right sidebar drawer (Contents & Notes) ===== -->
       <aside id="drawer" class="drawer hidden" aria-label="Contents and Notes">
         <div class="drawer-head">
           <div class="tabs" role="tablist">
@@ -451,11 +452,11 @@
           <button type="button" class="fchip" data-filter="red"><i class="dot dot-red"></i><span id="fchip-red">Hard</span></button>
           <button type="button" class="fchip" data-filter="green"><i class="dot dot-green"></i><span id="fchip-green">Concept</span></button>
           <button type="button" class="fchip" data-filter="blue"><i class="dot dot-blue"></i><span id="fchip-blue">Question</span></button>
-          <button type="button" class="fchip" data-filter="area" id="fchip-area">⬚ Area</button>
-          <button type="button" class="fchip" data-filter="note" id="fchip-note">📝 Notes</button>
-          <button type="button" class="fchip hidden" data-filter="qa" id="fchip-qa">❓ Q&amp;A</button>
+          <button type="button" class="fchip" data-filter="area" id="fchip-area"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/></svg><span class="btn-lbl">Area</span></button>
+          <button type="button" class="fchip" data-filter="note" id="fchip-note"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg><span class="btn-lbl">Notes</span></button>
+          <button type="button" class="fchip hidden" data-filter="qa" id="fchip-qa"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.6 2.6 0 0 1 4.9.9c0 1.6-2.5 2.1-2.5 3.3"/><circle class="ico-fill" cx="12" cy="16.8" r="1"/></svg><span class="btn-lbl">Q&amp;A</span></button>
           <button type="button" class="fchip hidden" data-filter="native" id="fchip-native">PDF</button>
-          <button id="drawer-add-note" type="button" class="fchip add-chip" title="Add a note to the current page (N)">＋ Note</button>
+          <button id="drawer-add-note" type="button" class="fchip add-chip" title="Open Notes sidebar for current page (N)">＋ Note</button>
         </div>
         <div id="drawer-body" class="drawer-body"></div>
         <div class="drawer-foot">

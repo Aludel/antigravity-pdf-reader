@@ -14,14 +14,14 @@
  * Markdown/KaTeX passes through `renderMdMathInto()`.
  */
 
-import { on } from './bus.js';
-import { M1State, tr } from './state.js';
+import { emit, on } from './bus.js';
+import { M1State, setLang, tr } from './state.js';
 import { notesMyApi } from './api.js';
 import { renderMdMathInto } from './md-math.js';
 
 const SPLIT_WIDTH_KEY = 'pdf_reader_notes_split_width_pct';
-const DEFAULT_WIDTH_PCT = 50;
-const MIN_WIDTH_PCT = 35;
+const DEFAULT_WIDTH_PCT = 44;
+const MIN_WIDTH_PCT = 30;
 const MAX_WIDTH_PCT = 65;
 const AUTOSAVE_DEBOUNCE_MS = 800;
 
@@ -177,6 +177,7 @@ function renderStatusBar() {
       text = tr('Ready', '就绪');
     }
     badge.textContent = text;
+    badge.title = text;
   }
 
   if (confirmBtn) {
@@ -291,7 +292,7 @@ function syncTabsAndModesUi() {
     modeSplit.classList.toggle('active', NS.mode === 'split');
   }
   if (modeOverview) {
-    modeOverview.textContent = tr('Overview', '全书只读');
+    modeOverview.textContent = tr('Overview', '总览');
     modeOverview.classList.toggle('active', NS.mode === 'overview');
   }
   if (typoraBtn) {
@@ -645,6 +646,8 @@ export function openNotesSplit(tab = 'page') {
   const stage = $('stage');
   if (!panel || !resizer || !stage) return;
 
+  const lang = bridge()?.lang;
+  if (lang && lang !== M1State.lang) setLang(lang);
   bridge()?.closeDrawer?.();
   bridge()?.showBar?.();
   if ((stage.clientWidth || 0) < 980 && window.__pdfReaderM1?.isKnowledgeOpen?.()) {
@@ -658,6 +661,7 @@ export function openNotesSplit(tab = 'page') {
   stage.classList.add('notes-split-open');
   document.getElementById('btn-page-note')?.classList.add('active');
   applyWidthPct(NS.widthPct);
+  emit('layout:sidebars');
 
   switchTab(tab === 'book' ? 'book' : 'page');
 }
@@ -671,6 +675,7 @@ export function closeNotesSplit() {
   $('split-resizer')?.classList.add('hidden');
   $('stage')?.classList.remove('notes-split-open');
   document.getElementById('btn-page-note')?.classList.remove('active');
+  emit('layout:sidebars');
 }
 
 export function onItemsChanged() {

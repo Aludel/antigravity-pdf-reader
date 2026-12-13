@@ -444,6 +444,7 @@ export async function openKnowledge(initialize = false) {
   const stageEl = document.getElementById('stage');
   let docked = Boolean(stageEl);
   let dockWidthPct = loadDockWidthPct();
+  let preferredDockWidthPct = dockWidthPct;
   let ignoreCloses = 0;
 
   const dialog = el('dialog', 'kg-dialog');
@@ -490,7 +491,7 @@ export async function openKnowledge(initialize = false) {
     let clamped = clamp(pct, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
     if (sw > 0) {
       const drawerEl = document.getElementById('drawer');
-      const drawerW = drawerEl && !drawerEl.classList.contains('hidden') && stageEl.classList.contains('wide')
+      const drawerW = drawerEl && !drawerEl.classList.contains('hidden')
         ? (drawerEl.offsetWidth || 280) : 0;
       const notesEl = document.getElementById('notes-split');
       const notesW = notesEl && !notesEl.classList.contains('hidden') && !stageEl.classList.contains('split-vertical')
@@ -510,6 +511,9 @@ export async function openKnowledge(initialize = false) {
   const stop = on('state:doc', ({ doc: d }) => {
     if (d?.id !== doc.id || d?.fp !== doc.fp) dialog.close();
   });
+  const stopLayout = on('layout:sidebars', () => {
+    if (docked && current()) applyDockWidth(preferredDockWidthPct);
+  });
   let frameResize = null;
   let stageResize = null;
   dialog.addEventListener('close', () => {
@@ -519,6 +523,7 @@ export async function openKnowledge(initialize = false) {
     }
     stopSim();
     stop();
+    stopLayout();
     frameResize?.disconnect();
     stageResize?.disconnect();
     resizer.remove();
@@ -663,6 +668,7 @@ export async function openKnowledge(initialize = false) {
     try {
       if (e?.pointerId !== undefined) resizer.releasePointerCapture(e.pointerId);
     } catch {}
+    preferredDockWidthPct = dockWidthPct;
     saveDockWidthPct(dockWidthPct);
   };
   resizer.addEventListener('pointerup', endDockResize);
@@ -670,6 +676,7 @@ export async function openKnowledge(initialize = false) {
   resizer.addEventListener('dblclick', () => {
     if (!docked) return;
     applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+    preferredDockWidthPct = dockWidthPct;
     saveDockWidthPct(dockWidthPct);
   });
   resizer.addEventListener('keydown', e => {
@@ -677,14 +684,17 @@ export async function openKnowledge(initialize = false) {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       applyDockWidth(dockWidthPct + 2);
+      preferredDockWidthPct = dockWidthPct;
       saveDockWidthPct(dockWidthPct);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       applyDockWidth(dockWidthPct - 2);
+      preferredDockWidthPct = dockWidthPct;
       saveDockWidthPct(dockWidthPct);
     } else if (e.key === 'Home') {
       e.preventDefault();
       applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+      preferredDockWidthPct = dockWidthPct;
       saveDockWidthPct(dockWidthPct);
     }
   });
@@ -810,7 +820,7 @@ export async function openKnowledge(initialize = false) {
     frameResize.observe(frame);
     if (stageEl) {
       stageResize = new ResizeObserver(() => {
-        if (docked && current()) applyDockWidth(dockWidthPct);
+        if (docked && current()) applyDockWidth(preferredDockWidthPct);
       });
       stageResize.observe(stageEl);
     }

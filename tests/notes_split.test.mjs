@@ -328,3 +328,53 @@ test('explicit numeric TeX is math while plain currency and code remain text', a
   assert.equal(renderMdMath('Price $42 and $15'), '<p>Price $42 and $15</p>');
   assert.match(renderMdMath('`\\(42\\)`'), /<code>\\\(42\\\)<\/code>/);
 });
+
+test('renderMdMath renders AI-generated tables, fenced code, nested lists, task checks, hr, links, and math', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  const aiReply = [
+    '##### Summary',
+    '',
+    'Cost is \\$100 and variable `snake_case_name` stays literal while _emphasis_ and [docs _note_](https://example.com/_foo_bar_?a=1&b=2) work.',
+    '',
+    'Formula inline $$E = mc^2$$ followed by text.',
+    '',
+    '| Term | Meaning | Norm |',
+    '| :- | :-: | -: |',
+    '| **Q** | Query | $|q|$ |',
+    '| __K__ | Key | $\\|k\\|$ |',
+    '| `a|b` | Pipe | $x | y$ |',
+    '',
+    '- [x] Checked item',
+    '  - Nested child',
+    '- [ ] Open item',
+    '',
+    '---',
+    '',
+    '```c++  ',
+    'int x = 1;',
+    '```',
+  ].join('\n');
+  const html = renderMdMath(aiReply);
+  assert.match(html, /<h5>Summary<\/h5>/);
+  assert.match(html, /Cost is \$100/);
+  assert.match(html, /<code>snake_case_name<\/code>/);
+  assert.match(html, /<em>emphasis<\/em>/);
+  assert.match(html, /<a href="https:\/\/example\.com\/_foo_bar_\?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">docs <em>note<\/em><\/a>/);
+  assert.match(html, /<div class="m1-math-fallback m1-math-block">/);
+  assert.match(html, /<table><thead><tr><th>Term<\/th><th class="md-align-center">Meaning<\/th><th class="md-align-right">Norm<\/th><\/tr><\/thead>/);
+  assert.match(html, /<tr><td><strong>Q<\/strong><\/td><td class="md-align-center">Query<\/td><td class="md-align-right"><span class="m1-math-fallback m1-math-inline"><code>\|q\|<\/code><\/span><\/td><\/tr>/);
+  assert.match(html, /<tr><td><strong>K<\/strong><\/td><td class="md-align-center">Key<\/td><td class="md-align-right"><span class="m1-math-fallback m1-math-inline"><code>\\\|k\\\|<\/code><\/span><\/td><\/tr>/);
+  assert.match(html, /<tr><td><code>a\|b<\/code><\/td><td class="md-align-center">Pipe<\/td><td class="md-align-right"><span class="m1-math-fallback m1-math-inline"><code>x \| y<\/code><\/span><\/td><\/tr>/);
+  // Child list must nest inside parent <li>, and the following sibling must stay at parent level
+  assert.match(
+    html,
+    /<ul>\n<li><span class="md-check checked"[^>]*>✓<\/span> Checked item\n<ul>\n<li>Nested child\n<\/li>\n<\/ul>\n<\/li>\n<li><span class="md-check"[^>]*>○<\/span> Open item\n<\/li>\n<\/ul>/,
+  );
+  assert.match(html, /<hr>/);
+  assert.match(html, /<pre><code class="lang-c\+\+">int x = 1;<\/code><\/pre>/);
+  // Plain currency table cells still split normally
+  assert.equal(
+    renderMdMath('| Price | Sale |\n| - | - |\n| $50 | $60 |'),
+    '<table><thead><tr><th>Price</th><th>Sale</th></tr></thead><tbody><tr><td>$50</td><td>$60</td></tr></tbody></table>',
+  );
+});
