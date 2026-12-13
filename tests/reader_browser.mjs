@@ -2,7 +2,7 @@
 // PyMuPDF installed: node tests/reader_browser.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -171,6 +171,13 @@ doc.save(sys.argv[1])
   assert.doesNotMatch(readFileSync(md, 'utf8'), /Book summary/);
   // Cancel has no side effects. Confirm exports this book without launching Finder.
   await page.click('#btn-more');
+  assert.ok(await page.locator('#mi-project').isVisible(), 'More menu should expose Open Book Project Folder');
+  const bookDirs = readdirSync(join(notes, 'Books'));
+  assert.ok(bookDirs.length >= 1, 'Opening a PDF should auto-initialize its book project folder');
+  const bookProj = join(notes, 'Books', bookDirs[0]);
+  assert.ok(existsSync(join(bookProj, 'AGENTS.md')), 'Book project should contain AGENTS.md');
+  assert.ok(existsSync(join(bookProj, 'STATUS.md')), 'Book project should contain STATUS.md');
+  assert.ok(existsSync(join(bookProj, 'STUDY_LOG.md')), 'Book project should contain STUDY_LOG.md');
   await page.click('#mi-export-pdf');
   await page.waitForSelector('#pdf-export[open]');
   assert.equal(await page.locator('#pdf-export input:checked').count(), 6);

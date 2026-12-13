@@ -585,6 +585,7 @@ function applyI18n() {
   $('mi-lang').textContent = t.langToggle;
   $('mi-export').textContent = S.typora ? t.openTypora : t.openMd;
   $('mi-export-pdf').textContent = t.exportPdf;
+  if ($('mi-project')) $('mi-project').textContent = S.lang === 'zh' ? '打开书本项目目录' : 'Open Book Project Folder';
   $('mi-reveal').textContent = t.showFinder;
   $('mi-external').textContent = t.openExternal;
   $('mi-tip').textContent = t.menuTip;
@@ -2850,6 +2851,7 @@ $('more-menu').addEventListener('click', async (e) => {
   try {
     if (act === 'export') await exportNotes('markdown', 'typora');
     else if (act === 'export-pdf') await exportNotes('annotated_pdf', 'finder');
+    else if (act === 'project') await api('/api/reveal', { doc: S.doc.id, what: 'project' });
     else if (act === 'reveal') await api('/api/reveal', { doc: S.doc.id, what: 'pdf' });
     else if (act === 'external') await api('/api/reveal', { doc: S.doc.id, what: 'external' });
   } catch (err) {

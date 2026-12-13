@@ -42,7 +42,7 @@
 > **发布版与开发版**
 > v2.0.0 下载包尚未包含多截图托盘、宿主批注任务、SQLite 迁移、离线公式和半屏笔记。下文这些功能对应开发源码。请从同一提交安装阅读器和 MCP 服务。试用迁移前，请备份笔记文件夹，包括隐藏的 `.pdfnotes` 目录。
 
-[开发进度与验收说明](docs/PROGRESS.md) · [知识图谱使用与实现](docs/knowledge-map.md)
+[开发进度与验收说明](docs/PROGRESS.md) · [知识图谱使用与实现](docs/knowledge-map.md) · [单书项目工作区与跨会话记忆](docs/book-project.md)
 
 ## ✨ 核心亮点
 
@@ -68,12 +68,14 @@
   - 在分屏笔记中点击**查看合并稿**，对照原文件保留所需的外部修改。弹窗内的编辑只临时保留。点击**复制合并稿**时，若原文件又有改动，阅读器会刷新原文并暂停复制，方便再次核对。将合并稿复制到 Typora，在原文件保存后点击**核对并确认**。文件内容、标记和草稿版本均符合要求时才会清除草稿。
   - 旧版自动同步设置不再生效。删除最后一条批注也会保留原文件。如果文件系统不支持硬链接，请将首份草稿手动保存到提示路径。阅读时的标记保存在本地笔记库，源 PDF 保持原样。
   - **整本导出（开发源码）**。进入 **更多 → 导出带批注 PDF**，选择 AI 批注、荧光笔、区域框与高亮评论、逐页笔记和整书笔记。默认「复习版」包含上述五项及可打印的批注汇总。点击附录中的页码可回到原文。点「含知识卡片」得到一个 PDF，保留原生标记和三部分附录，整书笔记另附 Markdown 原文。原 PDF 自带的批注和附件始终保留。MCP 调用使用 `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`。见[导出开关与笔记来源](docs/pdf-export.md)。
-- **16 个配套 MCP 工具（`pdf_reader_mcp`）与 Python 单一存储内核**：
-  - 由纯标准库 `server/pdf_store.py` 统一驱动 MCP 与轻量 Node 网关，严格满足只读与非破坏性安全注解约束。
+- **单书项目工作区与跨会话长期记忆（`~/Documents/PDF Notes/Books/<书名>/`）**：
+  - 导入或打开任意 PDF 时，插件自动初始化该书专属项目目录：确定性模板 `AGENTS.md`（绑定 `doc_id`、绝不写入 PDF 原文、永不覆盖用户修改）、自动刷新的只读插件状态面板 `STATUS.md`（同步当前页、批注数、知识导图掌握进度与可学先修队列）、书本导读 `BOOK_BRIEF.md`、追加式学习日志 `STUDY_LOG.md` 及 `sessions/` 会话复盘卡。既可直接将该目录作为 Antigravity 项目打开，也可在任意会话通过 `pdf_current()`、`pdf_memory_read`、`pdf_memory_write` 无缝续读。详见[单书项目说明](docs/book-project.md)。
+- **18 个配套 MCP 工具（`pdf_reader_mcp`）与 Python 单一存储内核**：
+  - 由纯标准库 `server/pdf_store.py` 与 `server/pdf_project.py` 统一驱动 MCP 与轻量 Node 网关，严格满足只读与非破坏性安全注解约束。
 
 ---
 
-## 🛠️ 16 个 MCP 工具一览（`pdf_reader_mcp`）
+## 🛠️ 18 个 MCP 工具一览（`pdf_reader_mcp`）
 
 | 工具名称 | 安全级别 | 核心用途 |
 | :--- | :--- | :--- |
@@ -93,6 +95,8 @@
 | `pdf_export_notes` | 破坏性（覆盖） | 有待合并内容时导出工作草稿（`markdown_pending` 为真，`original_path` 指向原文件），可在 Typora/Finder 打开原文件或新导出的副本，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
 | `pdf_graph_batch` | 写入候选 | 通过用户确认的单书令牌读取已索引范围或全书批次，实时校验原句与先修无环并暂存概念、书外补充与关系，正式入图需读者确认。 |
 | `pdf_knowledge_read` | 只读 | 只读查询当前或指定 PDF 已保存的知识图谱（概念、书外补充、掌握度、关系、孤立点与已存依据），方便问答联动。 |
+| `pdf_memory_read` | 只读 | 只读读取单书项目记忆（`BOOK_BRIEF.md`、`STUDY_LOG.md`、`sessions/`）及实时插件状态快照，不写入任何文件。 |
+| `pdf_memory_write` | 写入（非破坏性） | 初始化单书项目骨架（`init`）、更新书本导读小节（`brief`）、追加学习日志（`log`）或保存会话复盘卡（`session`）；永不覆盖 `AGENTS.md`，不改动掌握度。 |
 
 ---
 

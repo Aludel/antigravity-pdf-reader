@@ -35,11 +35,17 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
    - **Book page offset (`pdf_set_page_offset`)**: When a textbook's printed page numbers differ from PDF physical pages (e.g. physical page 16 is book page 1 → `pdf_offset = 15`), call `pdf_set_page_offset(pdf_page_for_book_page_1=16)`. Then pass `use_book_page=True` / `use_book_pages=True` on read/open/navigate/image/note tools whenever the user cites printed book page numbers.
    - **Scanned pages on macOS (`pdf_ocr`)**: If `pdf_read` reports a page has no native text layer (and no OCR cache yet), call `pdf_ocr(pages=...)` on macOS (local Apple Vision framework, up to 20 pages per call) or inspect visually with `pdf_page_image` / `pdf_crop_image`. Subsequent `pdf_read` and `pdf_search` calls automatically reuse the local OCR cache read-only.
    - **On-demand curated notes (`pdf_add_note` & `pdf_export_notes`)**: Chat messages are no longer auto-dumped into notes. Call `pdf_add_note` only when the user asks to save takeaways, text highlights (`quote`), or area captures (`bbox`) into Markdown notes. Use `pdf_export_notes(format="annotated_pdf")` to export a separate PDF copy with standard PDF annotations (never overwrites the original PDF).
-4. **Live Markdown Storage**:
-   - Each PDF has a Markdown file under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and legacy `kind: "qa"` notes. The reader keeps existing files intact and updates a working draft. When `markdown_pending` is true, tell the user to review the proposal in the reader, save the merged text externally to the original, then verify it in the reader. Never edit the generated draft directly. Use a new path for a separate export.
+4. **Live Markdown Storage & Per-PDF Book Projects**:
+   - Each PDF has a synced Markdown notes file under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and legacy `kind: "qa"` notes. The reader keeps existing files intact and updates a working draft. When `markdown_pending` is true, tell the user to review the proposal in the reader, save the merged text externally to the original, then verify it in the reader. Never edit the generated draft directly. Use a new path for a separate export.
+   - **Automatic Per-PDF Book Project (`~/Documents/PDF Notes/Books/<book>/`)**: Opening or importing a PDF automatically initializes a project workspace containing:
+     - `AGENTS.md` — deterministic workspace guide (bound to `doc_id`; never embeds raw PDF text and never overwrites user edits). Opening this folder as an Antigravity Workspace auto-loads it on turn 1.
+     - `STATUS.md` — auto-refreshed read-only plugin state snapshot (current page, annotations, knowledge map mastery, next unlearned concepts, and memory inventory). Live authoritative state is always read via MCP (`pdf_current`, `pdf_knowledge_read`).
+     - `BOOK_BRIEF.md` — structured book roadmap, prerequisites, and synthesis.
+     - `STUDY_LOG.md` & `sessions/` — append-only cross-session memory (breakthroughs, confusions, open questions, and deep session cards).
+   - Even when working outside a book's folder, `pdf_current()` includes a read-only `book_project` summary (`project_dir`, `log_entries`, `session_count`, `knowledge_stats`). Use `pdf_memory_read()` to restore prior context and `pdf_memory_write()` to record durable reflections.
    - Raw JSON metadata and captures live in `.pdfnotes/` — **never hand-edit `.pdfnotes/`**; always use the MCP tools.
 
-## MCP Tools (`pdf_reader_mcp` — 16 Tools)
+## MCP Tools (`pdf_reader_mcp` — 18 Tools)
 
 | Tool | Read-Only / Safety | When to Use |
 | :--- | :--- | :--- |
@@ -59,6 +65,8 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
 | `pdf_export_notes(doc="", format="markdown", output_path="", open_in="typora")` | Destructive (Overwrite) | `format="markdown"` exports the working draft when pending or the original otherwise and opens the original or a new custom export when requested. `format="annotated_pdf"` writes a separate annotated PDF copy (refuses to overwrite the source PDF). |
 | `pdf_graph_batch(token, step=None, proposal=None)` | Write (Staged) | Use a user-supplied `kg_` token from the reader to read indexed range/full-book batches, validate quotes & DAG acyclicity, and stage concepts, supplements, and connections for reader review (see the `pdf-init` skill). |
 | `pdf_knowledge_read(doc="", concept="", include_edges=True, include_evidence=True, only_isolated=False)` | Read-Only | Pure read-only inspection of a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
+| `pdf_memory_read(doc="", include_brief=True, include_log=True, max_log_chars=12000, session="", include_status=True)` | Read-Only | Pure read-only inspection of a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) and live plugin state summary without creating or mutating files. |
+| `pdf_memory_write(target="log", title="", content="", category="insight", page=0, use_book_page=False, concepts=None, doc="")` | Write (Non-destructive) | Initialize a PDF's book project (`target="init"`), update a section in `BOOK_BRIEF.md` (`target="brief"`), append a dated entry to `STUDY_LOG.md` (`target="log"`), or save a session card in `sessions/` (`target="session"`). Never overwrites `AGENTS.md` or alters mastery progress. |
 
 ## Book graph tasks
 

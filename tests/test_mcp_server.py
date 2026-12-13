@@ -42,7 +42,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_project", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -63,6 +63,8 @@ ALL_TOOL_NAMES = (
     "pdf_export_notes",
     "pdf_graph_batch",
     "pdf_knowledge_read",
+    "pdf_memory_read",
+    "pdf_memory_write",
 )
 
 READ_ONLY_TOOLS = {
@@ -74,6 +76,7 @@ READ_ONLY_TOOLS = {
     "pdf_crop_image",
     "pdf_notes",
     "pdf_knowledge_read",
+    "pdf_memory_read",
 }
 
 DESTRUCTIVE_TOOLS = {
@@ -88,11 +91,13 @@ NON_DESTRUCTIVE_WRITE_TOOLS = {
     "pdf_set_page_offset",
     "pdf_ocr",
     "pdf_add_note",
+    "pdf_memory_write",
 }
 
 NON_IDEMPOTENT_TOOLS = {
     "pdf_add_note",
     "pdf_export_notes",
+    "pdf_memory_write",
 }
 
 
@@ -295,7 +300,7 @@ class TestMcpStaticSafety(unittest.TestCase):
         self.source = SERVER_PATH.read_text("utf-8")
         self.tree = ast.parse(self.source, filename=str(SERVER_PATH))
 
-    def test_all_16_tools_declare_four_boolean_hints(self) -> None:
+    def test_all_18_tools_declare_four_boolean_hints(self) -> None:
         found: dict[str, dict[str, bool]] = {}
         for node in self.tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -339,6 +344,7 @@ class TestMcpStaticSafety(unittest.TestCase):
         for mod_file, forbidden_top_level in (
             ("pdf_store.py", {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac"}),
             ("pdf_db.py", {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac", "pdf_store"}),
+            ("pdf_project.py", {"mcp", "pydantic", "pymupdf", "fitz", "pdf_layout", "pdf_ocr_mac"}),
         ):
             mod_path = SERVER_DIR / mod_file
             self.assertTrue(mod_path.exists(), f"server/{mod_file} must exist")
@@ -416,6 +422,10 @@ class TestMcpStaticSafety(unittest.TestCase):
             "_open_rw",
             "connect_rw",
             "migrate_v2_if_needed",
+            "ensure_book_project",
+            "refresh_status_md",
+            "refresh_status_best_effort",
+            "write_project_memory",
         }
 
         def reachable_calls(root_tool: str) -> tuple[set[str], set[str], set[tuple[str, str]]]:
@@ -615,6 +625,12 @@ class TestMcpEndToEnd(unittest.TestCase):
 
         notes = self.srv.pdf_notes(doc=str(self.pdf_path), include_native=True)
         self.assertEqual(notes["items"], [])
+
+        mem = self.srv.pdf_memory_read(doc=str(self.pdf_path))
+        self.assertTrue(mem["ok"])
+        self.assertFalse(mem["project_initialized"])
+        self.assertEqual(mem["log_entries"], 0)
+        self.assertEqual(mem["sessions"], [])
 
         # Confirm zero side-effect files or directories were created in notes_dir or run_dir!
         self.assertFalse(self.notes_dir.exists(), "Read-only tools must not create NOTES_DIR")
@@ -1541,6 +1557,156 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.srv.pdf_current()
         with self.assertRaises(self.srv.PdfError):
             self.srv.pdf_current()
+
+    def test_book_project_auto_init_live_status_memory_and_security(self) -> None:
+        # 1. Opening / registering a PDF auto-initializes its deterministic book project workspace.
+        opened = self.srv.pdf_open(str(self.pdf_path), page=1)
+        doc_id = opened["doc_id"]
+        pdir = Path(opened["project_dir"])
+        self.assertTrue(pdir.is_dir())
+        self.assertEqual(pdir.parent.resolve(), (self.notes_dir / "Books").resolve())
+        for fname in ("AGENTS.md", "STATUS.md", "BOOK_BRIEF.md", "STUDY_LOG.md"):
+            self.assertTrue((pdir / fname).is_file(), f"Missing {fname}")
+        self.assertTrue((pdir / "sessions").is_dir())
+        # Book workspace stays spotless (no hidden .lockfile clutter next to AGENTS.md).
+        self.assertEqual(sorted(e.name for e in pdir.iterdir()), ["AGENTS.md", "BOOK_BRIEF.md", "STATUS.md", "STUDY_LOG.md", "sessions"])
+
+        # Security: AGENTS.md binds doc_id and NEVER embeds raw PDF body text.
+        agents_text = (pdir / "AGENTS.md").read_text("utf-8")
+        self.assertIn(doc_id, agents_text)
+        self.assertNotIn("Attention Is All You Need", agents_text)
+        self.assertNotIn("Scaled dot-product attention", agents_text)
+
+        # User edits in AGENTS.md are strictly preserved across reopen & memory writes.
+        custom_agents = agents_text + "\n- Study goal: Master Transformer math derivations.\n"
+        (pdir / "AGENTS.md").write_text(custom_agents, "utf-8")
+        self.srv.pdf_open(str(self.pdf_path), page=2)
+        self.srv.pdf_memory_write(target="init", doc=doc_id)
+        self.assertEqual((pdir / "AGENTS.md").read_text("utf-8"), custom_agents)
+
+        # 2. Live plugin state (offset, notes, knowledge map mastery) refreshes STATUS.md & pdf_current().
+        self.srv.pdf_set_page_offset(pdf_page_for_book_page_1=2, doc=doc_id)
+        self.srv.pdf_add_note(page=1, quote="Attention Is All You Need", comment="Key title", doc=doc_id)
+
+        doc = self.store.get_doc(doc_id)
+        fp = doc["fp"]
+        r1 = self.store._dispatch_rpc("knowledge", {
+            "doc": doc_id, "fp": fp, "op": "add", "revision": 0,
+            "name": "Dot-Product Attention", "origin": "concept", "page": 1,
+            "quote": "Scaled dot-product attention", "summary": "Core attention kernel",
+        })
+        n1 = r1["selected"]
+        r2 = self.store._dispatch_rpc("knowledge", {
+            "doc": doc_id, "fp": fp, "op": "add", "revision": r1["revision"],
+            "name": "Self-Attention", "origin": "concept", "page": 1,
+            "quote": "connects all positions", "summary": "Intra-sequence attention",
+        })
+        n2 = r2["selected"]
+        r3 = self.store._dispatch_rpc("knowledge", {
+            "doc": doc_id, "fp": fp, "op": "add", "revision": r2["revision"],
+            "name": "Isolated Topic", "origin": "supplement", "page": 0,
+            "quote": "", "summary": "Standalone background note",
+        })
+        r4 = self.store._dispatch_rpc("knowledge", {
+            "doc": doc_id, "fp": fp, "op": "link", "revision": r3["revision"],
+            "source": n1, "target": n2, "relation": "requires", "weight": 3, "reason": "Uses scaled dot product",
+        })
+        r5 = self.store._dispatch_rpc("knowledge", {
+            "doc": doc_id, "fp": fp, "op": "learn", "revision": r4["revision"], "id": n1,
+        })
+        self.assertEqual(r5["ok"], True)
+
+        status_text = (pdir / "STATUS.md").read_text("utf-8")
+        self.assertIn("Dot-Product Attention", status_text)
+        self.assertIn("Self-Attention", status_text)
+        self.assertIn("Isolated Topic", status_text)
+        self.assertIn("3 total", status_text)
+        self.assertIn("**Learned** 1", status_text)
+
+        # Write active reader state so live pdf_current() binds to this book.
+        self.store.write_json_atomic(self.srv.STATE_FILE, {"doc_id": doc_id, "page": 2, "updated_at": self.store.local_iso()})
+        cur = self.srv.pdf_current(include_capture=False)
+        bp = cur["book_project"]
+        self.assertTrue(bp["initialized"])
+        self.assertEqual(bp["project_dir"], str(pdir))
+        self.assertEqual(bp["knowledge_stats"]["total_nodes"], 3)
+        self.assertEqual(bp["knowledge_stats"]["learned"], 1)
+        self.assertEqual(bp["knowledge_stats"]["isolated"], 1)
+        self.assertFalse(bp["brief_populated"])
+
+        # 3. Cross-session memory write & read roundtrip (brief, log, session + collision + traversal guard).
+        w_brief = self.srv.pdf_memory_write(
+            target="brief",
+            title="Overview & Reading Plan",
+            content="Start with scaled dot-product attention (p.1), then study multi-head projections.",
+            doc=doc_id,
+        )
+        self.assertTrue(w_brief["ok"])
+        self.assertNotIn("<!-- pdf-reader:brief-template -->", (pdir / "BOOK_BRIEF.md").read_text("utf-8"))
+
+        # Updating a second section preserves the first section.
+        self.srv.pdf_memory_write(
+            target="brief",
+            title="Key Prerequisites",
+            content="Matrix multiplication and softmax numerical stability.",
+            doc=doc_id,
+        )
+        brief_now = (pdir / "BOOK_BRIEF.md").read_text("utf-8")
+        self.assertIn("## Overview & Reading Plan", brief_now)
+        self.assertIn("## Key Prerequisites", brief_now)
+
+        w_log = self.srv.pdf_memory_write(
+            target="log",
+            title="Clarified sqrt(d_k) scaling",
+            content="Dividing by $\\sqrt{d_k}$ keeps dot-product variance near 1 so softmax does not saturate.",
+            category="insight",
+            page=1,
+            use_book_page=True,  # with offset=1, book page 1 maps to physical page 2
+            concepts=["Dot-Product Attention", "Self-Attention"],
+            doc=doc_id,
+        )
+        self.assertEqual(w_log["log_entries"], 1)
+        self.assertIn("Page: p.2 (Book 1)", (pdir / "STUDY_LOG.md").read_text("utf-8"))
+
+        # Saving two sessions with the same title produces collision-safe files and appends log pointers.
+        s1 = self.srv.pdf_memory_write(target="session", title="Chapter 1 Recap", content="First session summary.", page=1, doc=doc_id)
+        s2 = self.srv.pdf_memory_write(target="session", title="Chapter 1 Recap", content="Second session follow-up.", page=2, doc=doc_id)
+        self.assertNotEqual(s1["path"], s2["path"])
+        self.assertTrue(Path(s1["path"]).is_file())
+        self.assertTrue(Path(s2["path"]).is_file())
+        self.assertEqual(s2["session_count"], 2)
+        self.assertEqual(s2["log_entries"], 3)
+
+        # Read memory back cleanly, including specific session & tail truncation.
+        mem = self.srv.pdf_memory_read(doc=doc_id, session=Path(s1["path"]).name)
+        self.assertTrue(mem["project_initialized"])
+        self.assertTrue(mem["brief_populated"])
+        self.assertEqual(mem["log_entries"], 3)
+        self.assertIn("First session summary.", mem["session"]["content"])
+        self.assertEqual(mem["status"]["knowledge_stats"]["total_nodes"], 3)
+        self.assertEqual(mem["status"]["next_unlearned"][0]["name"], "Self-Attention")
+        self.assertEqual(mem["status"]["next_unlearned"][0]["unmet_prereqs"], 0)
+
+        # Path traversal in session read must be rejected.
+        with self.assertRaises(self.srv.PdfError):
+            self.srv.pdf_memory_read(doc=doc_id, session="../AGENTS.md")
+
+        # Agents file must still match user's custom version untouched.
+        self.assertEqual((pdir / "AGENTS.md").read_text("utf-8"), custom_agents)
+
+        # 4. forget_doc preserves book project files on disk; re-opening reconnects to the exact same folder.
+        self.assertTrue(self.store.forget_doc(doc_id))
+        self.assertTrue((pdir / "STUDY_LOG.md").is_file())
+        reopened = self.srv.pdf_open(str(self.pdf_path), page=1)
+        self.assertEqual(reopened["project_dir"], str(pdir))
+        self.assertEqual((pdir / "AGENTS.md").read_text("utf-8"), custom_agents)
+        self.assertEqual(self.srv.pdf_memory_read(doc=reopened["doc_id"])["log_entries"], 3)
+
+        # 5. Frozen handoff snapshots never leak book_project or local filesystem paths.
+        t_add = self.store.tray_add(doc_id, 1, kind="selection", quote="Attention Is All You Need")
+        handoff = self.store.tray_handoff(doc_id, prompt="Explain", tray_ids=[t_add["item"]["id"]])
+        frozen = self.srv.pdf_current(handoff_id=handoff["handoff_id"], include_capture=False)
+        self.assertNotIn("book_project", frozen)
 
 
 class TestM1SqliteStorageMigration(unittest.TestCase):

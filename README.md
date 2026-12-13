@@ -42,7 +42,7 @@
 > **Release and source versions**
 > The v2.0.0 downloads predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. These sections describe the development source. Install the reader and MCP server from the same revision. Before trying the migration, back up your notes folder including the hidden `.pdfnotes` directory.
 
-[Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese)
+[Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese) · [Per-PDF book project guide](docs/book-project.md) (Chinese)
 
 ## ✨ Key Features
 
@@ -68,8 +68,10 @@
   - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. If the original changed since you opened it, **Copy proposal** refreshes the original and pauses so you can review it again. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
   - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Reading changes stay in the local notes library. The source PDF stays unchanged.
   - **Export one PDF (development source)**. In **More → Export Annotated PDF**, select AI items, highlighter strokes, area boxes and comments, page notes, and book notes. The default **Study copy** includes all five and a printable summary with links to the source pages. Choose **With knowledge cards** for all seven options or **Customize** to select individual items. Book notes use the saved draft when available and appear as both an appendix and an embedded Markdown file. Original annotations and attachments remain. For MCP, use `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`. See the [export guide in Chinese](docs/pdf-export.md).
-- **16-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
-  - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
+- **Per-PDF Book Project & Cross-Session Memory (`~/Documents/PDF Notes/Books/<book>/`)**:
+  - Importing or opening any PDF automatically initializes a dedicated workspace folder containing a deterministic `AGENTS.md` (bound to `doc_id`, never embedding raw PDF text and never overwriting user edits), an auto-refreshed read-only `STATUS.md` mirroring live page/annotation/knowledge-map mastery state, `BOOK_BRIEF.md`, append-only `STUDY_LOG.md`, and `sessions/`. Open the folder directly as an Antigravity Workspace or read/append from any session via `pdf_current()["book_project"]`, `pdf_memory_read`, and `pdf_memory_write`. See [book project guide](docs/book-project.md).
+- **18-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
+  - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py` + `server/pdf_project.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
 ---
 
@@ -155,7 +157,7 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 
 ---
 
-## 🛠️ MCP Tools (`pdf_reader_mcp` — 15 Tools)
+## 🛠️ MCP Tools (`pdf_reader_mcp` — 18 Tools)
 
 | Tool | Safety Hints (`RO` / `Destructive`) | Description |
 | :--- | :--- | :--- |
@@ -175,6 +177,8 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 | `pdf_export_notes` | Destructive (Overwrite) | Exports the working draft when `markdown_pending` is true (`original_path` identifies the original), opens the original or a new custom export in Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
 | `pdf_graph_batch` | Write (staged) | Use a user-authorized book token to read indexed batches (range or whole book), enforce DAG & evidence rules, and stage concepts, supplements and relationships for review. |
 | `pdf_knowledge_read` | Read-Only | Inspect a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
+| `pdf_memory_read` | Read-Only | Inspect a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) and live plugin state summary without creating or modifying files. |
+| `pdf_memory_write` | Write (Non-destructive) | Initialize a book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) or record cross-session study reflections without overwriting `AGENTS.md` or altering mastery progress. |
 
 ---
 
@@ -190,8 +194,9 @@ mcp_config.json                 Antigravity MCP server config
 bin/mcp-launcher.mjs            Cross-platform Python/uv auto-discovery stdio launcher
 bin/run-mcp-server.sh           POSIX shell launcher & CLI tool runner
 bin/install.sh                  Safe multi-host installer (--target antigravity|claude-desktop|deepseek-harness|all)
-server/mcp_server.py            15-tool FastMCP server & standalone reader supervisor
+server/mcp_server.py            18-tool FastMCP server & standalone reader supervisor
 server/pdf_store.py             Pure-stdlib single storage kernel, book page offset, Markdown sync & --stdio-worker RPC
+server/pdf_project.py           Pure-stdlib per-book workspace (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`)
 server/pdf_layout.py            PyMuPDF dual-column reorder, header/footer denoise, BM25 search, bbox crop & native annotation reading
 server/pdf_export.py            PDF copy, annotation filters and native annotations
 server/pdf_appendix.py          Printable notes, annotation summary, knowledge cards, source links and Markdown attachment
