@@ -12,6 +12,7 @@ import { once } from 'node:events';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = mkdtempSync(join(tmpdir(), 'reader-browser-'));
 const pdf = join(root, 'sample.pdf');
+const dropped = join(root, 'drop.pdf');
 const notes = join(root, 'notes');
 const python = process.env.PDF_READER_PYTHON || 'python3';
 let browser, server, pending;
@@ -46,7 +47,10 @@ doc.new_page().insert_text((72, 72), "Gradient descent is defined as an optimiza
 doc.new_page()
 doc.set_toc([[1, "Methods", 1], [1, "Exercises", 2]])
 doc.save(sys.argv[1])
-`, pdf]);
+stream = doc[0].get_contents()[0]
+doc.update_stream(stream, doc.xref_stream(stream) + b" " * (4 * 1024 * 1024), compress=False)
+doc.save(sys.argv[2])
+`, pdf, dropped]);
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
@@ -974,6 +978,40 @@ assert batch["phase"] == "done", batch
   await page.click('.kg-accept-graph');
   await page.locator('.kg-details h2').filter({ hasText: '迭代' }).waitFor();
   assert.equal(await page.locator('.kg-node').count(), 6);
+  // Drop a three-chunk PDF. First lose the connection mid-file, then retry
+  // the import immediately and lose each response after the server committed.
+  await page.goto(url + '/');
+  await page.waitForFunction(() => Boolean(window.__pdfReaderBridge));
+  await page.route('**/synthetic-drop.pdf', route => route.fulfill({ path: dropped }));
+  await page.evaluate(async () => {
+    const file = new File([await (await fetch('/synthetic-drop.pdf')).blob()], 'drop.pdf', { type: 'application/pdf' });
+    window.dropPdf = () => {
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      document.getElementById('stage').dispatchEvent(new DragEvent('drop', { dataTransfer }));
+    };
+    const send = window.sidecar.fetch.bind(window.sidecar);
+    window.uploadAttempts = [];
+    window.sidecar.fetch = async (path, opts) => {
+      if (path !== '/api/upload') return send(path, opts);
+      const { offset, cancel } = JSON.parse(opts.body);
+      if (!window.cancelledImport && offset) throw new Error('Simulated disconnect');
+      const response = await send(path, opts);
+      if (cancel) window.cancelledImport = true;
+      else if (window.cancelledImport && window.uploadAttempts.push(offset) % 2) {
+        await response.arrayBuffer();
+        throw new Error('Simulated missing acknowledgement');
+      }
+      return response;
+    };
+    window.dropPdf();
+  });
+  await page.waitForFunction(() => window.cancelledImport);
+  assert.equal(readdirSync(join(root, 'run')).some(name => name.startsWith('upload_')), false);
+  await page.evaluate(() => window.dropPdf());
+  await page.waitForFunction(() => window.__pdfReaderM1.state.doc?.name === 'drop.pdf' && window.__pdfReaderBridge.itemsReady);
+  assert.deepEqual(await page.evaluate(() => window.uploadAttempts), [0, 0, 2097152, 2097152, 4194304, 4194304]);
+  assert.ok(readFileSync(join(notes, 'Imported PDFs', 'drop.pdf')).equals(readFileSync(dropped)));
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

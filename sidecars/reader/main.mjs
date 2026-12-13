@@ -9,13 +9,14 @@
  *
  * Storage architecture:
  * - Zero-IPC fast paths in Node: static files, /preload.js, /vendor/*,
- *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture, /api/poll (fs.statSync),
+ *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture,
  *   and /api/state (atomic state.json + context_capture.png).
  * - Storage mutations & bundle reads delegate to ONE lazily-spawned persistent
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
 
 import { readAnswer } from './direct-stream.mjs';
+import { MAX_AI_IMAGES_BYTES, MAX_PNG_BYTES, PdfUploads, readTaskCapture, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -93,7 +94,7 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
-const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
+const SERVER_FILES = ['main.mjs', 'direct-stream.mjs', 'transfers.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -161,7 +162,7 @@ function decodePngDataUrl(raw) {
   const b64 = s.replace(/^data:image\/png;base64,/i, '');
   if (!b64) return null;
   const buf = Buffer.from(b64, 'base64');
-  if (buf.length < 24 || buf.length > 25 * 1024 * 1024) {
+  if (buf.length < 24 || buf.length > MAX_PNG_BYTES) {
     throw new Error('Invalid PNG capture size');
   }
   if (!buf.subarray(0, 8).equals(PNG_MAGIC)) {
@@ -986,26 +987,13 @@ api('/api/pick', async () => {
   return { ok: true, doc: publicDoc(cacheDoc(reg?.doc)) };
 });
 
-api('/api/upload', async (d) => {
-  const b64 = String(d.data || '').replace(/^data:[^,]*,/, '');
-  const head = Buffer.from(b64.slice(0, 2048), 'base64');
-  if (head.length < 16 || !head.subarray(0, 1024).includes('%PDF-')) {
-    throw new Error('Dropped file is not a valid PDF');
-  }
-  const buf = Buffer.from(b64, 'base64');
-  const tempPath = join(RUN_DIR, `upload_${process.pid}_${randomBytes(6).toString('hex')}.pdf`);
-  writeBufferAtomic(tempPath, buf);
-  try {
-    const res = await worker.call('save_upload', {
-      name: String(d.name || 'document.pdf'),
-      temp_path: tempPath,
-    }, 120000);
-    const doc = cacheDoc(res?.doc);
-    return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
-  } finally {
-    safeUnlink(tempPath);
-  }
+const uploads = new PdfUploads(RUN_DIR, async params => {
+  const res = await worker.call('save_upload', params, 120000);
+  const doc = cacheDoc(res?.doc);
+  return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
 });
+process.on('exit', () => uploads.discard());
+api('/api/upload', d => uploads.receive(d));
 
 api('/api/doc', async (d) => {
   const docId = String(d.doc || '').trim();
@@ -1322,7 +1310,8 @@ function detectDirectAiProvider() {
   return cfg;
 }
 
-function loadTaskImagesBase64(task) {
+async function loadTaskImagesBase64(task) {
+  let total = 0;
   const snap = task?.snapshot && typeof task.snapshot === 'object' ? task.snapshot : {};
   const items = Array.isArray(snap.tray_items) ? snap.tray_items : [];
   const images = [];
@@ -1332,7 +1321,9 @@ function loadTaskImagesBase64(task) {
     if (!rel) continue;
     const abs = resolveCapturePath(rel);
     if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
-    images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
+    const bytes = await readTaskCapture(abs, MAX_AI_IMAGES_BYTES - total);
+    total += bytes.length;
+    images.push({ page: it.page, book_page: it.book_page, base64: bytes.toString('base64') });
   }
   return images;
 }
@@ -1432,6 +1423,9 @@ function runDirectAiJob(task, cfg) {
 
   (async () => {
     try {
+      const promptText = buildDirectAiPrompt(task);
+      const images = await loadTaskImagesBase64(task);
+      controller.signal.throwIfAborted();
       await worker.call('ai_task_update', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1440,8 +1434,6 @@ function runDirectAiJob(task, cfg) {
         lease_seconds: 90,
       });
       currentStage = 'streaming';
-      const promptText = buildDirectAiPrompt(task);
-      const images = loadTaskImagesBase64(task);
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();
@@ -1728,11 +1720,12 @@ function startStandaloneServer() {
           res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
           return;
         }
+        const limit = requestBodyLimit(u.pathname);
         const chunks = [];
         let total = 0;
         for await (const ch of req) {
           total += ch.length;
-          if (total > 450 * 1024 * 1024) {
+          if (total > limit) {
             res.writeHead(413, { 'Content-Type': MIME['.json'] });
             res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
             return;
