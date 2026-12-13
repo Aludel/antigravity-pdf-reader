@@ -378,3 +378,17 @@ test('renderMdMath renders AI-generated tables, fenced code, nested lists, task 
     '<table><thead><tr><th>Price</th><th>Sale</th></tr></thead><tbody><tr><td>$50</td><td>$60</td></tr></tbody></table>',
   );
 });
+
+test('resolveAgentBrand maps direct providers and host agents to branded beacons', async () => {
+  const { resolveAgentBrand } = await import('../sidecars/reader/modules/agent-beacon.js');
+  assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'anthropic', model: 'custom-model' }, {}).id, 'claude');
+  assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'gemini', model: 'gemini-2.5-flash' }, {}).id, 'gemini');
+  assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'openai', model: 'gpt-4o-mini' }, {}).id, 'openai');
+  assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'deepseek', model: 'deepseek-chat' }, {}).id, 'deepseek');
+  assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'antigravity', provider: 'openai' }).id, 'antigravity');
+  assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'claude' }).id, 'claude');
+  assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'dsh' }).id, 'deepseek');
+  assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { provider: 'openai', model: 'gpt-4o' }).id, 'generic');
+  assert.equal(resolveAgentBrand({ execution_mode: 'direct' }, { hostAgent: 'claude', provider: 'openai', model: 'gpt-4o', recipient: 'OpenAI' }).id, 'generic');
+  assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, {}).id, 'generic');
+});

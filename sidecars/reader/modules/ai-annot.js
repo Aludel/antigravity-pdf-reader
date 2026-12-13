@@ -10,6 +10,7 @@ import { M1State, setActiveTask, setAiConfig, tr } from './state.js';
 import { aiApi } from './api.js';
 import { copyChatPrompt } from './tray.js';
 import { renderMdMathInto } from './md-math.js';
+import { mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 
 let initialized = false;
 let pollTimer = null;
@@ -152,16 +153,25 @@ export function renderAiPill() {
       if (follow) preview.scrollTop = preview.scrollHeight;
     }
   }
-  getBridge()?.showTaskAnchor?.(task && !TERMINAL_STATUSES.has(task.status) ? task : null, stageLabel(task));
+  const brand = resolveAgentBrand(task, M1State.aiConfig);
+  getBridge()?.showTaskAnchor?.(task && !TERMINAL_STATUSES.has(task.status) ? task : null, stageLabel(task), brand);
   if (!task || task.status === 'done' || task.status === 'cancelled') {
     pill.classList.add('hidden');
+    delete pill.dataset.agent;
     return;
   }
 
   pill.classList.remove('hidden');
   const isError = task.stalled || task.status === 'error' || task.status === 'expired' || isDocumentChangedTask(task);
   pill.classList.toggle('is-error', isError);
-  if (dot) dot.classList.toggle('breathing', !isError);
+  pill.dataset.agent = brand.id;
+  if (dot) {
+    if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
+      mountAgentBeacon(dot, brand, { breathing: !isError, error: isError, size: 15 });
+    } else {
+      dot.classList.toggle('breathing', !isError);
+    }
+  }
   if (text) text.textContent = stageLabel(task);
 
   if (btnRetry) {
@@ -225,7 +235,14 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
       if (progressed) lastProgress = Date.now();
       const stalled = Date.now() - lastProgress >= 90000;
       if (progressed || Boolean(previous.stalled) !== stalled) {
-        setActiveTask({ ...task, stalled, partial_text });
+        setActiveTask({
+          provider: previous.provider,
+          model: previous.model,
+          recipient: previous.recipient,
+          ...task,
+          stalled,
+          partial_text,
+        });
       }
       schedulePoll(docId, taskId, stalled ? 3000 : POLL_MS);
     } catch {
@@ -264,7 +281,12 @@ export async function startAiAnnotationTask(payload) {
     const res = await aiApi.annotate(docId, { ...request, idempotency_key: key });
     if (res.task?.id) uncertain.delete(identity);
     if (!M1State.doc || M1State.doc.id !== docId) return;
-    const task = res.task;
+    const task = res.task ? {
+      ...res.task,
+      ...(res.provider ? { provider: res.provider } : {}),
+      ...(res.model ? { model: res.model } : {}),
+      ...(payload.recipient ? { recipient: payload.recipient } : {}),
+    } : null;
     if (!task) throw new Error('Failed to create AI task');
     lastLaunchPayload = { ...payload, taskId: task.id };
     lastProgress = Date.now();
@@ -349,6 +371,7 @@ export function initAiAnnot() {
   }
 
   on('state:active-task', renderAiPill);
+  on('state:ai-config', renderAiPill);
   on('state:lang', renderAiPill);
   on('state:doc', ({ changed }) => {
     if (changed) {

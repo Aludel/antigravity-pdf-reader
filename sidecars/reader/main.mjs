@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -1465,6 +1465,22 @@ function runDirectAiJob(task, cfg) {
   })();
 }
 
+function detectHostAgent() {
+  const override = String(process.env.PDF_READER_HOST_AGENT || '').trim().toLowerCase();
+  if (override) return override;
+  if (!IS_STANDALONE) return 'antigravity';
+  const host = String(process.env.PDF_READER_HOST || '').trim().toLowerCase();
+  if (['claude', 'claude-desktop', 'claude-code'].includes(host)) return 'claude';
+  if (['deepseek', 'deepseek-harness', 'dsh'].includes(host)) return 'deepseek';
+  if (['openai', 'chatgpt', 'codex'].includes(host)) return 'openai';
+  if (host === 'gemini') return 'gemini';
+  if (process.env.CLAUDECODE || process.env.CLAUDE_CODE || process.env.CLAUDE_DESKTOP || process.env.ANTHROPIC_CLAUDE_DESKTOP) return 'claude';
+  if (process.env.DSH_SESSION || process.env.DEEPSEEK_HARNESS || process.env.CORDIS_SESSION) return 'deepseek';
+  if (process.env.CODEX_CI || process.env.OPENAI_CODEX || process.env.CHATGPT_MCP) return 'openai';
+  if (process.env.GEMINI_CLI) return 'gemini';
+  return null;
+}
+
 api('/api/ai/config', () => {
   const cfg = detectDirectAiProvider();
   return {
@@ -1473,6 +1489,7 @@ api('/api/ai/config', () => {
     provider: cfg ? cfg.provider : null,
     recipient: cfg?.recipient || null,
     model: cfg ? cfg.model : null,
+    hostAgent: detectHostAgent(),
     maxImages: 8,
   };
 });

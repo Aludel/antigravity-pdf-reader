@@ -182,6 +182,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
     'sidecars/reader/modules/state.js',
     'sidecars/reader/modules/api.js',
     'sidecars/reader/modules/md-math.js',
+    'sidecars/reader/modules/agent-beacon.js',
     'sidecars/reader/modules/tray.js',
     'sidecars/reader/modules/ai-annot.js',
     'sidecars/reader/modules/notes-split.js',

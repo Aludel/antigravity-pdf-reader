@@ -22,6 +22,7 @@
     'state.js',
     'api.js',
     'md-math.js',
+    'agent-beacon.js',
     'tray.js',
     'ai-annot.js',
     'notes-split.js',

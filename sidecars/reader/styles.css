@@ -1346,28 +1346,174 @@ body.tray-open .toast { top: 66px; }
   body.tray-open .toast { top: 104px; }
 }
 
-/* AI breathing status pill */
-.pr-task-anchor {
-  position: absolute;
-  display: flex;
+/* ---------------- Per-agent brand breathing beacons (Claude / Antigravity / Gemini / OpenAI / DeepSeek) ---------------- */
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill) {
+  --beacon-color: var(--ag-accent);
+  --beacon-accent: var(--ag-accent);
+  --beacon-glow: color-mix(in srgb, var(--ag-accent) 44%, transparent);
+}
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill)[data-agent="claude"] {
+  --beacon-color: #d97757;
+  --beacon-accent: #f3a683;
+  --beacon-text: #c86444;
+  --beacon-glow: rgba(217, 119, 87, 0.5);
+}
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill)[data-agent="antigravity"] {
+  --beacon-color: #6366f1;
+  --beacon-accent: #38bdf8;
+  --beacon-text: #4f46e5;
+  --beacon-glow: rgba(99, 102, 241, 0.52);
+}
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill)[data-agent="gemini"] {
+  --beacon-color: #4285f4;
+  --beacon-accent: #a78bfa;
+  --beacon-text: #2563eb;
+  --beacon-glow: rgba(96, 165, 250, 0.52);
+}
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill)[data-agent="openai"] {
+  --beacon-color: #10a37f;
+  --beacon-accent: #34d399;
+  --beacon-text: #0d8a6a;
+  --beacon-glow: rgba(16, 163, 127, 0.48);
+}
+:is(.agent-beacon, .pr-task-anchor, .pr-task-bbox, .ai-pill)[data-agent="deepseek"] {
+  --beacon-color: #4d6bfe;
+  --beacon-accent: #60a5fa;
+  --beacon-text: #3b57e6;
+  --beacon-glow: rgba(77, 107, 254, 0.52);
+}
+:root[data-theme="dark"] :is(.pr-task-anchor, .ai-pill)[data-agent="claude"] { --beacon-text: #f09575; }
+:root[data-theme="dark"] :is(.pr-task-anchor, .ai-pill)[data-agent="antigravity"] { --beacon-text: #93a3ff; }
+:root[data-theme="dark"] :is(.pr-task-anchor, .ai-pill)[data-agent="gemini"] { --beacon-text: #7cb3ff; }
+:root[data-theme="dark"] :is(.pr-task-anchor, .ai-pill)[data-agent="openai"] { --beacon-text: #34d399; }
+:root[data-theme="dark"] :is(.pr-task-anchor, .ai-pill)[data-agent="deepseek"] { --beacon-text: #7c9aff; }
+
+.agent-beacon {
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 8px;
-  max-width: min(220px, 95%);
-  padding: 5px 10px;
-  border-radius: 16px;
-  background: var(--ag-card);
-  color: var(--ag-fg);
-  box-shadow: 0 1px 5px #0002;
-  font: 12px/18px system-ui;
+  justify-content: center;
+  flex: none;
+  color: var(--beacon-color);
+}
+.agent-beacon.is-error {
+  --beacon-color: #e11d48;
+  --beacon-accent: #fb7185;
+  --beacon-glow: rgba(225, 29, 72, 0.4);
+  color: #e11d48;
+}
+.ab-svg {
+  display: block;
+  overflow: visible;
+  transform-origin: center;
+}
+
+/* Official brand SVG breathing animations (bare icons, zero background box) */
+.agent-beacon.breathing .ab-svg-claude {
+  animation: ab-claude-breathe 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.agent-beacon.breathing .ab-svg-antigravity {
+  animation: ab-ag-levitate 2.2s ease-in-out infinite;
+}
+.agent-beacon.breathing .ab-svg-gemini {
+  animation: ab-gemini-breathe 2.2s ease-in-out infinite;
+}
+.agent-beacon.breathing .ab-svg-openai {
+  animation: ab-openai-spin-breathe 5.4s linear infinite;
+}
+.agent-beacon.breathing .ab-svg-deepseek {
+  animation: ab-deepseek-bob 2.3s ease-in-out infinite;
+}
+.agent-beacon.breathing .ab-svg-generic {
+  animation: ab-generic-breathe 2.2s ease-in-out infinite;
+}
+.agent-beacon.is-error .ab-svg {
+  filter: grayscale(1) drop-shadow(0 0 3px rgba(225, 29, 72, 0.55));
+  opacity: 0.82;
+}
+
+@keyframes ab-claude-breathe {
+  0% { transform: scale(0.86) rotate(0deg); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  50% { transform: scale(1.1) rotate(30deg); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+  100% { transform: scale(0.86) rotate(60deg); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+}
+@keyframes ab-ag-levitate {
+  0%, 100% { transform: translateY(1px) scale(0.88); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  50% { transform: translateY(-1.5px) scale(1.08); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+}
+@keyframes ab-gemini-breathe {
+  0%, 100% { transform: scale(0.85); opacity: 0.74; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  50% { transform: scale(1.1); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+}
+@keyframes ab-openai-spin-breathe {
+  0% { transform: rotate(0deg) scale(0.9); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  25% { transform: rotate(90deg) scale(1.08); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+  50% { transform: rotate(180deg) scale(0.9); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  75% { transform: rotate(270deg) scale(1.08); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+  100% { transform: rotate(360deg) scale(0.9); opacity: 0.78; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+}
+@keyframes ab-deepseek-bob {
+  0%, 100% { transform: translateY(1px) rotate(-3deg) scale(0.9); opacity: 0.8; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  50% { transform: translateY(-1.2px) rotate(3deg) scale(1.08); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+}
+@keyframes ab-generic-breathe {
+  0%, 100% { transform: scale(0.85); opacity: 0.7; filter: drop-shadow(0 0 2px var(--beacon-glow)); }
+  50% { transform: scale(1.08); opacity: 1; filter: drop-shadow(0 0 8px var(--beacon-glow)); }
+}
+
+/* On-page annotation target subtle breathing highlight & bare background-free icon beacon */
+.pr-task-bbox {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--beacon-color) 48%, transparent);
+  background: color-mix(in srgb, var(--beacon-color) 6%, transparent);
+  animation: pr-bbox-breathe 2.2s ease-in-out infinite;
   z-index: 1;
 }
-.pr-task-anchor span:last-child {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.pr-task-bbox.is-stalled {
+  animation: none;
+  border-style: dashed;
+  opacity: 0.6;
 }
+@keyframes pr-bbox-breathe {
+  0%, 100% {
+    border-color: color-mix(in srgb, var(--beacon-color) 26%, transparent);
+    background: color-mix(in srgb, var(--beacon-color) 3%, transparent);
+    box-shadow: 0 0 0 0 transparent;
+  }
+  50% {
+    border-color: color-mix(in srgb, var(--beacon-color) 72%, transparent);
+    background: color-mix(in srgb, var(--beacon-color) 9%, transparent);
+    box-shadow: 0 0 10px -2px var(--beacon-glow);
+  }
+}
+
+.pr-hl-layer:has(.pr-task-anchor) { z-index: 5; }
+.pr-task-anchor {
+  pointer-events: auto;
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  z-index: 2;
+}
+.pr-task-anchor.is-stalled {
+  opacity: 0.65;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ai-status-dot.breathing { animation: none !important; }
+  .ai-status-dot.breathing,
+  .agent-beacon.breathing *,
+  .agent-beacon.breathing .ab-svg,
+  .pr-task-bbox { animation: none !important; }
 }
 .ai-preview {
   position: absolute;
@@ -1388,20 +1534,27 @@ body.tray-open .toast { top: 66px; }
 }
 .ai-pill {
   position: relative;
-  border-color: color-mix(in srgb, var(--ag-accent) 42%, var(--ag-card-border));
+  border-color: color-mix(in srgb, var(--beacon-color) 42%, var(--ag-card-border));
 }
 .ai-pill.is-error {
   border-color: color-mix(in srgb, #e11d48 48%, var(--ag-card-border));
 }
 .ai-status-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.ai-status-dot:not(.agent-beacon) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--ag-accent);
-  flex: none;
 }
-.ai-pill.is-error .ai-status-dot { background: #e11d48; }
-.ai-status-dot.breathing {
+.ai-pill.is-error .ai-status-dot:not(.agent-beacon) { background: #e11d48; }
+.ai-status-dot:not(.agent-beacon).breathing {
   animation: ai-breathe 2.2s ease-in-out infinite;
 }
 @keyframes ai-breathe {

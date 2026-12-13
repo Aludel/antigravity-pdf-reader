@@ -7,6 +7,7 @@
 import { emit } from './bus.js';
 import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
+import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { openKnowledge, closeKnowledge, isKnowledgeOpen } from './knowledge.js';
 import { initTray, refreshTray, addToTray } from './tray.js';
@@ -60,6 +61,8 @@ export function initM1() {
     renderMdMath,
     renderMdMathInto,
     mountDualModeEditor,
+    createAgentBeacon,
+    resolveAgentBrand,
     addToTray,
     openNotesSplit,
     openKnowledge,
