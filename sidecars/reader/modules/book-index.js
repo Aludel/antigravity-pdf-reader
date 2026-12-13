@@ -289,10 +289,14 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     if (!node || !indexed) options();
     if (!indexed) {
       results.append(el('p', '', autoOpenAi
-        ? tr('Index a chapter range or the whole PDF first, then click "Send task to current agent" below to let your Agent build the knowledge map.',
-          '请先选择章节范围或全书点击「开始初始化」完成本地文本索引，随后即可直接点击「交给当前 Agent」由 Agent 生成知识导图。')
+        ? tr('Index a chapter range or the whole PDF first, then launch Agent generation below.',
+          '请先选择章节范围或全书完成本地文本索引，随后即可在下方启动 Agent 构图。')
         : tr('Choose a range. Local text and cached OCR only. Suggestions need your approval.',
           '选择页码范围。仅使用本地文字和已有 OCR，候选经确认才加入图谱。')));
+      if (!node) {
+        const valid = () => active() && details.contains(section);
+        results.append(graphPanel({ doc, state, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
+      }
     } else {
       const turn = ++seq;
       readResults(turn).catch(err => { if (active() && turn === seq) fail(err); });

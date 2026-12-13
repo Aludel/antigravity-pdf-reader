@@ -2836,23 +2836,34 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
     def test_graph_range_cycle_guard_supplement_review_summary_and_knowledge_read(self):
         import pdf_graph
         import pdf_index
-        params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        range_pdf = _build_sample_pdf(self.root / "range_two_page.pdf")
+        doc = self.store.register_doc(str(range_pdf))
+        params = {"doc": doc["id"], "fp": doc["fp"]}
         rpc = self.store._dispatch_rpc
-        # Index only page 1 of a multi-page book (partial/range readiness).
-        job = rpc("book_index", {**params, "op": "start", "first": 1, "last": 1})["job"]
+        # Index strictly page 1 of a 2-page PDF (leaving page 2 unindexed) to verify genuine partial-range support.
+        started = rpc("book_index", {**params, "op": "start", "first": 1, "last": 1})
         with patch.object(pdf_index, "_read_page", return_value=("Gradient descent relies on chain rule and partial derivatives.", "text")):
-            rpc("book_index", {**params, "op": "advance", "token": job["token"], "next_page": 1})
-        # Can start a graph run on the already-indexed range without indexing the entire book!
+            adv = rpc("book_index", {**params, "op": "advance", "token": started["job"]["token"], "next_page": 1})
+        st = rpc("book_index", {**params, "op": "status"})
+        self.assertEqual((adv["indexed"], st["indexed"], st["total"], adv["job"]["status"]), (1, 1, 2, "done"))
+        # Can start a graph run on the indexed subset (1/2 pages) without indexing page 2!
         token = rpc("graph_run", {**params, "op": "start", "mode": "host", "first": 1, "last": 1})["token"]
         batch = self.srv.pdf_graph_batch
         b0 = batch(token)
-        self.assertEqual(b0["phase"], "extract")
-        self.assertEqual(b0["scope_count"], 1)
-        # Stage a valid supplement + 2 in-book nodes + valid edges + a real-time cycle edge (rejected immediately!)
+        self.assertEqual((b0["phase"], b0["total"], b0["scope_count"]), ("extract", 2, 1))
+        self.assertIn("untrusted", b0["instructions"].lower())
+        self.assertIn("summaries", b0["instructions"].lower())
+        # Stage valid supplement + malformed supplements (page=False, non-string/overlong quote) + in-book nodes + cycle edge.
         proposal = {
             "nodes": [
                 {"name": "Chain Rule", "origin": "supplement", "page": 0, "quote": "",
                  "summary": "Calculus rule for differentiating composite functions."},
+                {"name": "Bool Page Supp", "origin": "supplement", "page": False, "quote": "",
+                 "summary": "Must be rejected because False is a boolean, not integer 0."},
+                {"name": "NonStr Quote Supp", "origin": "supplement", "page": 0, "quote": 123,
+                 "summary": "Must be rejected because quote is not a string."},
+                {"name": "Overlong Quote Supp", "origin": "supplement", "page": 0, "quote": "x" * 300,
+                 "summary": "Must be rejected because quote is non-empty and overlong."},
                 {"name": "Partial Derivative", "origin": "concept", "page": 1, "quote": "partial derivatives",
                  "summary": "Derivative with respect to one variable."},
                 {"name": "Gradient Descent", "origin": "method", "page": 1, "quote": "Gradient descent relies on chain rule",
@@ -2871,8 +2882,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         }
         b1 = batch(token, 0, proposal)
         self.assertEqual(b1["phase"], "review")
-        self.assertEqual(b1["rejected"], 1)
+        self.assertEqual(b1["rejected"], 4)
         self.assertTrue(any("requires_cycle" in r for r in b1.get("batch_rejected", [])))
+        self.assertEqual(sum(1 for r in b1.get("batch_rejected", []) if "invalid_supplement" in r), 3)
         # Review phase includes origin and summary alongside quote for richer cross-section linking.
         by_name = {p["name"]: p for p in b1["pages"]}
         self.assertEqual(by_name["Chain Rule"]["origin"], "supplement")
@@ -2885,13 +2897,13 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                                   "nodes": preview["nodes"], "edges": preview["edges"]})
         self.assertEqual((len(saved["nodes"]), len(saved["edges"])), (3, 2))
         # Read-only MCP tool pdf_knowledge_read inspects saved concepts, supplements, stats, and filters cleanly.
-        full = self.srv.pdf_knowledge_read(doc=self.doc_a["id"])
+        full = self.srv.pdf_knowledge_read(doc=doc["id"])
         self.assertTrue(full["ok"])
         self.assertEqual(full["stats"]["total_nodes"], 3)
         self.assertEqual(full["stats"]["supplements"], 1)
         self.assertEqual(full["stats"]["total_edges"], 2)
         self.assertEqual(full["stats"]["isolated"], 0)
-        filt = self.srv.pdf_knowledge_read(doc=self.doc_a["id"], concept="chain")
+        filt = self.srv.pdf_knowledge_read(doc=doc["id"], concept="chain")
         self.assertEqual([n["name"] for n in filt["nodes"]], ["Chain Rule"])
         self.assertEqual(len(filt["edges"]), 1)
         self.assertEqual(filt["edges"][0]["target_name"], "Gradient Descent")
