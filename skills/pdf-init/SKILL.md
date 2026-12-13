@@ -48,8 +48,8 @@ Because only the reader UI can run local page indexing and mint an authorized `k
      - **Garbled text encoding / dense math or figures**: Note which sections rely on visual figures/equations where manual area crops will add value.
      - **Large book (> 80 pages)**: Suggest either indexing key chapters first (the reader now supports Agent graph generation over any already-indexed chapter range!) or indexing the whole book.
 4. **Guide the user to launch Agent generation**:
-   - **Step 1 (Index locally)**: In PDF Reader, click the **✦ Knowledge Map** icon (or press `K`) → **Initialize / 初始化** → pick a chapter range or Whole PDF → **Start / 开始初始化**.
-   - **Step 2 (Authorize Agent run)**: Click **Agent 构图 / AI Generate** in the Knowledge Map top bar (or expand **Generate a map with AI / AI 生成全书图谱**) → click **Send task to current agent / 交给当前 Agent** (or **Copy agent instructions / 复制 Agent 指令** and paste into chat). Once the `kg_` token arrives, you will extract concepts, supplements, and verified connections in batches for user review.
+   - **Step 1 (Index locally)**: In PDF Reader, open the topbar **`···` More menu → Initialize PDF / PDF 初始化** → pick a chapter range or Whole PDF → **Start / 开始初始化**.
+   - **Step 2 (Authorize Agent run)**: In the initialization panel, expand **Generate a map with AI / AI 生成全书图谱** → click **Send task to current agent / 交给当前 Agent** (or **Copy agent instructions / 复制 Agent 指令** and paste into chat). Once the `kg_` token arrives, you will extract concepts, supplements, and verified connections in batches for user review.
 
 ---
 
@@ -100,7 +100,7 @@ Never echo the `kg_` token. Respond in the user's language with four concise sec
 3. **Gaps & review notes**:
    - Unreadable/scanned pages or diagram/equation-heavy sections needing local OCR or manual area crops;
    - Any additional background topics or suspected homonyms worth double-checking during review.
-4. **Reader approval reminder**: Direct the user to PDF Reader → **Knowledge Map → Agent 构图 / AI Generate → Check progress / 刷新进度**, review the checkboxes (paying special attention to items tagged **书外补充 / External supplement**), and click **Save selection / 保存所选图谱**.
+4. **Reader approval reminder**: Direct the user to PDF Reader → topbar **`···` More menu → Initialize PDF / PDF 初始化** → **Generate a map with AI / AI 生成全书图谱** → **Check progress / 刷新进度**, review the checkboxes (paying special attention to items tagged **书外补充 / External supplement**), and click **Save selection / 保存所选图谱**.
 
 ---
 

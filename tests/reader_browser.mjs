@@ -153,7 +153,13 @@ doc.save(sys.argv[1])
   await page.setViewportSize({ width: 630, height: 780 });
   await page.click('#btn-page-note');
   await page.waitForSelector('#stage.split-vertical.notes-split-open');
-  // Topbar must remain pinned full-width above stage when Notes split is open.
+  // Topbar must remain visible, untucked, interactive, and pinned full-width above stage when Notes split is open.
+  await page.waitForFunction(() => {
+    const el = document.getElementById('topbar');
+    if (!el || el.classList.contains('tucked')) return false;
+    const cs = getComputedStyle(el);
+    return parseFloat(cs.opacity) > 0.9 && cs.visibility === 'visible' && cs.display !== 'none' && cs.pointerEvents !== 'none';
+  }, { timeout: 2000 });
   const tbWithNotes = await page.locator('#topbar').boundingBox();
   assert.ok(tbWithNotes && tbWithNotes.y === 0 && tbWithNotes.width >= 620 && tbWithNotes.height >= 36,
     `expected full-width visible topbar with Notes open, got ${JSON.stringify(tbWithNotes)}`);
@@ -451,11 +457,18 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.click('.kg-focus');
   // Verify default left-sidebar dock, no PDF-init clutter inside map bar, resizer width adjustment, and Obsidian-style spring dragging.
   assert.equal(await page.locator('#knowledge-map .kg-scan').count(), 0);
+  assert.equal(await page.locator('#knowledge-map .kg-ai-trigger').count(), 0);
   assert.ok(await page.locator('#knowledge-map.kg-docked').isVisible());
   assert.ok(await page.locator('#kg-resizer').isVisible());
+  await page.waitForFunction(() => {
+    const el = document.getElementById('topbar');
+    if (!el || el.classList.contains('tucked')) return false;
+    const cs = getComputedStyle(el);
+    return parseFloat(cs.opacity) > 0.9 && cs.visibility === 'visible' && cs.display !== 'none' && cs.pointerEvents !== 'none';
+  }, { timeout: 2000 });
   const tbWithDock = await page.locator('#topbar').boundingBox();
-  assert.ok(tbWithDock && tbWithDock.y === 0 && tbWithDock.width >= 1000,
-    `expected full-width topbar above docked map, got ${JSON.stringify(tbWithDock)}`);
+  assert.ok(tbWithDock && tbWithDock.y === 0 && tbWithDock.width >= 1000 && tbWithDock.height >= 36,
+    `expected full-width visible topbar above docked map, got ${JSON.stringify(tbWithDock)}`);
   const boxBeforeResize = await page.locator('#knowledge-map').boundingBox();
   const resizerBox = await page.locator('#kg-resizer').boundingBox();
   await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 120);

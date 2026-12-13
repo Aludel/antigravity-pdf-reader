@@ -788,7 +788,7 @@ export async function openKnowledge(initialize = false) {
     const wasTap = !drag.moved;
     drag = null;
     frame.classList.remove('is-dragging');
-    if (wasTap && detailsOpen && !details.querySelector('.kg-edit-form, .kg-results')) {
+    if (e.type === 'pointerup' && wasTap && detailsOpen && !details.querySelector('.kg-edit-form, .kg-results')) {
       setDetailsOpen(false);
     }
   };
