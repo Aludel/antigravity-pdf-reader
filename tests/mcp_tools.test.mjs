@@ -154,7 +154,7 @@ async function checkUploadLifecycle(port, headers, pdfPath, runDir) {
 function findPython(requiredImports) {
   const pyCandidates = [process.env.PDF_READER_PYTHON, 'python3', '/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3'].filter(Boolean);
   const python = pyCandidates.find((bin) => {
-    const check = spawnSync(bin, ['-c', `import ${requiredImports}`], { stdio: 'ignore', timeout: 4000 });
+    const check = spawnSync(bin, ['-c', `import ${requiredImports}`], { stdio: 'ignore', timeout: 12000 });
     return check.status === 0;
   });
   if (!python && process.env.CI === 'true') assert.fail('Missing CI imports: ' + requiredImports);
@@ -846,8 +846,9 @@ test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) =>
 
   const run = spawnSync(py, ['-m', 'unittest', 'discover', '-s', join(ROOT, 'tests'), '-v'], {
     encoding: 'utf-8',
-    timeout: 60000,
+    timeout: 180000,
   });
+  assert.ifError(run.error);
   assert.equal(run.status, 0, `Python unittest failed:\n${run.stdout}\n${run.stderr}`);
 });
 

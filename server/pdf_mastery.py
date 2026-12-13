@@ -56,7 +56,7 @@ _TABLE = """
 CREATE TABLE IF NOT EXISTS mastery_assessments (
     id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES document_keys(id),
     fp TEXT NOT NULL, node_id TEXT NOT NULL, context_hash TEXT NOT NULL,
-    answer_hash TEXT NOT NULL, destination TEXT NOT NULL,
+    answer_hash TEXT NOT NULL, answer_exact_hash TEXT, destination TEXT NOT NULL,
     stage INTEGER NOT NULL, mentions INTEGER NOT NULL, generation INTEGER NOT NULL,
     auto_mark INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','done','error','unknown','stale')),
     result TEXT, created_at INTEGER NOT NULL, finished_at INTEGER,
@@ -87,6 +87,27 @@ def _settings(conn, doc_id):
 
 def _has_events(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastery_assessments'").fetchone() is not None
+
+
+def _ensure_events(conn):
+    conn.execute(_TABLE)
+    if "answer_exact_hash" not in {column[1] for column in conn.execute("PRAGMA table_info(mastery_assessments)")}:
+        conn.execute("ALTER TABLE mastery_assessments ADD COLUMN answer_exact_hash TEXT")
+
+
+def _exact_answer_hash(answer):
+    try:
+        return _hash(answer.strip())
+    except UnicodeEncodeError:
+        return None
+
+
+def _same_answer(event, answer):
+    actual = _exact_answer_hash(answer)
+    if actual is None:
+        return False
+    exact = event["answer_exact_hash"] if "answer_exact_hash" in event.keys() else None
+    return actual == exact if exact else _hash(_canon(answer)) == event["answer_hash"]
 
 
 def purge_card_assessments(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str) -> None:
@@ -130,11 +151,17 @@ def _evidence(conn, scope, node):
         ORDER BY CASE role WHEN 'definition' THEN 0 WHEN 'derivation' THEN 1 ELSE 2 END,page,rowid""", scope)
 
     @lru_cache(maxsize=4)
-    def native_text(page):
+    def page_texts(page):
+        layers = []
         row = conn.execute("""SELECT text FROM index_pages
             WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
                            (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
-        return _canon(row["text"]) if row else ""
+        if row and row["text"]:
+            layers.append(_canon(row["text"]))
+        ocr = pdf_db.read_ocr_page_ro(conn, scope[0], page, scope[1])
+        if ocr["cached"] and ocr["text"]:
+            layers.append(_canon(ocr["text"]))
+        return tuple(layers)
 
     out, seen = [], set()
     # A limit before verification can hide usable pins behind stale rows.
@@ -143,7 +170,7 @@ def _evidence(conn, scope, node):
         norm = _canon(quote)
         if not page or len(norm) < 12 or norm in seen or not _substantive_quote(quote):
             continue
-        if norm in native_text(page):
+        if any(norm in layer for layer in page_texts(page)):
             seen.add(norm)
             out.append({"id": "source_" + str(len(out) + 1), "page": page, "text": quote})
             if len(out) == 2:
@@ -225,14 +252,34 @@ def _copied(answer: str, sources: list[dict], answer_spans: list[str]) -> bool:
     copied = bytearray(len(answer_text))
     for text in source_text:
         for block in _matching_copies(answer_text, text):
-            copied[block.a:block.a + block.size] = b"\\x01" * block.size
+            copied[block.a:block.a + block.size] = b"\x01" * block.size
     return sum(copied) * 2 >= len(answer_text)
+
+
+def _parse_json_object(raw: str) -> Any:
+    cleaned = raw.strip()
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        # Code fences inside quoted learner text are data, not delimiters.
+        fenced = re.search(r"^[ \t]*```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```[ \t]*$",
+                           cleaned, re.IGNORECASE | re.MULTILINE)
+        if fenced:
+            try:
+                return json.loads(fenced.group(1))
+            except ValueError:
+                pass
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start:end + 1])
+        raise
 
 
 def _evaluate(raw, answer, sources):
     if not isinstance(raw, str) or len(raw) > 6000:
         raise ValueError("invalid assessment output")
-    parsed = json.loads(raw)
+    parsed = _parse_json_object(raw)
     if not isinstance(parsed, dict) or set(parsed) != set(CRITERIA):
         raise ValueError("invalid assessment rubric")
     source_by_id = {e["id"]: e for e in sources}
@@ -368,16 +415,19 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                     or not 1 <= len(answer.strip()) <= ANSWER_LIMIT or data.get("own_answer") is not True
                     or not isinstance(destination, str) or not 1 <= len(destination) <= 500):
                 raise PdfError("Confirm and submit your own answer of at most 1200 characters.")
+            exact_hash = _exact_answer_hash(answer)
+            if exact_hash is None:
+                raise PdfError("The learner answer contains invalid text.")
             answer_hash = _hash(_canon(answer))
             existing = _get(conn, scope, aid) if _has_events(conn) else None
             if existing:
-                if (existing["answer_hash"] != answer_hash or existing["context_hash"] != data.get("context")
+                if (not _same_answer(existing, answer) or existing["context_hash"] != data.get("context")
                         or existing["destination"] != destination):
                     raise PdfError("Assessment key already belongs to a different request.")
                 return {**_status(conn, doc, data, now), "send": False}
             if not context["sources"] or data.get("context") != context["context"]:
                 raise PdfError("No verified source is available or the preview changed. Review it again.")
-            conn.execute(_TABLE)
+            _ensure_events(conn)
             prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
             window = _review_window(node["stage"], prior, now)
             practice = window is not None and window["practice_only"]
@@ -385,9 +435,9 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
             # evidence of a new submission inside the review window.
             not_before = window["not_before"] if window and not practice else 0
             cached = conn.execute("""SELECT id FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
-                AND context_hash=? AND answer_hash=? AND destination=? AND generation=? AND status='done'
+                AND context_hash=? AND answer_exact_hash=? AND destination=? AND generation=? AND status='done'
                 AND created_at>=? ORDER BY created_at DESC,rowid DESC LIMIT 1""",
-                 (*scope, context["context"], answer_hash, destination, cfg["generation"], not_before)).fetchone()
+                 (*scope, context["context"], exact_hash, destination, cfg["generation"], not_before)).fetchone()
             if cached:
                 return {**_status(conn, doc, {**data, "attempt": cached["id"]}, now), "send": False}
             if practice and data.get("practice") is not True:
@@ -399,9 +449,9 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 raise PdfError("PDF changed. Review the assessment again.")
             budget.reserve(conn, now=now)
             conn.execute("""INSERT INTO mastery_assessments
-                (id,doc_id,fp,node_id,context_hash,answer_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
-                         (aid, *scope, context["context"], answer_hash, destination, node["stage"], node["mentions"],
+                (id,doc_id,fp,node_id,context_hash,answer_hash,answer_exact_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
+                         (aid, *scope, context["context"], answer_hash, exact_hash, destination, node["stage"], node["mentions"],
                           cfg["generation"], cfg["auto_mark"], now))
             return {"ok": True, "send": True, "packet": {
                 "question": _question(context["name"], context["mode"], data.get("lang")),
@@ -422,7 +472,7 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                     grade = None
                     if event["created_at"] + PENDING_SECONDS <= now:
                         status = "unknown"
-                    elif (not eligible or not isinstance(answer, str) or _hash(_canon(answer)) != event["answer_hash"]
+                    elif (not eligible or not isinstance(answer, str) or not _same_answer(event, answer)
                           or data.get("destination") != event["destination"]):
                         status = "stale"
                     elif raw is None:

@@ -16,8 +16,39 @@
 
 import { emit, on } from './bus.js';
 import { M1State, setLang, tr } from './state.js';
-import { notesMyApi } from './api.js';
+import { notesMyApi, fetchCaptureObjectUrl } from './api.js';
 import { renderMdMathInto } from './md-math.js';
+
+const overviewThumbCache = new Map();
+
+function releaseOverviewThumb(rel, entry) {
+  overviewThumbCache.delete(rel);
+  if (entry.url) URL.revokeObjectURL(entry.url);
+}
+
+function clearOverviewThumbs() {
+  for (const [rel, entry] of overviewThumbCache) releaseOverviewThumb(rel, entry);
+  $('ns-overview')?.replaceChildren();
+}
+
+function overviewThumb(rel) {
+  const cached = overviewThumbCache.get(rel);
+  if (cached) return cached;
+  const entry = { url: null, loading: null };
+  overviewThumbCache.set(rel, entry);
+  entry.loading = fetchCaptureObjectUrl(rel).then(url => {
+    if (overviewThumbCache.get(rel) !== entry) {
+      URL.revokeObjectURL(url);
+      return null;
+    }
+    entry.url = url;
+    return url;
+  }).catch(() => {
+    if (overviewThumbCache.get(rel) === entry) overviewThumbCache.delete(rel);
+    return null;
+  });
+  return entry;
+}
 
 const SPLIT_WIDTH_KEY = 'pdf_reader_notes_split_width_pct';
 const DEFAULT_WIDTH_PCT = 44;
@@ -248,8 +279,9 @@ function renderLivePreview() {
 
 function renderOverview() {
   const overview = $('ns-overview');
-  if (!overview || NS.mode !== 'overview') return;
+  if (!overview || !NS.open || NS.mode !== 'overview') return;
   if (!NS.bookFullMd.trim()) {
+    clearOverviewThumbs();
     const empty = document.createElement('div');
     empty.className = 'ns-preview-empty';
     empty.textContent = tr('No notes in this book yet.', '本书暂无笔记内容。');
@@ -257,6 +289,29 @@ function renderOverview() {
     return;
   }
   renderMdMathInto(overview, NS.bookFullMd);
+  if (typeof overview.querySelectorAll !== 'function') return;
+  const docId = NS.docId;
+  const references = [...overview.querySelectorAll('.md-img-ref[data-capture]')].flatMap(ref => {
+    const file = ref.getAttribute('data-capture');
+    return file ? [[ref, '.pdfnotes/captures/' + file]] : [];
+  });
+  const visible = new Set(references.map(([, rel]) => rel));
+  for (const [rel, entry] of overviewThumbCache) {
+    if (!visible.has(rel)) releaseOverviewThumb(rel, entry);
+  }
+  for (const [ref, rel] of references) {
+    const mountImg = url => {
+      if (!url || !ref.isConnected || NS.docId !== docId || !NS.open || NS.mode !== 'overview') return;
+      const img = document.createElement('img');
+      img.className = 'ns-overview-img';
+      img.alt = ref.textContent || tr('Area capture', '区域截图');
+      img.src = url;
+      ref.replaceWith(img);
+    };
+    const thumbnail = overviewThumb(rel);
+    if (thumbnail.url) mountImg(thumbnail.url);
+    else thumbnail.loading.then(mountImg);
+  }
 }
 
 function syncTabsAndModesUi() {
@@ -296,9 +351,13 @@ function syncTabsAndModesUi() {
     modeOverview.classList.toggle('active', NS.mode === 'overview');
   }
   if (typoraBtn) {
-    typoraBtn.title = bridge()?.typora
-      ? tr('Open Notes in Typora', '在 Typora 中打开笔记')
-      : tr('Open Notes Markdown', '打开笔记 Markdown');
+    const pending = NS.hasDraft || Boolean(bridge()?.markdownPending);
+    typoraBtn.classList.toggle('has-pending', pending);
+    typoraBtn.title = pending
+      ? tr('Open Notes file (unmerged draft pending)', '打开笔记原文件（尚有待合并草稿）')
+      : bridge()?.typora
+        ? tr('Open Notes in Typora', '在 Typora 中打开笔记')
+        : tr('Open Notes Markdown', '打开笔记 Markdown');
     typoraBtn.textContent = bridge()?.typora ? 'Typora' : 'MD';
   }
   if (closeBtn) {
@@ -525,6 +584,7 @@ function onTextareaInput() {
 }
 
 function onTextareaKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return;
   const mod = e.metaKey || e.ctrlKey;
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -558,7 +618,10 @@ async function switchTab(target, noteId = null) {
     NS.tab = target;
     if (noteId) NS.pageNoteId = noteId;
   }
-  if (NS.mode === 'overview') NS.mode = 'split';
+  if (NS.mode === 'overview') {
+    clearOverviewThumbs();
+    NS.mode = 'split';
+  }
   const ta = $('ns-textarea');
   if (NS.tab === 'page') {
     if (!NS.pageDirty) loadPageNoteIntoEditor();
@@ -582,6 +645,7 @@ async function switchMode(target) {
     if (!await flushNotes() || seq !== NS.selectionSeq) return;
     if (!await loadBookNotes(NS.docId) || seq !== NS.selectionSeq) return;
   }
+  if (NS.mode === 'overview' && target !== 'overview') clearOverviewThumbs();
   NS.mode = target;
   syncTabsAndModesUi();
   if (target !== 'overview') $('ns-textarea')?.focus();
@@ -676,6 +740,7 @@ export function closeNotesSplit() {
   ++NS.selectionSeq;
   saveNotes();
   NS.open = false;
+  clearOverviewThumbs();
   $('notes-split')?.classList.add('hidden');
   $('split-resizer')?.classList.add('hidden');
   $('stage')?.classList.remove('notes-split-open');
@@ -715,6 +780,58 @@ function bindMergeDialog() {
   let review = null;
   const isCurrent = snapshot => snapshot === review && snapshot.docId === NS.docId && dialog.open;
 
+  function summarizeLineDelta(originalText, proposalText, missing) {
+    if (missing) return '';
+    const original = String(originalText ?? '').replace(/\r\n?/g, '\n');
+    const proposed = String(proposalText ?? '').replace(/\r\n?/g, '\n');
+    if (original === proposed) return tr('No line differences', '与原文件无行差异');
+    const origLines = original ? original.split('\n') : [];
+    const propLines = proposed ? proposed.split('\n') : [];
+    let first = 0;
+    let origEnd = origLines.length;
+    let propEnd = propLines.length;
+    while (first < origEnd && first < propEnd && origLines[first] === propLines[first]) first++;
+    while (origEnd > first && propEnd > first && origLines[origEnd - 1] === propLines[propEnd - 1]) {
+      origEnd--;
+      propEnd--;
+    }
+    const origCount = origEnd - first;
+    const propCount = propEnd - first;
+    // A longest common subsequence preserves line order and handles duplicate
+    // lines. Compare only the changed range and cap work in this live preview.
+    if (origCount * propCount > 100_000) {
+      return tr('Proposal differs · compare both versions', '合并稿有差异 · 请对照两版');
+    }
+    let shared = 0;
+    if (origCount && propCount) {
+      const row = new Uint32Array(propCount + 1);
+      for (let i = first; i < origEnd; i++) {
+        let diagonal = 0;
+        for (let j = 1; j <= propCount; j++) {
+          const previous = row[j];
+          row[j] = origLines[i] === propLines[first + j - 1] ? diagonal + 1 : Math.max(previous, row[j - 1]);
+          diagonal = previous;
+        }
+      }
+      shared = row[propCount];
+    }
+    const added = propCount - shared;
+    const removed = origCount - shared;
+    return tr('+' + added + ' / -' + removed + ' lines vs original', '较原文件 +' + added + ' / -' + removed + ' 行');
+  }
+
+  function renderMergeSteps(missing) {
+    const steps = $('ns-merge-steps');
+    if (!steps) return;
+    const delta = summarizeLineDelta($('ns-original').value, proposal.value, missing);
+    const guide = missing
+      ? tr('1. Copy proposal  →  2. Save at path below  →  3. Verify saved file',
+        '① 复制合并稿  →  ② 保存到下方路径  →  ③ 点「核对并确认」')
+      : tr('1. Copy proposal  →  2. Paste & save in original file  →  3. Verify saved file',
+        '① 复制合并稿  →  ② 粘贴并保存到原文件  →  ③ 点「核对并确认」');
+    steps.textContent = delta ? `${guide} · ${delta}` : guide;
+  }
+
   function showOriginal(res) {
     const missing = res.original_exists === false;
     $('ns-merge-path').textContent = res.path;
@@ -728,6 +845,7 @@ function bindMergeDialog() {
         '请用外部编辑器将合并稿保存到下方路径，再核对并确认。')
       : tr('Compare both versions. Edit the proposal, copy it into the original file and save externally. Verify the saved file to clear the draft.',
         '对照原文件修改合并稿，复制到外部编辑器并保存到原文件。确认时会重新读取原文件，内容一致才清除草稿。');
+    renderMergeSteps(missing);
   }
 
   // Check the content even if an editor preserved file length and mtime.
@@ -744,6 +862,7 @@ function bindMergeDialog() {
       showOriginal(latest);
       snapshot.hash = hash;
       snapshot.path = latest.path;
+      snapshot.missing = latest.original_exists === false;
       status.textContent = tr('Original changed. Review the updated file before copying. Your edits are preserved.',
         '原文件已变化，请核对更新后的原文再复制。合并稿中的修改已保留。');
       return false;
@@ -774,13 +893,13 @@ function bindMergeDialog() {
         toast(tr('No working draft to merge.', '当前没有待合并的草稿。'));
         return;
       }
-      review = { docId, version: res.draft_version, path: res.path,
+      review = { docId, version: res.draft_version, path: res.path, missing: res.original_exists === false,
         hash: res.original_exists === false ? null : res.merged_md_hash };
       busy(false);
       $('ns-merge-title').textContent = tr('Review Markdown merge', '核对 Markdown 合并稿');
       $('ns-proposal-label').textContent = tr('Merge proposal · temporary edits', '合并稿 · 此处修改为临时内容');
-      showOriginal(res);
       proposal.value = res.proposed_md;
+      showOriginal(res);
       $('ns-merge-close').textContent = tr('Close', '关闭');
       $('ns-merge-open').textContent = tr('Open original', '打开原文件');
       copy.textContent = tr('Copy proposal', '复制合并稿');
@@ -789,6 +908,9 @@ function bindMergeDialog() {
       dialog.showModal();
     } catch (err) { toast(err.message); }
   }
+  proposal.addEventListener('input', () => {
+    if (review && isCurrent(review)) renderMergeSteps(review.missing);
+  });
   $('ns-confirm-btn').addEventListener('click', openReview);
   on('notes:review', openReview);
   $('ns-merge-close').addEventListener('click', () => dialog.close());
@@ -875,6 +997,7 @@ export function initNotesSplit() {
 
   on('state:doc', ({ doc, changed }) => {
     if (!changed) return;
+    clearOverviewThumbs();
     clearSaveTimer();
     ++NS.selectionSeq;
     ++NS.loadSeq;
@@ -918,6 +1041,10 @@ export function initNotesSplit() {
 
   on('state:lang', () => {
     syncTabsAndModesUi();
+  });
+
+  on('doc:meta', () => {
+    if (NS.open) syncTabsAndModesUi();
   });
 
   syncTabsAndModesUi();

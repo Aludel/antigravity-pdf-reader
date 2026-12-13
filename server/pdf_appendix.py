@@ -41,9 +41,12 @@ def _knowledge_entries(nodes, edges):
     names = {node["id"]: node["name"] for node in nodes}
     connections = defaultdict(list)
     for edge in edges:
-        source, target = edge["source"], edge["target"]
-        reason = f"  ·  {edge['reason']}" if edge["reason"] else ""
-        sentence = RELATIONS[edge["relation"]].format(a=names[source], b=names[target]) + reason
+        source, target = edge.get("source"), edge.get("target")
+        relation = edge.get("relation")
+        if source not in names or target not in names or relation not in RELATIONS:
+            continue
+        reason = f"  ·  {edge['reason']}" if edge.get("reason") else ""
+        sentence = RELATIONS[relation].format(a=names[source], b=names[target]) + reason
         connections[source].append(sentence)
         connections[target].append(sentence)
     for node in sorted(nodes, key=lambda n: (not n["page"], n["page"], n["name"])):
@@ -55,25 +58,55 @@ def _knowledge_entries(nodes, edges):
         if node["quote"]:
             parts.append(f"“{node['quote']}”")
         parts.extend(connections[node["id"]])
-        yield ORIGINS[node["origin"]], node["page"], "\n".join(parts)
+        yield ORIGINS.get(node.get("origin"), "概念"), node["page"], "\n".join(parts)
         for source in node.get("evidence", []):
             yield "补充依据", source["page"], node["name"] + "\n" + source["quote"]
 
 
 def _lines(text: str, font, width: float, size: float):
-    """Wrap literal text, including CJK and long unbroken strings, without loading links."""
+    """Wrap literal text, keeping ASCII words intact when possible while still breaking CJK and long tokens."""
     widths = {}
+
+    def ch_width(ch: str) -> float:
+        w = widths.get(ch)
+        if w is None:
+            w = font.text_length(ch, fontsize=size)
+            widths[ch] = w
+        return w
+
     for line in text.expandtabs(4).splitlines():
+        if not line:
+            yield ""
+            continue
         start = 0
-        used = 0
-        for i, char in enumerate(line):
-            if char not in widths:
-                widths[char] = font.text_length(char, fontsize=size)
-            if used + widths[char] > width:
+        used = 0.0
+        last_space = -1
+        i = 0
+        n = len(line)
+        while i < n:
+            char = line[i]
+            cw = ch_width(char)
+            if used + cw > width and i > start:
+                # Prefer breaking at an earlier space when mid-ASCII-word.
+                if last_space > start and char.isascii() and not char.isspace():
+                    yield line[start:last_space].rstrip()
+                    start = last_space + 1
+                    while start < n and line[start] == " ":
+                        start += 1
+                    i = start
+                    used = 0.0
+                    last_space = -1
+                    continue
                 yield line[start:i]
-                start, used = i, 0
-            used += widths[char]
-        yield line[start:]
+                start = i
+                used = 0.0
+                last_space = -1
+            if char == " ":
+                last_space = i
+            used += cw
+            i += 1
+        if start < n:
+            yield line[start:]
 
 
 def _entry_pages(entries, font):

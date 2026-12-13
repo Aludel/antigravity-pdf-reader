@@ -46,8 +46,10 @@ def _selected(items: list[dict], opts: dict, fp: str):
         yield item, ai
 
 
-def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
+def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[tuple[dict, bool]], list[int]]:
     offsets = {}
+    exported: list[tuple[dict, bool]] = []
+    skipped_pages: list[int] = []
     for item, ai in selected:
         pno = int(item.get("page") or 1)
         page = pdf[pno - 1]
@@ -88,7 +90,8 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
             if not body and kind == "area" and item.get("image"):
                 body = f"Saved image from page {pno}. See the original page in PDF Reader."
             if not body:
-                raise PdfError(f"Missing annotation text and coordinates on page {pno}.")
+                skipped_pages.append(pno)
+                continue
             if rects:
                 point = rects[0].tl
             else:
@@ -101,6 +104,8 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
             annot.set_info(title=title)
             annot.set_colors(stroke=rgb)
             annot.update()
+        exported.append((item, ai))
+    return exported, skipped_pages
 
 
 def _check_deadline(deadline_ms):
@@ -208,11 +213,12 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
             else:
                 skipped.append(page)
         fz = pdf_layout.get_pymupdf()
-        _add_annotations(pdf, fz, selected)
+        exported, unanchored_skipped = _add_annotations(pdf, fz, selected)
+        skipped.extend(unanchored_skipped)
         appendix = pdf_appendix.append_sections(
-            pdf, fz, doc, text, selected if opts["include_summary"] else [], graph
+            pdf, fz, doc, text, exported if opts["include_summary"] else [], graph
         )
         path = _save_copy(pdf, dest, custom, check_publish)
-    return {"path": str(path), "exported_items": len(selected), "book_notes_source": source,
+    return {"path": str(path), "exported_items": len(exported), "book_notes_source": source,
             "skipped_editions": skipped_editions,
             "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

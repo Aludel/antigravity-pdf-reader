@@ -6,7 +6,7 @@ import { M1State, tr } from './state.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
 import { masteryPanel } from './knowledge-mastery.js';
-import { bindConnectionPort, connectionForm, directedRelation, edgeTitle, relationName, relationPicker, relationSentence } from './knowledge-links.js';
+import { connectionForm, directedRelation, edgeTitle, relationSentence } from './knowledge-links.js';
 import { linkAssistant } from './knowledge-link-ai.js';
 
 function el(tag, cls = '', text = '') {
@@ -104,14 +104,12 @@ function star(node, size = 72) {
   const coreGroup = svg('g', { class: 'kg-star-core-group' });
 
   if (stage >= 1) {
-    // Seamless edgeless atmospheric starlight halo (fades to 0 well before radius edge)
     const coronaId = stage === 1 ? 'kg-corona-s1' : mentions >= 3 ? 'kg-corona-s3' : 'kg-corona-s2';
     const coronaR = stage === 1 ? 48 : 54 + mentions * 2;
     icon.append(svg('circle', {
       cx, cy, r: coronaR, fill: `url(#${coronaId})`, class: 'kg-star-corona',
     }));
 
-    // Star-shaped outward-radiating light flare waves (no circular stroke rings!)
     const flareFill = stage >= 2 && mentions >= 3 ? 'url(#kg-flare-gold)' : 'url(#kg-flare-cyan)';
     const flarePath = 'M60 22 Q61.2 57.2 98 60 Q61.2 62.8 60 98 Q58.8 62.8 22 60 Q58.8 57.2 60 22 Z';
     icon.append(svg('path', {
@@ -124,14 +122,12 @@ function star(node, size = 72) {
       }));
     }
 
-    // Tapered outward starlight diffraction rays
     const rays = svg('g', { class: 'kg-star-rays' });
     const mainReach = stage === 1 ? 36 : 45 + mentions * 3.5;
     const diagReach = stage === 1 ? 23 : 30 + mentions * 2.8;
     const wMain = stage === 1 ? 1.4 : 1.9 + mentions * 0.15;
     const wDiag = stage === 1 ? 0.9 : 1.25;
     const rayFill = stage >= 2 && mentions >= 3 ? '#fef9c3' : '#ccf4ff';
-    // Cardinal N/S and E/W tapered flare spikes
     rays.append(
       svg('path', {
         d: `M${cx} ${cy - mainReach} L${cx + wMain} ${cy} L${cx} ${cy + mainReach} L${cx - wMain} ${cy} Z`,
@@ -142,7 +138,6 @@ function star(node, size = 72) {
         fill: rayFill, opacity: stage === 1 ? 0.45 : 0.76 + mentions * 0.05,
       }),
     );
-    // Diagonal 45° secondary radiating rays
     const dOff = diagReach * 0.707;
     const dW = wDiag * 0.707;
     rays.append(
@@ -275,8 +270,8 @@ function constellationLayout(visible, edges, rank) {
       const fy = new Array(n).fill(0);
       for (let i = 0; i < n; i += 1) {
         for (let j = i + 1; j < n; j += 1) {
-          let dx = coords[j].x - coords[i].x;
-          let dy = coords[j].y - coords[i].y;
+          const dx = coords[j].x - coords[i].x;
+          const dy = coords[j].y - coords[i].y;
           const dist = Math.hypot(dx, dy) || 0.5;
           if (dist < minDist * 1.65) {
             const push = ((minDist * minDist) / (dist * dist)) * 18;
@@ -483,20 +478,20 @@ export async function openKnowledge(initialize = false) {
   const actionBar = el('div', 'kg-action-bar');
   actionBar.setAttribute('role', 'group');
   actionBar.setAttribute('aria-label', tr('Map actions', '导图操作'));
-  const idleHelp = tr('Choose an action, then click a card.', '先点操作，再点卡片。');
-  const actionStatus = el('p', 'kg-action-status', idleHelp);
+  const actionStatus = el('p', 'kg-action-status', '');
   actionStatus.id = 'kg-action-status';
   actionStatus.setAttribute('role', 'status');
   const feedback = el('div', 'kg-action-feedback');
+  feedback.hidden = true;
   feedback.append(actionStatus);
-  const linkTypes = relationPicker({ el, svg, button, choose: chooseRelation });
-  controls.append(bar, actionBar, linkTypes, feedback);
+  controls.append(bar, actionBar, feedback);
+
   const body = el('div', 'kg-body');
   const stageWrap = el('div', 'kg-stage-wrap');
+  const focusBanner = el('div', 'kg-focus-banner hidden');
   const frame = el('div', 'kg-frame');
   const viewport = el('div', 'kg-viewport');
   const graph = el('div', 'kg-graph');
-  const canvasBar = el('div', 'kg-canvas-bar');
   const hud = el('div', 'kg-hud');
   const sheetResizer = el('div', 'kg-sheet-resizer');
   sheetResizer.setAttribute('role', 'separator');
@@ -510,7 +505,7 @@ export async function openKnowledge(initialize = false) {
   error.setAttribute('role', 'alert');
   viewport.append(graph);
   frame.append(viewport);
-  stageWrap.append(frame, canvasBar, hud);
+  stageWrap.append(focusBanner, frame, hud);
   body.append(stageWrap, sheetResizer, details);
   dialog.append(createStarDefs(), controls, error, body);
   if (stageEl) stageEl.prepend(dialog, resizer);
@@ -596,7 +591,7 @@ export async function openKnowledge(initialize = false) {
   let canvasSize = { width: 0, height: 0 };
   let view = { x: 0, y: 0, scale: 1 };
   let userMoved = false;
-  let detailsOpen = true;
+  let detailsOpen = false;
   const savedPositions = new Map();
   let suppressClickId = null;
   let linkSource = '';
@@ -605,10 +600,13 @@ export async function openKnowledge(initialize = false) {
   let leaveResults = null;
   let action = null;
   let linkEditor = null;
+  let statusMessage = '';
   const openEvidence = new Set();
-  const linkAI = linkAssistant({ doc, current, page: () => bridge.page, pageCount: () => bridge.pageCount,
+  const linkAI = linkAssistant({
+    doc, current, page: () => bridge.page, pageCount: () => bridge.pageCount,
     nodes: () => data.nodes, jump, setGraph: applyLinkGraph, el, button,
-    onSettingsOpen: () => closeMenus(), onSettingsClose: () => more.summary.focus({ preventScroll: true }),
+    onSettingsOpen: () => closeMenus(),
+    onSettingsClose: () => aiTools.summary.focus({ preventScroll: true }),
   });
 
   function resetSheetHeight() {
@@ -634,10 +632,26 @@ export async function openKnowledge(initialize = false) {
 
   const brand = el('div', 'kg-brand');
   brand.append(brandMark(), el('strong', '', tr('Knowledge map', '知识导图')), stats);
-  const search = el('input', 'kg-search');
-  search.placeholder = tr('Search…', '搜索知识点…');
-  search.setAttribute('aria-label', tr('Find a concept or alias', '查找知识点或别名'));
-  search.oninput = () => { focused = false; userMoved = false; draw(); };
+
+  // Direct segmented switcher: Stars | Route (no buried dropdown).
+  const viewSeg = el('div', 'kg-view-seg');
+  viewSeg.setAttribute('role', 'group');
+  viewSeg.setAttribute('aria-label', tr('Map view', '导图视图'));
+  const starsBtn = button(tr('Stars', '星图'), () => {
+    if (draft) return;
+    stars = true;
+    focused = false;
+    userMoved = false;
+    draw();
+  }, 'kg-mode-btn kg-mode-stars');
+  const routeBtn = button(tr('Route', '路线图'), () => {
+    if (draft) return;
+    stars = false;
+    focused = false;
+    userMoved = false;
+    draw();
+  }, 'kg-mode-btn kg-mode-route');
+  viewSeg.append(starsBtn, routeBtn);
 
   function makeMenu(title, cls) {
     const root = el('details', 'kg-tools ' + cls);
@@ -650,7 +664,20 @@ export async function openKnowledge(initialize = false) {
     });
     return { root, summary, menu };
   }
-  const views = makeMenu(tr('View', '视图'), 'kg-view-tools');
+
+  // Lightweight display/filter menu (display preferences only, zero card mutations).
+  const views = makeMenu(tr('Filter', '筛选'), 'kg-view-tools');
+  const filterDot = el('span', 'kg-filter-dot');
+  filterDot.setAttribute('aria-hidden', 'true');
+  views.summary.append(filterDot);
+  const filterBtn = button(tr('Unlinked cards only', '仅看未连线卡片'), () => {
+    if (draft) return;
+    focused = false;
+    isolated = !isolated;
+    userMoved = false;
+    draw();
+    closeMenus(views.summary);
+  }, 'kg-isolated');
   const namesGroup = el('div', 'kg-star-name-options');
   namesGroup.setAttribute('role', 'group');
   namesGroup.setAttribute('aria-label', tr('Star names', '知识点星名'));
@@ -670,6 +697,7 @@ export async function openKnowledge(initialize = false) {
     }, 'kg-star-name-choice'),
   ]));
   namesGroup.append(el('span', 'kg-star-name-heading', tr('Star names', '星名')), ...nameButtons.values());
+  views.menu.append(filterBtn, namesGroup);
 
   function syncStarNames() {
     frame.dataset.starNames = starNames;
@@ -681,152 +709,125 @@ export async function openKnowledge(initialize = false) {
       node.classList.toggle('is-touch-peek', stars && node.dataset.id === touchedStar);
     }
   }
-  const more = makeMenu(tr('More', '更多'), 'kg-more-tools');
-  more.summary.append(el('span', 'kg-ai-on', tr('AI links on', 'AI 连线已开启')));
-  const menus = [views, more];
+
+  // Clean AI tools menu (global optional AI settings & full-book generation).
+  const aiTools = makeMenu('AI', 'kg-ai-tools');
+  aiTools.summary.append(el('span', 'kg-ai-on', tr('On', '已开')));
+  const aiBuildBtn = button(tr('Build book map with AI', 'AI 生成全书图谱'), () => {
+    closeMenus();
+    inspect(null, true, aiTools.summary);
+  }, 'kg-ai-build-btn');
+  aiTools.menu.append(linkAI.label, aiBuildBtn);
+
+  const menus = [views, aiTools];
   function closeMenus(restore) {
     for (const m of menus) m.root.open = false;
+    for (const m of details.querySelectorAll('details.kg-card-more[open]')) m.open = false;
     restore?.focus({ preventScroll: true });
   }
   function closeToolsOutside(e) {
     for (const m of menus) if (m.root.open && !m.root.contains(e.target)) m.root.open = false;
+    for (const m of details.querySelectorAll('details.kg-card-more[open]')) {
+      if (!m.contains(e.target)) m.open = false;
+    }
   }
   document.addEventListener('pointerdown', closeToolsOutside);
 
-  const mode = button('', () => {
-    if (draft) return;
-    if (!focused) stars = !stars;
-    focused = false;
-    userMoved = false;
-    draw();
-    closeMenus(views.summary);
-  }, 'kg-mode');
-  const focus = button(tr('Show neighbors', '仅看关联'), () => {
-    if (draft) return;
-    focused = !focused;
-    isolated = false;
-    search.value = '';
-    userMoved = false;
-    draw();
-    showCard();
-    closeMenus(views.summary);
-  }, 'kg-focus');
-  const filter = button(tr('Show unlinked cards', '仅看未连线卡片'), () => {
-    if (draft) return;
-    focused = false;
-    isolated = !isolated;
-    userMoved = false;
-    draw();
-    closeMenus(views.summary);
-  }, 'kg-isolated');
-  const undoButton = button(tr('Undo link change', '撤销连线修改'), () => {
-    change('undo_link', { token: linkUndo }, actionButtons.get('link'));
-  }, 'kg-link-undo');
-  undoButton.hidden = true;
-  const cancelActionBtn = button(tr('Cancel', '取消'), () => resetAction(true), 'kg-action-cancel');
-  cancelActionBtn.hidden = true;
-  feedback.append(cancelActionBtn, undoButton);
-  const addBtn = button(tr('+ New card', '＋ 新建卡片'), () => { resetAction(); edit(); }, 'kg-add');
+  // Direct PDF Initialization button on top bar.
+  const initBtn = button(tr('Initialize', '初始化'), () => {
+    closeMenus();
+    inspect(null, true, initBtn);
+  }, 'kg-init-btn');
+  initBtn.title = tr('Initialize PDF & build map', 'PDF 初始化与 AI 建图');
+
   const dockBtn = button('', () => { setDocked(!docked); dockBtn.focus({ preventScroll: true }); }, 'kg-dock-toggle');
   const closeBtn = button('×', () => closePanel(), 'kg-close');
   closeBtn.title = tr('Close (Esc)', '关闭 (Esc)');
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
-  const rules = {
-    learn: {
-      label: tr('Learn', '学完'), title: tr('Mark as learned', '标记学完'), accepts: n => n.stage === 0,
-      hint: tr('Choose an unstudied card to mark as learned.', '点一张未学卡片，标记为已学。'),
-      empty: tr('No unstudied cards yet.', '没有可标记的未学卡片。'),
-    },
-    review: {
-      label: tr('Review', '复习'), title: tr('Mark as reviewed', '标记已复习'), accepts: n => n.stage === 1,
-      hint: tr('Choose a learned card to mark as reviewed.', '点一张已学卡片，标记为已复习。'),
-      empty: tr('Mark a card as learned before reviewing it.', '先把卡片标记为已学，再记录复习。'),
-    },
-    link: {
-      label: tr('Link', '连线'), title: tr('Link cards', '连接卡片'), accepts: n => data.nodes.length >= 2 && n.id !== linkSource,
-      hint: tr('Choose which line to draw.', '先选要画的关系线。'),
-      empty: tr('Add at least two cards to link them.', '至少需要两张卡片才能连线。'),
-    },
-    edit: {
-      label: tr('Edit', '编辑'), title: tr('Edit card', '编辑卡片'), accepts: () => true,
-      hint: tr('Choose a card to edit.', '点一张要编辑的卡片。'),
-    },
-    jump: {
-      label: tr('Open source page', '回到原文页'), accepts: n => n.page > 0,
-      hint: tr('Choose a card with a source page.', '点一张有关联页码的卡片。'),
-      empty: tr('No cards have a source page.', '没有关联原文页的卡片。'),
-    },
-    lookup: {
-      label: tr('Find evidence in book', '反查书中依据'), accepts: () => true,
-      hint: tr('Choose a card to look up in the book.', '点一张要到书中反查的卡片。'),
-    },
-    mention: {
-      label: tr('Record another mention', '记录再次提及'), accepts: n => n.stage === 2,
-      hint: tr('Choose a reviewed card to record another mention.', '点一张已复习卡片，记录一次提及。'),
-      empty: tr('There are no reviewed cards yet.', '还没有已复习的卡片。'),
-    },
-    remove: {
-      label: tr('Delete card…', '删除卡片…'), accepts: () => true,
-      hint: tr('Choose a card to delete. You will confirm first.', '点一张待删除的卡片，确认后才会删除。'),
-    },
-    mastery: {
-      label: tr('AI self-check', 'AI 自测'), accepts: () => true,
-      hint: tr('Choose a card for the optional self-check.', '点一张卡片，打开可选的 AI 自测。'),
-    },
-  };
-  const actionButtons = new Map();
-  function actionButton(kind, extra = '') {
-    const rule = rules[kind];
-    const b = button(rule.label, e => armAction(kind, e.detail === 0), 'kg-action-' + kind + ' ' + extra);
-    b.setAttribute('aria-label', rule.title || rule.label);
-    b.setAttribute('aria-pressed', 'false');
-    actionButtons.set(kind, b);
-    return b;
-  }
+  const addBtn = button(tr('+ New', '＋ 新建'), () => { resetAction(); edit({}, {}, addBtn); }, 'kg-add');
+  addBtn.title = tr('New knowledge card', '新建知识卡片');
 
-  canvasBar.append(search);
+  const linkAction = button(tr('Link', '连线'), e => startLinkFromToolbar(e.detail === 0), 'kg-action-link kg-connect');
+  linkAction.title = tr('Link cards', '连接卡片');
+  linkAction.setAttribute('aria-pressed', 'false');
+
+  // Embedded search input in Row 2 (replaces floating canvas search bar).
+  const searchWrap = el('div', 'kg-search-wrap');
+  const search = el('input', 'kg-search');
+  search.type = 'search';
+  search.placeholder = tr('Search cards…', '搜索知识点…');
+  search.setAttribute('aria-label', tr('Find a concept or alias', '查找知识点或别名'));
+  const searchClear = button('×', () => {
+    search.value = '';
+    searchClear.hidden = true;
+    focused = false;
+    userMoved = false;
+    draw();
+    search.focus({ preventScroll: true });
+  }, 'kg-search-clear');
+  searchClear.hidden = true;
+  searchClear.setAttribute('aria-label', tr('Clear search', '清除搜索'));
+  search.oninput = () => {
+    searchClear.hidden = !search.value;
+    focused = false;
+    userMoved = false;
+    draw();
+  };
+  searchWrap.append(search, searchClear);
+
+  const undoButton = button(tr('Undo link', '撤销连线'), () => {
+    change('undo_link', { token: linkUndo }, linkAction);
+  }, 'kg-link-undo');
+  undoButton.hidden = true;
+  const cancelActionBtn = button(tr('Cancel', '取消'), () => resetAction(true), 'kg-action-cancel');
+  cancelActionBtn.hidden = true;
+  feedback.append(cancelActionBtn, undoButton);
+
   const barActions = el('div', 'kg-bar-actions');
-  views.menu.append(mode, focus, filter, namesGroup);
-  more.menu.append(actionButton('jump'), actionButton('lookup', 'kg-lookup'), actionButton('mention'),
-    actionButton('remove'), el('small', '', tr('Optional AI', '可选 AI')), actionButton('mastery'), linkAI.label);
-  barActions.append(views.root, more.root);
+  barActions.append(viewSeg, views.root, initBtn);
   if (stageEl) barActions.append(dockBtn);
   barActions.append(closeBtn);
   bar.append(brand, barActions);
-  const linkAction = actionButton('link', 'kg-connect');
-  linkAction.setAttribute('aria-controls', linkTypes.id);
-  linkAction.setAttribute('aria-expanded', 'false');
-  actionBar.append(addBtn, actionButton('learn'), actionButton('review'), linkAction, actionButton('edit'));
-  const primaryKinds = new Set(['learn', 'review', 'link', 'edit']);
-  // Keep the live feedback outside the disabled regions so a pending save
-  // remains visible and announced even while its form cannot be changed.
-  const lockedRegions = [bar, actionBar, linkTypes, cancelActionBtn, undoButton, body];
+  actionBar.append(addBtn, linkAction, searchWrap, aiTools.root);
+
+  // Keep live status text (#kg-action-status) outside lockedRegions so a pending save
+  // stays visible and announced while interactive regions are inert.
+  const lockedRegions = [bar, actionBar, cancelActionBtn, undoButton, body];
+
+  function syncFeedback() {
+    const busy = saveInFlight();
+    const linking = Boolean(action?.kind === 'link');
+    const show = busy || linking || Boolean(linkUndo) || Boolean(statusMessage);
+    feedback.hidden = !show;
+    cancelActionBtn.hidden = !linking || Boolean(draft);
+    undoButton.hidden = !linkUndo;
+    if (!busy && !linking) {
+      actionStatus.textContent = statusMessage || (linkUndo ? tr('Connection updated.', '连线已更新。') : '');
+    }
+  }
 
   function setDraft(next) {
     draft = next;
     dialog.classList.toggle('kg-has-draft', Boolean(next));
     syncControls();
+    syncFeedback();
     if (next) closeMenus();
   }
 
-  const choosingRelation = () => action?.kind === 'link' && !action.relation;
-
   function syncControls() {
-    const choosing = choosingRelation();
-    linkTypes.hidden = !choosing;
-    linkAction.setAttribute('aria-expanded', String(choosing));
-    graph.inert = choosing || Boolean(draft && draft.kind !== 'link');
-    search.disabled = addBtn.disabled = mode.disabled = filter.disabled = Boolean(draft);
-    focus.disabled = Boolean(draft) || !selected;
-    // While a form is open, the armed action is still available as Cancel.
-    for (const [kind, b] of actionButtons) {
-      b.disabled = Boolean(draft) && action?.kind !== kind;
-      b.setAttribute('aria-pressed', String(action?.kind === kind));
-    }
-    linkAI.label.disabled = undoButton.disabled = Boolean(draft);
+    const hasDraft = Boolean(draft);
+    graph.inert = Boolean(draft && draft.kind !== 'link');
+    search.disabled = addBtn.disabled = initBtn.disabled = starsBtn.disabled = routeBtn.disabled = filterBtn.disabled = hasDraft;
+    searchClear.disabled = hasDraft;
+    linkAction.disabled = hasDraft && draft?.kind !== 'link';
+    linkAction.setAttribute('aria-pressed', String(action?.kind === 'link' || draft?.kind === 'link'));
+    linkAI.label.disabled = aiBuildBtn.disabled = undoButton.disabled = hasDraft;
+    starsBtn.setAttribute('aria-pressed', String(stars && !focused));
+    routeBtn.setAttribute('aria-pressed', String(!stars && !focused));
+    filterDot.hidden = !isolated;
     for (const { summary } of menus) {
-      if (draft) {
+      if (hasDraft) {
         summary.setAttribute('aria-disabled', 'true');
         summary.tabIndex = -1;
       } else {
@@ -837,17 +838,14 @@ export async function openKnowledge(initialize = false) {
   }
 
   function syncTargets() {
-    const kind = action?.kind || (linkSource ? 'link' : '');
-    if (kind) dialog.dataset.action = kind;
+    const linking = action?.kind === 'link' || Boolean(linkSource);
+    if (linking) dialog.dataset.action = 'link';
     else delete dialog.dataset.action;
-    const targeting = Boolean(kind) && !choosingRelation();
-    graph.classList.toggle('kg-action-selecting', targeting);
-    cancelActionBtn.hidden = !kind || Boolean(draft);
+    graph.classList.toggle('kg-action-selecting', linking);
     for (const b of graph.querySelectorAll('button[data-id]')) {
-      const accepts = targeting && rules[kind].accepts({ id: b.dataset.id,
-        stage: Number(b.dataset.stage), page: Number(b.dataset.page) });
+      const accepts = linking && data.nodes.length >= 2 && b.dataset.id !== linkSource;
       b.toggleAttribute('data-action-target', accepts);
-      if (kind && !accepts) {
+      if (linking && !accepts) {
         b.setAttribute('aria-disabled', 'true');
         b.tabIndex = -1;
       } else {
@@ -857,147 +855,90 @@ export async function openKnowledge(initialize = false) {
       if (accepts && actionStatus.textContent) b.setAttribute('aria-describedby', actionStatus.id);
       else b.removeAttribute('aria-describedby');
     }
+    syncFeedback();
   }
 
   function resetAction(restore = false, message = '') {
     const origin = action?.origin;
     action = linkEditor = null;
     linkSource = '';
-    actionStatus.textContent = message || idleHelp;
+    statusMessage = message || '';
+    actionStatus.textContent = statusMessage;
     syncControls();
     syncTargets();
     if (restore) origin?.focus({ preventScroll: true });
   }
 
-  function armAction(kind, keyboard) {
-    const origin = primaryKinds.has(kind) ? actionButtons.get(kind) : more.summary;
+  function startLinkFromToolbar(keyboard) {
     closeMenus();
     if (pendingOperation) return;
-    if (action?.kind === kind) {
-      if (draft) draft.cancel();
-      else resetAction(true);
-      return;
-    }
+    if (draft?.kind === 'link') return draft.cancel();
+    if (action?.kind === 'link') return resetAction(true);
     if (draft) return;
-    resetAction();
-    if (!data.nodes.some(rules[kind].accepts)) {
-      actionStatus.textContent = rules[kind].empty || tr('Add a card first.', '请先新建一张卡片。');
-      origin.focus({ preventScroll: true });
+    if (data.nodes.length < 2) {
+      statusMessage = tr('Add at least two cards to link them.', '至少需要两张卡片才能连线。');
+      actionStatus.textContent = statusMessage;
+      syncFeedback();
+      linkAction.focus({ preventScroll: true });
       return;
     }
-    action = { kind, origin };
-    actionStatus.textContent = rules[kind].hint;
+    // If a card is already selected, jump straight into linking from it!
+    if (selected && !focused && data.nodes.some(n => n.id === selected.id)) {
+      openLinkEditor(selected, '', null, linkAction);
+      return;
+    }
+    resetAction();
+    action = { kind: 'link', origin: linkAction };
+    actionStatus.textContent = tr('Click a starting card on the map.', '请在图上点选起点卡片。');
     syncControls();
     if (focused || isolated) {
       focused = isolated = false;
       userMoved = false;
       draw();
     } else syncTargets();
-    // Only keyboard activation moves focus. Pointer users keep the action
-    // button in place and can directly tap any eligible node.
-    const first = keyboard && (choosingRelation()
-      ? linkTypes.querySelector('button') : graph.querySelector('[data-action-target]'));
-    (first || origin).focus({ preventScroll: true });
-  }
-
-  function chooseRelation(kind, keyboard) {
-    if (!current() || pendingOperation || !choosingRelation()) return;
-    action.relation = kind;
-    const source = data.nodes.find(n => n.id === linkSource);
-    if (source) {
-      const target = data.nodes.some(n => n.id === action.target && n.id !== source.id) ? action.target : '';
-      return openLinkEditor(source, target, null, action.origin);
-    }
-    linkSource = '';
-    const name = relationName(kind);
-    actionStatus.textContent = tr(`${name}: choose the starting card.`, `${name}：点起点卡片。`);
-    syncControls();
-    syncTargets();
     const first = keyboard && graph.querySelector('[data-action-target]');
-    (first || action.origin).focus({ preventScroll: true });
-  }
-
-  function stagePortLink(source, target = '') {
-    if (action?.relation) {
-      if (target) return linkTarget(target);
-      return openLinkEditor(source, '', null, action.origin);
-    }
-    // A drag provides endpoints, never a relation or permission to save.
-    action = { kind: 'link', origin: linkAction, target };
-    actionStatus.textContent = tr('Choose a relation for this connection.', '为这条连线选择关系类型。');
-    syncControls();
-    syncTargets();
-    linkTypes.querySelector('button')?.focus({ preventScroll: true });
-  }
-
-  function startLinkMode(id) {
-    if ((action && action.kind !== 'link') || choosingRelation() || (linkSource && linkSource !== id)) return false;
-    linkSource = id;
-    syncTargets();
-    return true;
+    (first || linkAction).focus({ preventScroll: true });
   }
 
   function linkTarget(id) {
     const source = data.nodes.find(n => n.id === linkSource);
-    if (!action?.relation || !source || source.id === id || !data.nodes.some(n => n.id === id)) return;
+    if (!source || source.id === id || !data.nodes.some(n => n.id === id)) return;
     if (linkEditor) {
-      actionStatus.textContent = tr('Check the relation and save it, or choose a different target.', '核对关系并保存，也可以换一个目标。');
+      actionStatus.textContent = tr('Check the relationship and click Save connection.', '核对关系后点击「保存连线」。');
       return linkEditor.selectTarget(id);
     }
     openLinkEditor(source, id);
   }
 
-  function openLinkEditor(source, target = '', original = null, origin = actionButtons.get('link')) {
+  function restoreTarget(origin, selector = '') {
+    if (origin && origin.isConnected) return origin.focus({ preventScroll: true });
+    if (selector) details.querySelector(selector)?.focus({ preventScroll: true });
+  }
+
+  function openLinkEditor(source, target = '', original = null, origin = linkAction, fallbackSelector = '.kg-card-link') {
     if (linkEditor) return linkEditor.focus();
-    const relation = original?.relation || action?.relation;
-    if (!relation || !startLinkMode(source.id)) return;
-    action ||= { kind: 'link', origin, relation };
-    const name = relationName(relation);
+    const relation = original?.relation || 'requires';
+    linkSource = source.id;
+    action = { kind: 'link', origin };
     actionStatus.textContent = target
-      ? tr('Check the relation and save it.', '核对关系后保存。')
-      : tr(`${name}: choose the ending card on the map or search here.`, `${name}：点终点卡片，或直接搜索。`);
+      ? tr('Check the relationship and click Save connection.', '核对关系后点击「保存连线」。')
+      : tr('Click a target card on the map or pick one below.', '点选目标卡片，或在下方直接选择。');
     const cancel = () => {
       setDraft(null);
-      resetAction(true);
+      resetAction(false);
       showCard();
+      restoreTarget(origin, fallbackSelector);
     };
     setDraft({ kind: 'link', cancel });
     setDetailsOpen(true);
     linkEditor = connectionForm({
-      source, target, original, relation, nodes: data.nodes, el, field, button,
+      source, target, original, relation, nodes: data.nodes, el, svg, field, button,
       change: (op, payload) => change(op, payload, origin), cancel,
     });
     details.replaceChildren(linkEditor.form);
     details.scrollTop = 0;
     syncTargets();
     linkEditor.focus();
-  }
-
-  function chooseActionTarget(node) {
-    if (!action) return false;
-    if (pendingOperation || choosingRelation() || !rules[action.kind].accepts(node)) return true;
-    const { kind, origin } = action;
-    if (kind === 'link') {
-      if (linkSource) linkTarget(node.id);
-      else {
-        selected = node;
-        updateSelection();
-        openLinkEditor(node, '', null, origin);
-      }
-      return true;
-    }
-    resetAction();
-    selected = node;
-    updateSelection();
-    if (kind === 'edit') edit(node, {}, origin);
-    else if (kind === 'remove') confirmRemoval(node, origin);
-    else if (kind === 'jump') { showCard(); jump(node); }
-    else if (kind === 'lookup') inspect(node, false, origin);
-    else if (kind === 'mastery') {
-      showCard(true);
-      details.querySelector('.kg-mastery summary')?.focus();
-    } else change(kind, { id: node.id }, origin);
-    return true;
   }
 
   function updateSelection() {
@@ -1023,15 +964,25 @@ export async function openKnowledge(initialize = false) {
 
   function cancelInteraction() {
     if (!current()) return false;
-    // Consume Escape/K without falling through to a close. SQLite may have
-    // committed the write even though we have not received its response.
+    // Consume Escape/K without closing while a write is in flight.
     if (saveInFlight()) return true;
-    const openMenu = menus.find(m => m.root.open);
-    if (openMenu) closeMenus(openMenu.summary);
-    else if (draft) draft.cancel();
-    else if (action || linkSource) resetAction(true);
-    else if (leaveResults && details.querySelector('.kg-results')) leaveResults();
-    else return false;
+    const openTopMenu = menus.find(m => m.root.open);
+    if (openTopMenu) closeMenus(openTopMenu.summary);
+    else {
+      const openCardMenu = details.querySelector('details.kg-card-more[open]');
+      if (openCardMenu) {
+        openCardMenu.open = false;
+        openCardMenu.querySelector('summary')?.focus({ preventScroll: true });
+      } else if (draft) draft.cancel();
+      else if (action || linkSource) resetAction(true);
+      else if (leaveResults && details.querySelector('.kg-results')) leaveResults();
+      else if (focused) {
+        focused = false;
+        userMoved = false;
+        draw();
+        showCard();
+      } else return false;
+    }
     return true;
   }
 
@@ -1070,7 +1021,7 @@ export async function openKnowledge(initialize = false) {
     });
   }
 
-  // Left-sidebar resizer (drag, double-click reset, keyboard arrows)
+  // Left-sidebar resizer (drag, double-click reset, keyboard arrows).
   let resizing = false;
   resizer.addEventListener('pointerdown', e => {
     if (!docked || e.button !== 0 || !stageEl) return;
@@ -1124,14 +1075,14 @@ export async function openKnowledge(initialize = false) {
     }
   });
 
-  // Vertical sheet pull-handle for stacked/docked details & edit form (drag up to expand, drag down to shrink/collapse)
+  // Vertical sheet resizer (shown ONLY in stacked narrow/docked layouts; never silently closes details).
   let sheetDrag = null;
   const applySheetHeight = px => {
     const bh = body.clientHeight || 0;
     const stacked = getComputedStyle(body).display === 'flex';
     const reserve = stacked ? Math.min(110, bh * 0.3) : 0;
     const maxH = Math.max(0, bh - sheetResizer.offsetHeight - reserve);
-    const minH = Math.min(84, maxH * 0.65);
+    const minH = Math.min(96, maxH * 0.65);
     const clamped = Math.max(minH, Math.min(maxH, Math.round(px)));
     body.style.setProperty('--kg-sheet-height', `${clamped}px`);
   };
@@ -1139,25 +1090,20 @@ export async function openKnowledge(initialize = false) {
     if (sheetDrag || e.button !== 0 || !detailsOpen) return;
     e.preventDefault();
     const curH = details.getBoundingClientRect().height;
-    sheetDrag = { id: e.pointerId, startY: e.clientY, startH: curH, lastH: curH };
+    sheetDrag = { id: e.pointerId, startY: e.clientY, startH: curH };
     document.body.classList.add('kg-sheet-resizing');
     try { sheetResizer.setPointerCapture(e.pointerId); } catch {}
   });
   sheetResizer.addEventListener('pointermove', e => {
     if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
     const nextH = sheetDrag.startH + (sheetDrag.startY - e.clientY);
-    sheetDrag.lastH = nextH;
     applySheetHeight(nextH);
   });
   const endSheetDrag = e => {
     if (!sheetDrag || (e && e.pointerId !== undefined && e.pointerId !== sheetDrag.id)) return;
-    const finalH = sheetDrag.lastH;
     sheetDrag = null;
     document.body.classList.remove('kg-sheet-resizing');
     try { if (e?.pointerId !== undefined) sheetResizer.releasePointerCapture(e.pointerId); } catch {}
-    if (e.type === 'pointerup' && finalH < 64 && !draft && !details.querySelector('.kg-results')) {
-      setDetailsOpen(false);
-    }
   };
   sheetResizer.addEventListener('pointerup', endSheetDrag);
   sheetResizer.addEventListener('pointercancel', endSheetDrag);
@@ -1172,6 +1118,7 @@ export async function openKnowledge(initialize = false) {
   });
 
   setDocked(docked);
+  setDetailsOpen(false);
   document.getElementById('btn-knowledge')?.classList.add('active');
   activePanel = {
     dialog,
@@ -1181,18 +1128,19 @@ export async function openKnowledge(initialize = false) {
     close: closePanel,
     cancelInteraction,
     focusSearch,
-    inspect: () => inspect(),
+    inspect: () => inspect(null, true, initBtn),
   };
 
-  // Floating zoom / fit HUD for Star & Route canvas
+  // Slim 3-button zoom / fit HUD (eliminates duplicate Fit button).
   const zoomOutBtn = button('−', () => zoomAt(view.scale / 1.2), 'kg-hud-btn');
   zoomOutBtn.title = tr('Zoom out', '缩小');
+  zoomOutBtn.setAttribute('aria-label', zoomOutBtn.title);
   const zoomLabel = button('100%', () => fitView(), 'kg-hud-scale');
-  zoomLabel.title = tr('Fit to view', '适配视口');
+  zoomLabel.title = tr('Reset zoom & center', '重置缩放并居中');
   const zoomInBtn = button('+', () => zoomAt(view.scale * 1.2), 'kg-hud-btn');
   zoomInBtn.title = tr('Zoom in', '放大');
-  const fitBtn = button(tr('Fit', '居中'), () => fitView(), 'kg-hud-btn kg-hud-fit');
-  hud.append(zoomOutBtn, zoomLabel, zoomInBtn, fitBtn);
+  zoomInBtn.setAttribute('aria-label', zoomInBtn.title);
+  hud.append(zoomOutBtn, zoomLabel, zoomInBtn);
 
   function applyTransform() {
     if (focused || !canvasSize.width) {
@@ -1226,11 +1174,10 @@ export async function openKnowledge(initialize = false) {
     }
     const bw = Math.max(200, maxX - minX);
     const bh = Math.max(170, maxY - minY);
-    const topSafe = 46;
-    const scale = Math.max(0.45, Math.min(1.08, Math.min((fw - 28) / bw, (fh - topSafe - 24) / bh)));
+    const scale = Math.max(0.45, Math.min(1.08, Math.min((fw - 28) / bw, (fh - 28) / bh)));
     view.scale = scale;
     view.x = (fw - bw * scale) / 2 - minX * scale;
-    view.y = topSafe + (fh - topSafe - bh * scale) / 2 - minY * scale;
+    view.y = (fh - bh * scale) / 2 - minY * scale;
     userMoved = false;
     applyTransform();
   }
@@ -1249,32 +1196,26 @@ export async function openKnowledge(initialize = false) {
     applyTransform();
   }
 
-  // Drag-to-pan on empty canvas space + tap empty space to tuck details + two-finger pan (zoom strictly via bottom HUD)
+  // Drag-to-pan on empty canvas space + two-finger pan (zoom via HUD buttons).
+  // Tapping empty space no longer silently dismisses details.
   let drag = null;
   frame.addEventListener('pointerdown', e => {
     if (focused || e.button !== 0 || e.target.closest('.kg-node, button, input, select')) return;
-    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
     frame.classList.add('is-dragging');
     try { frame.setPointerCapture(e.pointerId); } catch {}
   });
   frame.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
-    const dx = e.clientX - drag.sx;
-    const dy = e.clientY - drag.sy;
-    if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
-    view.x = drag.vx + dx;
-    view.y = drag.vy + dy;
+    view.x = drag.vx + (e.clientX - drag.sx);
+    view.y = drag.vy + (e.clientY - drag.sy);
     userMoved = true;
     applyTransform();
   });
   const endDrag = e => {
     if (!drag || e.pointerId !== drag.id) return;
-    const wasTap = !drag.moved;
     drag = null;
     frame.classList.remove('is-dragging');
-    if (e.type === 'pointerup' && wasTap && detailsOpen && !draft && !details.querySelector('.kg-results')) {
-      setDetailsOpen(false);
-    }
   };
   frame.addEventListener('pointerup', endDrag);
   frame.addEventListener('pointercancel', endDrag);
@@ -1282,8 +1223,6 @@ export async function openKnowledge(initialize = false) {
     if (focused || !canvasSize.width) return;
     e.preventDefault();
     e.stopPropagation();
-    // Zooming is intentionally restricted to the bottom HUD buttons (− / + / Fit).
-    // Ignore trackpad pinch (ctrlKey/metaKey) while using two-finger scroll for smooth 2D panning.
     if (e.ctrlKey || e.metaKey) return;
     const modeScale = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? 240 : 1;
     view.x -= e.deltaX * modeScale;
@@ -1310,13 +1249,6 @@ export async function openKnowledge(initialize = false) {
     }
   }
 
-  function renderLegend() {
-    canvasBar.classList.toggle('hidden', !data.nodes.length);
-    search.classList.toggle('hidden', focused);
-    undoButton.hidden = !linkUndo;
-    syncTargets();
-  }
-
   function applyLinkGraph(snapshot) {
     if (!current() || !snapshot || snapshot.revision < data.revision) return;
     const id = selected?.id || snapshot.selected;
@@ -1324,22 +1256,24 @@ export async function openKnowledge(initialize = false) {
     linkUndo = snapshot.link_undo || '';
     selected = data.nodes.find(n => n.id === id) || null;
     if (draft || details.querySelector('.kg-results')) {
-      // Do not discard a draft just because another request finished.
-      undoButton.hidden = !linkUndo;
+      syncFeedback();
       return;
     }
     draw();
     showCard();
   }
 
-  async function change(op, fields = {}, returnFocus = null) {
+  async function change(op, fields = {}, returnFocus = null, opts = {}) {
     if (pendingOperation || !current()) return;
     pendingOperation = op;
     const oldMessage = actionStatus.textContent;
     const waiting = saveInFlight()
       ? tr('Saving… This change has been submitted and cannot be canceled.', '正在保存…更改已提交，不能取消。')
       : '';
-    if (waiting) actionStatus.textContent = waiting;
+    if (waiting) {
+      actionStatus.textContent = waiting;
+      feedback.hidden = false;
+    }
     dialog.toggleAttribute('data-save-pending', Boolean(waiting));
     const previous = selected?.id;
     const restoreFocus = body.contains(document.activeElement);
@@ -1348,8 +1282,10 @@ export async function openKnowledge(initialize = false) {
     for (const region of lockedRegions) region.inert = true;
     try {
       const link_grant = op === 'add' ? linkAI.grant : null;
-      const res = await apiPost('/api/knowledge', { ...fields, ...(link_grant ? { link_grant } : {}),
-        doc: doc.id, fp: doc.fp, revision: data.revision, op, delta: true });
+      const res = await apiPost('/api/knowledge', {
+        ...fields, ...(link_grant ? { link_grant } : {}),
+        doc: doc.id, fp: doc.fp, revision: data.revision, op, delta: true,
+      });
       if (!current()) return;
       if (res.revision < data.revision) return;
       if (res.revision !== data.revision || op === 'undo_link') linkUndo = res.link_undo || '';
@@ -1361,19 +1297,30 @@ export async function openKnowledge(initialize = false) {
       } else if (res.unchanged_graph) data.revision = res.revision;
       else data = res;
       if (op === 'skip' || op === 'restore') return true;
+      if (opts.stayInResults) {
+        if (op === 'add') { isolated = focused = false; search.value = ''; searchClear.hidden = true; userMoved = false; }
+        draw();
+        statusMessage = tr(`Card added: ${res.changed_node?.name || ''}`, `已加入图谱：${res.changed_node?.name || ''}`);
+        syncFeedback();
+        if (res.link_ai_request) void linkAI.afterSave(res);
+        return true;
+      }
       const keepCard = ['link', 'replace_link', 'unlink', 'undo_link'].includes(op);
       selected = data.nodes.find(n => n.id === (keepCard ? previous : res.selected)) || null;
-      if (op === 'add' || op === 'accept_graph') { isolated = focused = false; search.value = ''; userMoved = false; }
+      if (op === 'add' || op === 'accept_graph') {
+        isolated = focused = false;
+        search.value = '';
+        searchClear.hidden = true;
+        userMoved = false;
+      }
       if (!selected) focused = false;
-      // Clear the temporary form before drawing (it protects the draft from
-      // map changes while the request is pending, including on a failed save).
       setDraft(null);
       const card = selected?.name || '';
       const outcome = {
         add: tr(`Card added: ${card}`, `已新建：${card}`),
         edit: tr(`Saved: ${card}`, `已保存：${card}`),
         learn: tr(`Marked as learned: ${card}`, `已标记学完：${card}`),
-        review: tr(`Marked as reviewed: ${card}`, `已标记复习：${card}`),
+        review: tr(`Marked as reviewed: ${card}`, `已标记已复习：${card}`),
         mention: tr(`Mention recorded: ${card}`, `已记录提及：${card}`),
         link: tr('Connection saved.', '已保存连线。'),
         replace_link: tr('Connection updated.', '已更新连线。'),
@@ -1384,36 +1331,71 @@ export async function openKnowledge(initialize = false) {
       resetAction(false, outcome);
       draw();
       showCard();
-      afterSaveFocus = returnFocus || (restoreFocus && op === 'add' ? addBtn : null);
+      if (opts.focusSelector) afterSaveFocus = details.querySelector(opts.focusSelector);
+      else afterSaveFocus = returnFocus || (restoreFocus && op === 'add' ? addBtn : null);
       if (res.link_ai_request) void linkAI.afterSave(res);
+      return true;
     } catch (err) {
       error.textContent = err.message;
       afterSaveFocus = draft ? details.querySelector('.kg-save, .kg-link, .kg-danger-btn') : returnFocus;
+      return false;
     } finally {
       pendingOperation = null;
       dialog.removeAttribute('data-save-pending');
       for (const region of lockedRegions) region.inert = false;
       if (waiting && actionStatus.textContent === waiting) actionStatus.textContent = oldMessage;
-      if (current() && afterSaveFocus) afterSaveFocus.focus({ preventScroll: true });
+      syncFeedback();
+      if (current() && afterSaveFocus && afterSaveFocus.isConnected) afterSaveFocus.focus({ preventScroll: true });
     }
   }
 
   function follow(id) {
     const node = data.nodes.find(n => n.id === id);
-    if (!node || chooseActionTarget(node)) return;
+    if (!node) return;
+    if (action?.kind === 'link') {
+      if (linkSource) linkTarget(node.id);
+      else {
+        selected = node;
+        updateSelection();
+        openLinkEditor(node, '', null, action.origin);
+      }
+      return;
+    }
     if (linkSource) return linkTarget(id);
     if (draft) return;
     selected = node;
     search.value = '';
+    searchClear.hidden = true;
     isolated = false;
     draw();
     showCard();
+  }
+
+  function renderFocusBanner() {
+    if (!focused || !selected) {
+      focusBanner.classList.add('hidden');
+      focusBanner.replaceChildren();
+      return;
+    }
+    focusBanner.classList.remove('hidden');
+    const exitLabel = stars ? tr('← Back to Stars', '← 返回星图') : tr('← Back to Route', '← 返回路线图');
+    const exitBtn = button(exitLabel, () => {
+      focused = false;
+      userMoved = false;
+      draw();
+      showCard();
+    }, 'kg-focus-exit');
+    focusBanner.replaceChildren(
+      exitBtn,
+      el('span', 'kg-focus-title', tr(`Neighbors of ${selected.name}`, `关联视图：${selected.name}`)),
+    );
   }
 
   function drawFocus() {
     stopSim();
     sim = null;
     canvasSize = { width: 0, height: 0 };
+    renderFocusBanner();
     const around = neighborhood(data.edges, selected.id);
     const groups = [[], [], []];
     for (const n of data.nodes) {
@@ -1428,7 +1410,7 @@ export async function openKnowledge(initialize = false) {
     if (!around.size) {
       graph.append(el('p', 'kg-empty', tr('No confirmed connections yet.', '尚未确认与其他知识点的关系。')));
       applyTransform();
-      renderLegend();
+      syncTargets();
       return;
     }
     const columns = el('div', 'kg-neighbors');
@@ -1456,7 +1438,7 @@ export async function openKnowledge(initialize = false) {
     graph.append(columns);
     frame.scrollTop = 0;
     applyTransform();
-    renderLegend();
+    syncTargets();
   }
 
   function draw() {
@@ -1470,12 +1452,10 @@ export async function openKnowledge(initialize = false) {
       showCard();
     }
     const rank = ranks(nodes, edges);
-    mode.textContent = stars ? tr('Switch to route view', '切换到路线图') : tr('Switch to star map', '切换到星图');
-    filter.setAttribute('aria-pressed', String(isolated));
+    filterBtn.setAttribute('aria-pressed', String(isolated));
     stats.textContent = nodes.length ? `${nodes.filter(n => n.stage).length}/${nodes.length}` : '';
     stats.title = nodes.filter(n => n.stage).length + '/' + nodes.length + tr(' learned', ' 已学');
-    focus.disabled = Boolean(draft) || !selected;
-    focus.setAttribute('aria-pressed', String(focused));
+    syncControls();
     frame.classList.toggle('kg-stars', stars && !focused);
     frame.classList.toggle('kg-route', !stars && !focused);
     graph.classList.toggle('kg-focused', focused);
@@ -1485,23 +1465,44 @@ export async function openKnowledge(initialize = false) {
     graph.style.width = graph.style.height = '';
 
     if (focused && selected) {
-      mode.textContent = stars ? tr('Back to star map', '返回星图') : tr('Back to route view', '返回路线图');
       frame.setAttribute('aria-label', tr('Neighbors', '关联视图'));
       drawFocus();
       return;
     }
+    renderFocusBanner();
     frame.setAttribute('aria-label', stars ? tr('Stars', '星图') : tr('Route', '路线图'));
     if (!visible.length) {
       stopSim();
       sim = null;
       canvasSize = { width: 0, height: 0 };
       const empty = el('div', 'kg-empty-wrap');
-      empty.append(brandMark(), el('p', 'kg-empty', nodes.length
-        ? tr('No matching concepts', '没有匹配的知识点')
-        : tr('Start with one card. A title is enough.', '从一张卡片开始，只需填写标题。')));
+      empty.append(brandMark());
+      if (nodes.length) {
+        empty.append(
+          el('p', 'kg-empty', tr('No matching cards.', '没有匹配的知识点。')),
+          button(tr('Reset filter', '清除筛选'), () => {
+            search.value = '';
+            searchClear.hidden = true;
+            isolated = false;
+            userMoved = false;
+            draw();
+          }, 'kg-empty-reset'),
+        );
+      } else {
+        empty.append(
+          el('strong', 'kg-empty-title', tr('Build your book knowledge map', '建立本书的知识导图')),
+          el('p', 'kg-empty', tr('Initialize the PDF to index and generate a map with AI, or create your first card manually.',
+            '可先初始化 PDF 提取正文并用 AI 生成图谱，或直接手动新建第一张卡片。')),
+        );
+        const cta = el('div', 'kg-empty-actions');
+        const emptyInit = button(tr('Initialize PDF / AI map', 'PDF 初始化 / AI 建图'), () => inspect(null, true, initBtn), 'kg-empty-init');
+        const emptyAdd = button(tr('+ New card', '＋ 手动新建卡片'), () => edit({}, {}, addBtn), 'kg-empty-add');
+        cta.append(emptyInit, emptyAdd);
+        empty.append(cta);
+      }
       graph.append(empty);
       applyTransform();
-      renderLegend();
+      syncTargets();
       return;
     }
 
@@ -1510,7 +1511,6 @@ export async function openKnowledge(initialize = false) {
     const layout = stars ? constellationLayout(visible, edges, rank) : routeLayout(visible, rank);
     const { positions: ordered, width, height } = layout;
     if (stars) {
-      // Preserve dragged positions across redraws; seed brand-new nodes near a neighbor or baseline.
       const simNodes = visible.map(n => {
         let pos = savedPositions.get(n.id);
         if (!pos) {
@@ -1691,7 +1691,6 @@ export async function openKnowledge(initialize = false) {
         const nCount = sNodes.length;
         const alpha = activeSim.alpha;
 
-        // 1. Pairwise soft repulsion keeps stars airy & clears space when dragging through a cluster.
         if (nCount >= 2 && nCount <= 180) {
           const cutoff2 = 320 * 320;
           for (let i = 0; i < nCount; i += 1) {
@@ -1713,7 +1712,6 @@ export async function openKnowledge(initialize = false) {
           }
         }
 
-        // 2. Elastic edge springs (Hooke's law) so linked stars follow organically like Obsidian.
         for (const se of activeSim.edges) {
           const dx = se.b.x - se.a.x;
           const dy = se.b.y - se.a.y;
@@ -1727,7 +1725,6 @@ export async function openKnowledge(initialize = false) {
           if (!se.b.pinned) { se.b.vx -= fx; se.b.vy -= fy; }
         }
 
-        // 3. Soft live-centroid gravity keeps disconnected stars nearby without rubber-banding drags back.
         if (nCount >= 2) {
           let cx = 0, cy = 0;
           for (const sn of sNodes) { cx += sn.x; cy += sn.y; }
@@ -1740,7 +1737,6 @@ export async function openKnowledge(initialize = false) {
           }
         }
 
-        // 4. Critically damped integration.
         const damp = Math.pow(reducedMotion ? 0.65 : 0.82, dt);
         let maxSpeed = 0;
         for (const sn of sNodes) {
@@ -1782,33 +1778,22 @@ export async function openKnowledge(initialize = false) {
     }
 
     function selectNode(n) {
-      if (chooseActionTarget(n)) return;
+      if (action?.kind === 'link') {
+        if (linkSource) {
+          if (n.id !== linkSource) linkTarget(n.id);
+        } else {
+          selected = n;
+          updateSelection();
+          openLinkEditor(n, '', null, action.origin);
+        }
+        return;
+      }
       if (linkSource) return linkTarget(n.id);
       if (draft) return;
       selected = n;
       updateSelection();
       setDetailsOpen(true);
-      for (const port of graph.querySelectorAll('.kg-link-port')) port.remove();
-      addPort(nodeEls.get(n.id), n);
       showCard();
-    }
-
-    function addPort(b, n) {
-      if (!b || data.nodes.length < 2) return;
-      const port = el('span', 'kg-link-port');
-      port.title = tr('Drag to another card; choose a relation before saving', '拖到另一张卡片，再选关系线并确认');
-      port.setAttribute('aria-hidden', 'true');
-      b.append(port);
-      bindConnectionPort(port, {
-        frame, source: n, select: target => stagePortLink(n, target), begin: startLinkMode, svg,
-        cancel: () => {
-          if (linkEditor) return;
-          linkSource = '';
-          if (action) syncTargets();
-          else resetAction();
-        },
-        open: () => stagePortLink(n),
-      });
     }
 
     for (const n of visible) {
@@ -1849,7 +1834,6 @@ export async function openKnowledge(initialize = false) {
       if (stars) b.append(star(n, 74));
       b.append(el('span', 'kg-node-label', n.name));
       if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
-      if (n.id === selected?.id) addPort(b, n);
       b.addEventListener('pointerenter', e => {
         if (e.pointerType === 'touch') return;
         pointerStar = n.id;
@@ -1877,7 +1861,7 @@ export async function openKnowledge(initialize = false) {
         const sn = sim.byId.get(n.id);
         let nodeDrag = null;
         b.addEventListener('pointerdown', e => {
-          if (e.button !== 0 || !sim || linkSource || action) return;
+          if (e.button !== 0 || !sim || linkSource || action || draft) return;
           e.stopPropagation();
           const rect = frame.getBoundingClientRect();
           const gx = (e.clientX - rect.left - view.x) / view.scale;
@@ -1934,7 +1918,6 @@ export async function openKnowledge(initialize = false) {
             sn.vx = releaseVx * 0.32;
             sn.vy = releaseVy * 0.32;
             if (sim?.dragging === sn) sim.dragging = null;
-            // Pointer capture can suppress leave during a drag.
             if (e.type === 'pointercancel' || !b.contains(document.elementFromPoint(e.clientX, e.clientY))) pointerStar = null;
             syncStarPreview();
             b.classList.remove('is-dragging-node');
@@ -1955,7 +1938,7 @@ export async function openKnowledge(initialize = false) {
 
     if (!userMoved) fitView();
     else applyTransform();
-    renderLegend();
+    syncTargets();
   }
 
   function edit(node = {}, seed = {}, origin = addBtn) {
@@ -1966,7 +1949,7 @@ export async function openKnowledge(initialize = false) {
       setDraft(null);
       if (seed.candidate) return inspect();
       showCard();
-      origin.focus({ preventScroll: true });
+      restoreTarget(origin, node.id ? '.kg-card-edit' : '');
     };
     setDraft({ kind: 'edit', cancel });
     setDetailsOpen(true);
@@ -1979,7 +1962,7 @@ export async function openKnowledge(initialize = false) {
     name.maxLength = 100;
     name.placeholder = tr('e.g. Gradient descent', '例如：梯度下降');
     const extras = el('details', 'kg-disclosure kg-edit-options');
-    extras.open = Boolean(seed.candidate);
+    extras.open = Boolean(node.id || seed.candidate);
     extras.append(el('summary', '', node.id || seed.candidate
       ? tr('Card details', '卡片详情') : tr('Add details (optional)', '补充详情（可选）')));
     const metaRow = el('div', 'kg-form-grid');
@@ -2024,8 +2007,6 @@ export async function openKnowledge(initialize = false) {
     actions.append(button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn'), save);
     extras.append(use, anchor);
     form.append(location, extras, actions);
-    // Expand invalid optional details before native validation focuses a field
-    // (e.g. a supplement without a source after collapsing the disclosure).
     form.addEventListener('invalid', e => {
       if (extras.contains(e.target)) extras.open = true;
     }, true);
@@ -2048,16 +2029,18 @@ export async function openKnowledge(initialize = false) {
     const cancel = () => {
       setDraft(null);
       showCard();
-      origin.focus({ preventScroll: true });
+      restoreTarget(origin, '.kg-card-more-trigger');
     };
     setDraft({ kind: 'remove', cancel });
     setDetailsOpen(true);
     const confirm = el('section', 'kg-form kg-remove-confirm');
-    confirm.append(el('h2', 'kg-form-title', tr(`Delete “${node.name}”?`, `删除「${node.name}」？`)),
-      el('p', 'kg-draft-help', tr('This removes the card, its progress, and its connections.', '卡片、学习进度和相关连线都会删除。')));
+    confirm.append(
+      el('h2', 'kg-form-title', tr(`Delete “${node.name}”?`, `删除「${node.name}」？`)),
+      el('p', 'kg-draft-help', tr('This removes the card, its progress, and its connections.', '卡片、学习进度和相关连线都会删除。')),
+    );
     const buttons = el('div', 'kg-form-actions');
     const back = button(tr('Cancel', '取消'), cancel, 'kg-ghost-btn');
-    buttons.append(back, button(tr('Delete card', '确认删除'), () => change('remove', { id: node.id }, origin), 'kg-danger-btn'));
+    buttons.append(back, button(tr('Delete card', '确认删除'), () => change('remove', { id: node.id }, addBtn), 'kg-danger-btn'));
     confirm.append(buttons);
     details.replaceChildren(confirm);
     details.scrollTop = 0;
@@ -2081,8 +2064,11 @@ export async function openKnowledge(initialize = false) {
     resetAction();
     resetSheetHeight();
     setDetailsOpen(true);
-    const back = () => { showCard(); origin?.focus({ preventScroll: true }); };
-    leaveResults = origin ? back : null;
+    const back = () => {
+      showCard();
+      restoreTarget(origin, node ? '.kg-card-more-trigger' : '');
+    };
+    leaveResults = back;
     inspectBook({
       doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, el, button,
       showCard: back,
@@ -2151,32 +2137,102 @@ export async function openKnowledge(initialize = false) {
     head.append(headRow, stageRow);
     details.append(head);
 
-    const evidence = el('details', 'kg-disclosure kg-card-evidence');
-    evidence.open = openEvidence.has(n.id);
-    evidence.append(el('summary', '', tr('Notes and evidence', '说明与依据')));
-    evidence.addEventListener('toggle', () => {
-      if (!evidence.isConnected) return;
-      if (evidence.open) openEvidence.add(n.id);
-      else openEvidence.delete(n.id);
+    // Button-centric card action bar: direct 1-click progress + common actions, zero verb-first detours!
+    const cardActions = el('div', 'kg-card-actions');
+    const stageOp = n.stage === 0 ? 'learn' : n.stage === 1 ? 'review' : 'mention';
+    const stageLabel = n.stage === 0
+      ? tr('✓ Mark learned', '✓ 标记学完')
+      : n.stage === 1
+        ? tr('★ Mark reviewed', '★ 标记已复习')
+        : tr('+ Mention', '＋ 再次提及');
+    const stageBtn = button(stageLabel, () => {
+      change(stageOp, { id: n.id }, null, { focusSelector: '.kg-stage-advance' });
+    }, `kg-stage-advance kg-card-${stageOp}`);
+    cardActions.append(stageBtn);
+
+    const cardTools = el('div', 'kg-card-tools');
+    const cardLinkBtn = button(tr('Link', '连线'), () => {
+      openLinkEditor(n, '', null, cardLinkBtn);
+    }, 'kg-card-link');
+    cardLinkBtn.disabled = data.nodes.length < 2;
+    if (cardLinkBtn.disabled) cardLinkBtn.title = tr('Add at least two cards to link them.', '至少需要两张卡片才能连线。');
+    cardTools.append(cardLinkBtn);
+
+    if (n.page > 0) {
+      const cardJumpBtn = button('', () => jump(n), 'kg-card-jump kg-jump');
+      cardJumpBtn.append(el('span', '', tr(`p.${n.page}`, `原文 p.${n.page}`)), cardIcon('jump'));
+      cardJumpBtn.title = tr(`Open source page ${n.page}`, `跳回原文第 ${n.page} 页`);
+      cardTools.append(cardJumpBtn);
+    }
+
+    const cardEditBtn = button(tr('Edit', '编辑'), () => edit(n, {}, cardEditBtn), 'kg-card-edit');
+    cardTools.append(cardEditBtn);
+
+    // Compact secondary menu on the card: Lookup, Focus neighbors, AI self-check, Delete.
+    const cardMore = el('details', 'kg-card-more');
+    const cardMoreSummary = el('summary', 'kg-card-more-trigger', '⋯');
+    cardMoreSummary.title = tr('More card actions', '更多卡片操作');
+    cardMoreSummary.setAttribute('aria-label', cardMoreSummary.title);
+    const cardMoreMenu = el('div', 'kg-card-more-menu');
+    const lookupBtn = button(tr('Find evidence in book', '反查书中依据'), () => {
+      cardMore.open = false;
+      inspect(n, false, cardMoreSummary);
+    }, 'kg-card-lookup kg-lookup');
+    const focusCardBtn = button(focused ? tr('Exit neighbors view', '退出关联视图') : tr('Show neighbors', '仅看关联'), () => {
+      cardMore.open = false;
+      focused = !focused;
+      isolated = false;
+      search.value = '';
+      searchClear.hidden = true;
+      userMoved = false;
+      draw();
+      showCard();
+    }, 'kg-card-focus kg-focus');
+    let masteryEl = null;
+    const masteryBtn = button(tr('AI self-check', 'AI 自测'), () => {
+      cardMore.open = false;
+      if (masteryEl) {
+        masteryEl.open = true;
+        masteryEl.scrollIntoView?.({ block: 'nearest' });
+        masteryEl.querySelector('summary')?.focus({ preventScroll: true });
+      }
+    }, 'kg-card-mastery');
+    const removeBtn = button(tr('Delete card…', '删除卡片…'), () => {
+      cardMore.open = false;
+      confirmRemoval(n, cardMoreSummary);
+    }, 'kg-card-remove');
+    cardMoreMenu.append(lookupBtn, focusCardBtn, masteryBtn, removeBtn);
+    cardMore.append(cardMoreSummary, cardMoreMenu);
+    cardMore.addEventListener('focusout', e => {
+      if (e.relatedTarget && !cardMore.contains(e.relatedTarget)) cardMore.open = false;
     });
-    if (n.aliases) evidence.append(el('p', 'kg-draft-help', tr(`Aliases: ${n.aliases}`, `别名：${n.aliases}`)));
+    cardTools.append(cardMore);
+
+    cardActions.append(cardTools);
+    details.append(cardActions);
+
+    // Primary content (aliases, summary, quote) shown directly — no extra click to reveal!
+    if (n.aliases) details.append(el('p', 'kg-draft-help kg-card-aliases', tr(`Aliases: ${n.aliases}`, `别名：${n.aliases}`)));
     if (n.summary) {
       const summary = el('div', 'kg-summary');
       renderMdMathInto(summary, n.summary);
-      evidence.append(summary);
+      details.append(summary);
     }
     if (n.quote) {
       const sourceCard = el('div', 'kg-quote-card');
       sourceCard.append(el('blockquote', '', n.quote));
-      if (n.page) {
-        const jumpBtn = button('', () => jump(n), 'kg-jump');
-        jumpBtn.append(el('span', '', tr(`Open page ${n.page}`, `第 ${n.page} 页`)), cardIcon('jump'));
-        sourceCard.append(jumpBtn);
-      }
-      evidence.append(sourceCard);
+      details.append(sourceCard);
     }
+
     if (n.evidence?.length) {
-      evidence.append(el('h3', 'kg-sec-title', tr('Pinned evidence', '已存依据') + ` · ${n.evidence.length}`));
+      const evidence = el('details', 'kg-disclosure kg-card-evidence');
+      evidence.open = openEvidence.has(n.id) || n.evidence.length <= 2;
+      evidence.append(el('summary', '', tr('Pinned evidence', '已存依据') + ` · ${n.evidence.length}`));
+      evidence.addEventListener('toggle', () => {
+        if (!evidence.isConnected) return;
+        if (evidence.open) openEvidence.add(n.id);
+        else openEvidence.delete(n.id);
+      });
       for (const hit of n.evidence) {
         const row = el('div', 'kg-connection kg-evidence-row');
         const top = el('div', 'kg-conn-top');
@@ -2187,46 +2243,50 @@ export async function openKnowledge(initialize = false) {
         row.append(top, el('small', '', hit.quote));
         evidence.append(row);
       }
+      details.append(evidence);
     }
-    if (evidence.childElementCount > 1) details.append(evidence);
 
     const relatedEdges = data.edges.filter(e => e.source === n.id || e.target === n.id);
     const names = new Map(data.nodes.map(it => [it.id, it.name]));
     if (relatedEdges.length) {
       details.append(el('h3', 'kg-sec-title', tr('Connections', '关联关系') + ` · ${relatedEdges.length}`));
-    }
-    for (const edge of relatedEdges) {
-      const row = el('div', 'kg-connection');
-      const other = edge.source === n.id ? edge.target : edge.source;
-      const top = el('div', 'kg-conn-top');
-      const a = names.get(edge.source), b = names.get(edge.target);
-      const editConnection = button(tr('Edit connection', '编辑关系'), () => {
-        const source = data.nodes.find(x => x.id === edge.source);
-        if (source) openLinkEditor(source, edge.target, edge);
-      }, 'kg-connection-edit');
-      top.append(
-        button(edgeTitle(edge.relation, a, b), () => follow(other), 'kg-follow'),
-        editConnection,
-        button('×', () => change('unlink', edge), 'kg-icon-x'),
-      );
-      top.lastChild.title = tr('Unlink', '移除关系');
-      top.lastChild.setAttribute('aria-label', top.lastChild.title);
-      const meta = el('small', 'kg-conn-meta',
-        `${relationSentence(edge.relation, a, b)} · ${weightDots(edge.weight)}${edge.reason ? ' · ' + edge.reason : ''}`);
-      row.append(top, meta);
-      details.append(row);
+      for (const edge of relatedEdges) {
+        const row = el('div', 'kg-connection');
+        const other = edge.source === n.id ? edge.target : edge.source;
+        const top = el('div', 'kg-conn-top');
+        const a = names.get(edge.source), b = names.get(edge.target);
+        const editConnection = button(tr('Edit', '编辑'), () => {
+          const source = data.nodes.find(x => x.id === edge.source);
+          if (source) openLinkEditor(source, edge.target, edge);
+        }, 'kg-connection-edit');
+        const unlinkBtn = button('×', () => change('unlink', edge), 'kg-icon-x');
+        unlinkBtn.title = tr('Unlink', '移除关系');
+        unlinkBtn.setAttribute('aria-label', unlinkBtn.title);
+        top.append(
+          button(edgeTitle(edge.relation, a, b), () => follow(other), 'kg-follow'),
+          editConnection,
+          unlinkBtn,
+        );
+        const meta = el('small', 'kg-conn-meta',
+          `${relationSentence(edge.relation, a, b)} · ${weightDots(edge.weight)}${edge.reason ? ' · ' + edge.reason : ''}`);
+        row.append(top, meta);
+        details.append(row);
+      }
     }
 
     linkAI.mount(n, details);
-    if (reopenMastery) details.append(masteryPanel({
-      doc, node: n, current: () => current() && selected?.id === n.id, expanded: true,
+
+    // Optional AI self-check: mounted collapsed (zero requests until opened).
+    masteryEl = masteryPanel({
+      doc, node: n, current: () => current() && selected?.id === n.id, expanded: reopenMastery,
       async onChange() {
         await syncGraph();
         if (current() && !draft && !action && selected?.id === n.id) showCard(true);
       },
-    }));
+    });
+    details.append(masteryEl);
   }
 
   await change('read');
-  if (initialize && current() && !error.textContent) inspect();
+  if (initialize && current() && !error.textContent) inspect(null, true, initBtn);
 }

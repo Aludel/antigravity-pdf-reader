@@ -111,6 +111,51 @@ class TestPdfMastery(unittest.TestCase):
         self.assertEqual(self.stage(), 0)
         self.assertFalse(self.req("read")["assessment"]["can_apply"])
 
+    def test_completed_assessment_does_not_cache_meaningful_case_changes(self):
+        source = "A megabyte equals eight megabits; MB means megabytes. Mb means megabits."
+        book = self.book("data-units", source)
+        self.req("settings", enabled=True, auto_mark=False, book=book)
+        correct = "A byte has eight bits, so when comparing transfer rates 1 MB = 8 Mb."
+        changed = correct.replace("MB = 8 Mb", "Mb = 8 MB")
+        self.assertEqual(pdf_mastery._canon(correct), pdf_mastery._canon(changed))
+        first = self.question("1", correct, book=book)
+        self.assertTrue(self.req("start", **first)["send"])
+        with self.assertRaisesRegex(pdf_store.PdfError, "different request"):
+            self.req("start", **{**first, "answer": changed})
+        rubric = json.dumps({
+            "core": {"status": "covered", "source_id": "source_1",
+                     "source_quote": "A megabyte equals eight megabits", "answer_quote": "A byte has eight bits"},
+            "application": {"status": "covered", "source_id": "source_1",
+                            "source_quote": "MB means megabytes", "answer_quote": "1 MB = 8 Mb"},
+        })
+        self.assertTrue(self.req("finish", **first, response=rubric)["assessment"]["can_apply"])
+        self.assertFalse(self.req("start", **self.question("2", correct, book=book))["send"])
+        revised = self.req("start", **self.question("3", changed, book=book))
+        self.assertTrue(revised["send"])
+        self.assertEqual(revised["packet"]["answer"], changed)
+        self.assertEqual(self.req("read", book=book)["budget"]["used"], 2)
+
+    def test_preupgrade_pending_finishes_but_cannot_populate_exact_cache(self):
+        self.req("settings", enabled=True, auto_mark=False)
+        attempt = self.question("1")
+        doc, node = self.doc, self.node
+        generation = self.req("read")["settings"]["generation"]
+        with contextlib.closing(pdf_store._open_rw()) as conn, conn:
+            conn.execute(pdf_mastery._TABLE.replace(" answer_exact_hash TEXT,", ""))
+            conn.execute("""INSERT INTO mastery_assessments
+                (id,doc_id,fp,node_id,context_hash,answer_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
+                VALUES (?,?,?,?,?,?,?,0,0,?,0,'pending',?)""",
+                         (attempt["attempt"], doc["id"], doc["fp"], node, attempt["context"],
+                          pdf_mastery._hash(pdf_mastery._canon(ANSWER)), attempt["destination"], generation, self.clock))
+        self.assertEqual(self.req("read")["assessment"]["status"], "pending")
+        self.assertFalse(self.req("start", **attempt)["send"])
+        self.assertTrue(self.req("finish", **attempt, response=grade())["assessment"]["can_apply"])
+        first = self.req("start", **self.question("2"))
+        self.assertTrue(first["send"], "No exact digest exists to cache the predecessor's grade")
+        with contextlib.closing(pdf_store._open_ro()) as conn:
+            rows = list(conn.execute("SELECT answer_exact_hash FROM mastery_assessments ORDER BY rowid"))
+        self.assertEqual([r[0] for r in rows], [None, pdf_mastery._exact_answer_hash(ANSWER)])
+
     def test_auto_uses_valid_quotes_then_distinct_later_review(self):
         self.req("settings", enabled=True, auto_mark=True)
         bad = self.question("4")
@@ -298,3 +343,54 @@ class TestPdfMastery(unittest.TestCase):
         with self.assertRaisesRegex(pdf_store.PdfError, "Document changed"):
             pdf_store._dispatch_rpc("knowledge_mastery", {"doc": self.doc["id"], "fp": self.doc["fp"],
                                                          "node_id": self.node, "op": "read"})
+
+    def test_valid_assessment_json_can_quote_markdown_code_fences(self):
+        self.req("settings", enabled=True, auto_mark=False)
+        application = "Use a small enough step, as in:\n```\nx -= gradient\n```"
+        answer = ANSWER.replace("Use a small enough step", application)
+        req = self.question("a", answer)
+        self.assertTrue(self.req("start", **req)["send"])
+        proposal = json.loads(grade())
+        proposal["application"]["answer_quote"] = application
+        raw = json.dumps(proposal)
+        res = self.req("finish", **req, response=raw)
+        self.assertEqual(res["assessment"]["result"]["verdict"], "strong")
+
+    def test_copied_bytearray_mark_and_fenced_json_and_ocr_only_evidence(self):
+        # A single 24+ char phrase inside a much longer original explanation must NOT trigger _copied
+        # (previously b"\\x01" * block.size inflated sum(copied) by 261x and returned True).
+        long_original = (
+            "In optimization we adjust weights iteratively by following the negative gradient "
+            "while choosing a learning schedule that stays well below the curvature bound so the iterates "
+            "converge smoothly toward a stationary basin without oscillating across steep ridges."
+        )
+        self.assertFalse(pdf_mastery._copied(long_original, [{"text": SOURCE}], []))
+
+        # Fenced JSON grading response should parse cleanly.
+        self.req("settings", enabled=True, auto_mark=False)
+        req = self.question("f")
+        self.assertTrue(self.req("start", **req)["send"])
+        fenced = f"Assessment result:\n```json\n{grade()}\n```"
+        res = self.req("finish", **req, response=fenced)
+        self.assertEqual(res["assessment"]["result"]["verdict"], "strong")
+
+        # Evidence on a scan-only page (empty native text, populated ocr_pages) must still verify.
+        import pymupdf
+        scan_pdf = self.root / "scan_only.pdf"
+        with pymupdf.open() as d:
+            d.new_page()
+            d.save(scan_pdf)
+        scan_doc = pdf_store.register_doc(str(scan_pdf))
+        base = {"doc": scan_doc["id"], "fp": scan_doc["fp"]}
+        started = pdf_store._dispatch_rpc("book_index", {**base, "op": "start", "first": 1, "last": 1})
+        pdf_store._dispatch_rpc("book_index", {**base, "op": "advance", "token": started["job"]["token"], "next_page": 1})
+        pdf_store.save_ocr_pages(
+            scan_doc["id"], scan_doc["fp"], "zh-Hans,en-US",
+            {1: {"text": SOURCE, "blocks": [], "lang": "zh-Hans,en-US"}},
+        )
+        graph = pdf_store._dispatch_rpc("knowledge", {**base, "op": "add", "revision": 0, "page": 1,
+            "name": "Gradient descent", "origin": "method", "quote": SOURCE})
+        scan_book = (scan_doc, graph["selected"])
+        self.req("settings", enabled=True, auto_mark=False, book=scan_book)
+        preview = self.req("read", book=scan_book)["preview"]
+        self.assertEqual(preview["sources"], [{"id": "source_1", "page": 1, "text": SOURCE}])

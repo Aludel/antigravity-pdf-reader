@@ -34,7 +34,7 @@ function element() {
 
 const ids = ['ns-merge', 'ns-merge-path', 'ns-merge-status', 'ns-merge-confirm', 'ns-merge-close', 'ns-merge-open',
   'ns-merge-copy', 'ns-proposal', 'ns-original', 'ns-merge-title', 'ns-merge-help', 'ns-original-label',
-  'ns-proposal-label', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
+  'ns-proposal-label', 'ns-merge-steps', 'stage', 'split-resizer', 'notes-split', 'ns-textarea', 'ns-page-note',
   'ns-status-badge', 'ns-confirm-btn', 'ns-tab-book', 'ns-tab-page', 'ns-typora',
   'ns-mode-overview', 'ns-conflict-comparison', 'ns-conflict-banner', 'ns-conflict-reload', 'ns-conflict-overwrite'];
 const ui = Object.fromEntries(ids.map(id => [id, element()]));
@@ -379,6 +379,55 @@ test('renderMdMath renders AI-generated tables, fenced code, nested lists, task 
   );
 });
 
+test('renderMdMath handles escaped math dollars, Chinese currency, ordered list continuity, blockquotes, bare LaTeX, tables, and inline escapes', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  // 1. Escaped \$ inside math must stay intact inside TeX, while outer \$ unescapes to $
+  const escapedMath = renderMdMath(String.raw`Price is $\text{\$10}$ and $x + \$5$, outer \$100.`);
+  assert.doesNotMatch(escapedMath, /M1PH/);
+  assert.match(escapedMath, /\\text\{\\\$10\}/);
+  assert.match(escapedMath, /x \+ \\\$5/);
+  assert.match(escapedMath, /outer \$100\./);
+
+  // 2. Chinese currency without spaces stays plain text, while same-line & later inline math still render
+  assert.equal(renderMdMath('成本$10到$20之间'), '<p>成本$10到$20之间</p>');
+  const zhMath = renderMdMath('当$x=1$时，有$y=2$。');
+  assert.match(zhMath, /当<span class="[^"]*m1-math-inline">[\s\S]*x=1[\s\S]*<\/span>时，有<span class="[^"]*m1-math-inline">[\s\S]*y=2[\s\S]*<\/span>。/);
+  const mixedCurrencyAndMath = renderMdMath(String.raw`预算示例：成本$10到$20之间，公式内转义 $\text{\$10}$ 与乘法 $2 * 3 * 4$`);
+  assert.match(mixedCurrencyAndMath, /预算示例：成本\$10到\$20之间，公式内转义 <span class="[^"]*m1-math-inline"><code>\\text\{\\\$10\}<\/code><\/span> 与乘法 <span class="[^"]*m1-math-inline"><code>2 \* 3 \* 4<\/code><\/span>/);
+  const tightCurrencyThenMath = renderMdMath('成本$10到$20，公式$x=1$');
+  assert.match(tightCurrencyThenMath, /成本\$10到\$20，公式<span class="[^"]*m1-math-inline"><code>x=1<\/code><\/span>/);
+
+  // 3. Ordered list preserves numbering after display math or fenced code block
+  const olMath = renderMdMath('1. 第一步：\n$$\nx = 1\n$$\n2. 第二步：\n```py\nx=1\n```\n3. 第三步');
+  assert.match(olMath, /<ol>\n<li>第一步：/);
+  assert.match(olMath, /<ol start="2">\n<li>第二步：/);
+  assert.match(olMath, /<ol start="3">\n<li>第三步/);
+
+  // 4. Blockquote recursively renders display math, lists, and fenced code without leaking '>'
+  const bq = renderMdMath('> 公式如下：\n> $$\n> E = mc^2\n> $$\n> - 条件一\n> - 条件二');
+  assert.match(bq, /^<blockquote>\n<p>公式如下：<\/p>\n<div class="m1-math-fallback m1-math-block"><code>E = mc\^2<\/code><\/div>\n<ul>\n<li>条件一/);
+  assert.doesNotMatch(bq, /&gt;\s*E = mc\^2/);
+
+  // 5. Display math inside a pipe table cell stays inline without splitting the table
+  const tblMath = renderMdMath('| A | B |\n| - | - |\n| $$x^2$$ | text |');
+  assert.match(tblMath, /^<table><thead><tr><th>A<\/th><th>B<\/th><\/tr><\/thead><tbody><tr><td><span class="m1-math-fallback m1-math-inline"><code>x\^2<\/code><\/span><\/td><td>text<\/td><\/tr><\/tbody><\/table>$/);
+
+  // 6. Bare LaTeX display environments render as math blocks instead of being mangled by emphasis
+  const bareAlign = renderMdMath(String.raw`\begin{align*} a_1 &= b_1 \\ a_2 &= b_2 \end{align*}`);
+  assert.match(bareAlign, /m1-math-block/);
+  assert.doesNotMatch(bareAlign, /<em>/);
+
+  // 7. Bold+italic, multiplication spacing, escaped punctuation, balanced-paren URLs, HTML sync comments
+  assert.equal(renderMdMath('***粗斜体*** 和 2 * 3 * 4'), '<p><strong><em>粗斜体</em></strong> 和 2 * 3 * 4</p>');
+  assert.equal(renderMdMath(String.raw`\*literal\* and \_literal\_`), '<p>*literal* and _literal_</p>');
+  assert.match(
+    renderMdMath('[梯度](https://en.wikipedia.org/wiki/Gradient_(mathematics))'),
+    /<a href="https:\/\/en\.wikipedia\.org\/wiki\/Gradient_\(mathematics\)" target="_blank" rel="noopener noreferrer">梯度<\/a>/,
+  );
+  assert.equal(renderMdMath('<!-- My Notes:start -->\n正文\n<!-- My Notes:end -->'), '<p>正文</p>');
+  assert.match(renderMdMath('![图1](.pdfnotes/captures/cap1.png)'), /class="md-img-ref" data-capture="cap1\.png"/);
+});
+
 test('resolveAgentBrand maps direct providers and host agents to branded beacons', async () => {
   const { resolveAgentBrand } = await import('../sidecars/reader/modules/agent-beacon.js');
   assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'anthropic', model: 'custom-model' }, {}).id, 'claude');
@@ -391,4 +440,50 @@ test('resolveAgentBrand maps direct providers and host agents to branded beacons
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { provider: 'openai', model: 'gpt-4o' }).id, 'generic');
   assert.equal(resolveAgentBrand({ execution_mode: 'direct' }, { hostAgent: 'claude', provider: 'openai', model: 'gpt-4o', recipient: 'OpenAI' }).id, 'generic');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, {}).id, 'generic');
+});
+
+test('merge review keeps its ordered line summary current while editing', async t => {
+  const res = { path: 'fixture.md', full_md: 'Intro\nProof\nExample\nEnd', merged_md_hash: 'h1',
+    draft_path: 'draft.md', draft_version: 1, draft_text: 'draft', proposed_md: 'Intro\nProof\nNew\nEnd' };
+  notesMyApi.read = async () => ({ ...res });
+  setDoc({ id: 'line-summary' });
+  await ui['ns-tab-book'].fire();
+  await ui['ns-confirm-btn'].fire();
+  assert.equal(ui['ns-merge'].open, true);
+  t.after(() => ui['ns-merge-close'].fire());
+  const steps = ui['ns-merge-steps'];
+  assert.match(steps.textContent, /\+1 \/ -1 lines/);
+  function editProposal(text) {
+    ui['ns-proposal'].value = text;
+    ui['ns-proposal'].fire('input');
+    return steps.textContent;
+  }
+  assert.match(editProposal(res.full_md), /No line differences/);
+  assert.match(editProposal('Intro\nExample\nProof\nEnd'), /\+1 \/ -1 lines/);
+  assert.match(editProposal('Intro\nProof\nProof\nExample\nEnd'), /\+1 \/ -0 lines/);
+  assert.match(editProposal(res.full_md + '\nChapter 1\nChapter 2\nChapter 3'), /\+3 \/ -0 lines/);
+});
+
+test('unfinished Markdown URLs stay literal and escaped labels render without placeholders', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  const url = 'https://example.org/paper';
+  for (const prefix of ['[Paper](', '![Paper](']) {
+    assert.equal(renderMdMath(prefix + url), '<p>' + prefix + url + '</p>');
+    assert.match(renderMdMath(prefix + url + ')'), /href="https:\/\/example.org\/paper"/);
+  }
+  assert.match(renderMdMath('[A\\_1 and **bold**](' + url + ')'), /A_1 and <strong>bold<\/strong><\/a>/);
+  assert.match(renderMdMath('![Figure \\_2](.pdfnotes/captures/cap.png)'), /data-capture="cap.png">Figure _2<\/span>/);
+  assert.match(renderMdMath('[Paper](https://example.org/paper_(English)?v=1&lang=en)'), /href="https:\/\/example.org\/paper_\(English\)\?v=1&amp;lang=en"/);
+});
+
+test('a relation at the start of a LaTeX line is not a Markdown quote', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  for (const [open, close] of [['$$', '$$'], ['\\[', '\\]'], ['\\begin{aligned}', '\\end{aligned}']]) {
+    const math = renderMdMath(open + '\na\n> b\n' + close + '\n> A genuine quote');
+    assert.match(math, /a\n&gt; b[\s\S]*?<\/code><\/div>\n<blockquote>\n<p>A genuine quote<\/p>/);
+    assert.doesNotMatch(math, /M1PH/);
+  }
+  const quotedMath = renderMdMath('> $$\n> a\n> > b\n> $$');
+  assert.match(quotedMath, /^<blockquote>\n<div .*><code>a\n&gt; b<\/code><\/div>\n<\/blockquote>$/);
+  assert.match(renderMdMath('$$\n> A separate quote while writing'), /<blockquote>\n<p>A separate quote/);
 });

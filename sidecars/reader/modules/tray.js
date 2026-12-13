@@ -78,10 +78,22 @@ function openPreviewModal(item) {
       `第 ${item.page} 页 · ${item.kind === 'area' ? '区域截图' : '文本摘录'}`,
     );
   }
+  const closeBtn = document.getElementById('tray-preview-close');
+  if (closeBtn) {
+    const lbl = tr('Close', '关闭');
+    closeBtn.title = lbl;
+    closeBtn.setAttribute('aria-label', lbl);
+  }
   if (img) {
     if (item.image_rel) {
       img.classList.remove('hidden');
-      ensureThumbUrl(item.image_rel).then((u) => { if (u) img.src = u; }).catch(() => {});
+      img.removeAttribute('src');
+      ensureThumbUrl(item.image_rel).then((u) => {
+        if (u) img.src = u;
+        else img.classList.add('hidden');
+      }).catch(() => {
+        img.classList.add('hidden');
+      });
     } else {
       img.classList.add('hidden');
       img.removeAttribute('src');
@@ -192,7 +204,15 @@ export function renderTray() {
       const img = document.createElement('img');
       img.alt = `p.${item.page}`;
       thumb.appendChild(img);
-      ensureThumbUrl(item.image_rel).then((u) => { if (u) img.src = u; }).catch(() => {});
+      ensureThumbUrl(item.image_rel).then((u) => {
+        if (u) img.src = u;
+      }).catch(() => {
+        if (!img.isConnected) return;
+        const fallback = document.createElement('span');
+        fallback.className = 'tray-thumb-text';
+        fallback.textContent = tr('Image', '截图');
+        img.replaceWith(fallback);
+      });
     } else {
       const txt = document.createElement('span');
       txt.className = 'tray-thumb-text';
@@ -365,8 +385,8 @@ async function handleSendToChat() {
     const handoffId = res.handoff_id;
     if (!current()) return changed();
     if (['done', 'cancelled', 'error'].includes(res.task?.status)) {
-      throw new Error(tr('This handoff is no longer active. Confirm a new selection.',
-        '该交接已失效，请重新确认选区。'));
+      throw new Error(tr('This request is no longer active. Confirm a new selection.',
+        '本次发送已失效，请重新确认选区。'));
     }
     if (!/^ho_[a-f0-9]{64}$/.test(handoffId)) throw new Error(tr('Missing capture reference', '未取得截图快照编号'));
     const instruction = tr(
@@ -388,8 +408,8 @@ async function handleSendToChat() {
       return;
     }
     await copyChatPrompt(hint, current, tr(
-      `Ready for chat (${selected.length} items) — handoff prompt copied`,
-      `已生成对话快照（${selected.length} 项），提示词已复制，直接粘贴到对话即可`,
+      `Ready for chat (${selected.length} items) — prompt copied`,
+      `已复制提问指令（${selected.length} 项），直接粘贴到对话即可`,
     ));
   } catch (err) {
     toast(err.message || String(err));

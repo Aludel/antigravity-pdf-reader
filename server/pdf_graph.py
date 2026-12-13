@@ -307,6 +307,10 @@ def reader(doc, params):
                 page=min(job["cursor"][0], job["total"]),
                 scope_count=len(target_pages) if target_pages else job["total"],
                 ranges=_ranges(target_pages or list(range(1, job["total"] + 1))),
+                nodes_count=len(job["nodes"]),
+                edges_count=len(job["edges"]),
+                review_done=int(job.get("review") or 0),
+                review_total=len(job["nodes"]),
             )
             try:
                 _check(conn, scope, job)
@@ -314,7 +318,29 @@ def reader(doc, params):
                 info.update(stale=True, stale_reason=str(exc))
                 return info
             if job["phase"] == "done":
-                info.update(nodes=job["nodes"], edges=job["edges"])
+                saved_nodes = {
+                    r["id"]: r["name"]
+                    for r in conn.execute("SELECT id, name FROM knowledge_nodes WHERE doc_id=? AND fp=?", scope)
+                }
+                requires_adj: dict[str, set[str]] = {}
+                for r in conn.execute(
+                    "SELECT source, target FROM knowledge_links WHERE doc_id=? AND fp=? AND relation='requires'",
+                    scope,
+                ):
+                    if r["source"] in saved_nodes and r["target"] in saved_nodes:
+                        requires_adj.setdefault(_key(saved_nodes[r["source"]]), set()).add(
+                            _key(saved_nodes[r["target"]])
+                        )
+                preview_edges = []
+                for e in job["edges"]:
+                    if e.get("relation") == "requires":
+                        sk, tk = _key(e["source"]), _key(e["target"])
+                        if _would_cycle(requires_adj, sk, tk):
+                            preview_edges.append({**e, "would_cycle": True})
+                            continue
+                        requires_adj.setdefault(sk, set()).add(tk)
+                    preview_edges.append(e)
+                info.update(nodes=job["nodes"], edges=preview_edges)
             return info
         if params.get("run") != (row["run"] if row else None):
             raise PdfError("Graph task changed. Refresh.")
@@ -339,12 +365,13 @@ def reader(doc, params):
             # New tasks must match the index shown at confirmation, even for all pages.
             # Resumes above instead validate the original index and saved page selection.
             index_token = params.get("index_token")
-            if not index_token or index_token != index["token"]:
+            if not index_token or index_token != pdf_index._public_token(index):
                 raise PdfError(pdf_index.STALE)
-            indexed_pages = [r[0] for r in conn.execute(
-                "SELECT page FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
-                (*scope, pdf_index.VERSION),
-            )]
+            indexed_pages = pdf_index._indexed_pages(conn, scope)
+            if "index_scope" in params:
+                ranges = pdf_index._compress_ranges(indexed_pages)
+                if params["index_scope"] != pdf_index._index_scope(conn, scope, index, ranges):
+                    raise PdfError(pdf_index.STALE)
             if not indexed_pages:
                 raise PdfError("Finish indexing the PDF or selected range first.")
             first_p = params.get("first")

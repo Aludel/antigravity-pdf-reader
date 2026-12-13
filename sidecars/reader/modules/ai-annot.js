@@ -85,6 +85,7 @@ function openRecoveryModal(task) {
   const title = document.getElementById('ai-recovery-title');
   const body = document.getElementById('ai-recovery-body');
   const copyBtn = document.getElementById('ai-recovery-copy');
+  const closeBtn = document.getElementById('ai-recovery-close');
   if (!modal) return;
   if (title) {
     title.textContent = tr(
@@ -92,6 +93,8 @@ function openRecoveryModal(task) {
       '源 PDF 已变更 — AI 回答已保留',
     );
   }
+  if (copyBtn) copyBtn.textContent = tr('Copy Answer', '复制回答');
+  if (closeBtn) closeBtn.textContent = tr('Close', '关闭');
   const text = String(task.result_text || '').trim();
   if (body) {
     if (text) {
@@ -267,6 +270,7 @@ export function renderAiPill() {
   }
   if (btnCancel) {
     btnCancel.title = TERMINAL_STATUSES.has(task.status) ? tr('Dismiss', '关闭') : tr('Cancel AI task', '取消 AI 任务');
+    btnCancel.setAttribute('aria-label', btnCancel.title);
   }
 }
 
@@ -493,6 +497,7 @@ export async function startAiAnnotationTask(payload) {
       return true;
     }
     if (!taskStillAuthorized(task)) return false;
+    lastProgress = Date.now();
     setActiveTask(task);
     schedulePoll(doc.id, task.id);
     // Clipboard permission prompts must not block cancellation.

@@ -17,6 +17,9 @@
     version = new URL(document.currentScript.src).searchParams.get('v') || '';
   } catch (e) {}
 
+  // Keep in sync with main.mjs and server/mcp_server.py.
+  var READER_PROTOCOL = 1;
+
   var MODULE_ORDER = [
     'bus.js',
     'state.js',
@@ -130,18 +133,36 @@
     report('error', 'unhandledrejection: ' + (r && r.message ? r.message : String(r)), r && r.stack);
   });
 
-  var q = version ? ('?v=' + encodeURIComponent(version)) : '';
-  var fetches = [
-    get('/vendor/pdfjs/build/pdf.min.mjs'),
-    get('/vendor/pdfjs/web/pdf_viewer.mjs'),
-    get('/vendor/pdfjs/build/pdf.worker.min.mjs'),
-    get('/app.js' + q),
-    getOptional('/vendor/katex/katex.min.js'),
-  ].concat(MODULE_ORDER.map(function (name) {
-    return get('/modules/' + name + q);
-  }));
+  function verifyGateway() {
+    return fetchFn()('/api/health', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    }).then(function (res) {
+      if (!res.ok) throw new Error('/api/health → HTTP ' + res.status);
+      return res.json();
+    }).then(function (info) {
+      if (info && info.ok === true && info.gateway_protocol === READER_PROTOCOL) return;
+      var zh = /^zh(?:-|$)/i.test(navigator.language || '');
+      var standalone = window.__PDF_READER_STANDALONE__;
+      throw new Error(standalone
+        ? (zh ? '此标签页连接的是旧版阅读器。请先保存其他旧标签页中的编辑，再通过新版 Agent 重新打开 PDF。'
+          : 'This tab is connected to an older reader. Save edits in any other old tabs, then reopen the PDF through the updated agent.')
+        : (zh ? '阅读器和宿主版本不一致。请先保存其他窗口的编辑，再重启宿主并重新打开 PDF。'
+          : 'The reader and host are running different versions. Save edits in other windows, restart the host, and reopen the PDF.'));
+    });
+  }
 
-  Promise.all(fetches).then(function (src) {
+  var q = version ? ('?v=' + encodeURIComponent(version)) : '';
+  verifyGateway().then(function () {
+    return Promise.all([
+      get('/vendor/pdfjs/build/pdf.min.mjs'),
+      get('/vendor/pdfjs/web/pdf_viewer.mjs'),
+      get('/vendor/pdfjs/build/pdf.worker.min.mjs'),
+      get('/app.js' + q),
+      getOptional('/vendor/katex/katex.min.js'),
+    ].concat(MODULE_ORDER.map(function (name) {
+      return get('/modules/' + name + q);
+    })));
+  }).then(function (src) {
     var pdfLibSrc = src[0];
     var pdfViewerSrc = src[1];
     var pdfWorkerSrc = src[2];

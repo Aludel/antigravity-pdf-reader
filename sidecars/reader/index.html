@@ -8,6 +8,7 @@
   <script src="/preload.js"></script>
   <link rel="stylesheet" href="/vendor/pdfjs/web/pdf_viewer.css">
   <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/knowledge.css">
 </head>
 <body>
   <div id="app" class="app">
@@ -93,22 +94,24 @@
     </div>
 
     <div id="more-menu" class="floating menu more-menu hidden" role="menu">
-      <button type="button" class="menu-item" data-act="knowledge" id="mi-knowledge">Knowledge map</button>
+      <div class="menu-head" id="mh-view">View &amp; Tools</div>
+      <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-back" id="mi-jump-back" hidden>Jump back</button>
+      <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-forward" id="mi-jump-forward" hidden>Jump forward</button>
       <button type="button" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
-      <div class="menu-sep"></div>
       <button type="button" class="menu-item" data-act="rotate" id="mi-rotate">Rotate 90°</button>
       <button type="button" class="menu-item" data-act="night" id="mi-night">Dark Pages</button>
       <button type="button" class="menu-item" data-act="auto-hide" id="mi-autohide">Auto-hide Top Bar</button>
       <button type="button" class="menu-item" data-act="native-annots" id="mi-native">Show Native PDF Annotations</button>
       <button type="button" class="menu-item" data-act="lang" id="mi-lang">Language: English / 中文</button>
       <div class="menu-sep"></div>
+      <div class="menu-head" id="mh-export">Export &amp; Files</div>
       <button type="button" class="menu-item" data-act="export" id="mi-export">Open Notes in Typora</button>
       <button type="button" class="menu-item" data-act="export-pdf" id="mi-export-pdf">Export Annotated PDF</button>
       <button type="button" class="menu-item" data-act="project" id="mi-project">Open Book Project Folder</button>
       <button type="button" class="menu-item" data-act="reveal" id="mi-reveal">Show PDF in Finder</button>
       <button type="button" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
       <div class="menu-sep"></div>
-      <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Note · K Map · ⌘F Find</div>
+      <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Notes · K Map · ⌘F Find</div>
       <div class="menu-sep"></div>
       <button type="button" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v2.0.0 · Check for Updates</button>
     </div>
@@ -150,6 +153,13 @@
               <button type="button" class="swatch sw-blue" data-color="blue" title="Question (Blue)"></button>
             </div>
             <button id="pen-close" type="button" class="pill-x" title="Exit pen (Esc)" aria-label="Exit pen">×</button>
+          </div>
+
+          <!-- area marquee active pill (only while Area Mode is active) -->
+          <div id="area-pill" class="top-pill area-pill hidden" role="toolbar" aria-label="Area marquee mode">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
+            <span id="area-pill-text">Area Marquee · Drag to crop</span>
+            <button id="area-pill-close" type="button" class="pill-x" title="Exit area mode (Esc)" aria-label="Exit area mode">×</button>
           </div>
 
           <span id="legacy-annotation-status" class="top-pill legacy-annotation-status" role="status" hidden></span>
@@ -247,16 +257,6 @@
           </div>
           <img id="pop-img" class="pop-img hidden" alt="Area capture">
           <div id="pop-comment"></div>
-        </div>
-
-        <!-- ===== page note editor (positioned near top-center, away from bottom Ask pill) ===== -->
-        <div id="page-note" class="floating popover page-note hidden" role="dialog" aria-label="Page note">
-          <div class="pn-head" id="pn-head-label">Page 1 Note</div>
-          <textarea id="pn-text" class="pop-comment" rows="4" placeholder="Write takeaways, summary, or open questions for this page… (⌘Enter to save)"></textarea>
-          <div class="pn-actions">
-            <button id="pn-cancel" type="button" class="ghost-btn small">Cancel</button>
-            <button id="pn-save" type="button" class="primary-btn small">Save</button>
-          </div>
         </div>
 
         <!-- ===== internal link hover peek (320x180) ===== -->
@@ -368,6 +368,7 @@
           </div>
           <label for="annotation-question-prompt" id="annotation-question-label">Question</label>
           <input id="annotation-question-prompt" type="text" maxlength="4000" autocomplete="off" autofocus dir="auto">
+          <div id="annotation-quick-prompts" class="question-quick-prompts"></div>
           <label id="annotation-provider-row" class="question-provider" hidden>
             <span id="annotation-provider-label">AI provider</span>
             <select id="annotation-provider">
@@ -404,6 +405,7 @@
       <!-- ===== draggable split resizer & half-screen Typora-like notes panel ===== -->
       <dialog id="ns-merge" aria-labelledby="ns-merge-title">
         <h2 id="ns-merge-title"></h2>
+        <div id="ns-merge-steps" class="ns-merge-steps"></div>
         <p id="ns-merge-help"></p>
         <div class="ns-merge-columns">
           <label><span id="ns-original-label"></span><textarea id="ns-original" readonly spellcheck="false"></textarea></label>

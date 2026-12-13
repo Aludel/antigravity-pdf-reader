@@ -71,9 +71,10 @@ try {
     return { doc: params, node: added.selected };
   }, source);
   await page.click('#btn-knowledge');
-  await page.click('.kg-more-tools > summary');
-  await page.click('.kg-action-mastery');
   await page.locator('.kg-node').filter({ hasText: 'Gradient descent' }).click();
+  assert.equal(requests.length, 0, 'opening a card never triggers mastery requests');
+  await page.click('.kg-card-more > summary');
+  await page.click('.kg-card-mastery');
   await page.locator('.kg-mastery[open]').waitFor();
   const enabled = page.locator('.kg-mastery-enabled');
   await enabled.waitFor();

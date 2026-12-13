@@ -214,12 +214,17 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     const review = preview.review_window;
     if (review?.practice_only) {
       if (review.not_before) {
-        const date = new Intl.DateTimeFormat(M1State.lang === 'zh' ? 'zh-CN' : 'en', {
+        const ts = new Date(review.not_before * 1000);
+        const locale = M1State.lang === 'zh' ? 'zh-CN' : 'en';
+        const localDate = new Intl.DateTimeFormat(locale, {
+          dateStyle: 'medium', timeStyle: 'short',
+        }).format(ts);
+        const utcDate = new Intl.DateTimeFormat(locale, {
           dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
-        }).format(new Date(review.not_before * 1000));
+        }).format(ts);
         body.append(control('p', 'kg-mastery-practice-only', tr(
-          `New answers can count as a review from ${date} UTC. Submitting now is practice only.`,
-          `从 ${date}（UTC）起新提交的答案才可计入复习。现在提交只做练习。`,
+          `New answers can count as a review from ${localDate} (${utcDate} UTC). Submitting now is practice only.`,
+          `从 ${localDate}（${utcDate} UTC）起新提交的答案才可计入复习。现在提交只做练习。`,
         )));
       } else {
         body.append(control('p', 'kg-mastery-practice-only', tr(

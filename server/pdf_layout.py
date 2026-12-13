@@ -836,6 +836,7 @@ def read_native_annots(path: str) -> list[dict[str, Any]]:
 
                 norm_rects: list[list[float]] = []
                 quote_parts: list[str] = []
+                rot_mat = pg.rotation_matrix
                 verts = annot.vertices
                 if atype in (8, 9, 10, 11) and verts and len(verts) >= 4:
                     for i in range(0, len(verts) - 3, 4):
@@ -843,14 +844,14 @@ def read_native_annots(path: str) -> list[dict[str, Any]]:
                         xs = [float(pt[0]) for pt in quad_pts]
                         ys = [float(pt[1]) for pt in quad_pts]
                         qrect = fz.Rect(min(xs), min(ys), max(xs), max(ys))
-                        nr = _norm_rect(qrect, pg_rect)
+                        nr = _norm_rect(qrect * rot_mat, pg_rect)
                         if nr:
                             norm_rects.append(nr)
                         txt = pdf_store.one_line(pg.get_textbox(qrect))
                         if txt:
                             quote_parts.append(txt)
                 else:
-                    nr = _norm_rect(annot.rect, pg_rect)
+                    nr = _norm_rect(annot.rect * rot_mat, pg_rect)
                     if nr:
                         norm_rects.append(nr)
                     if atype in (8, 9, 10, 11):

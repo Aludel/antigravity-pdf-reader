@@ -57,13 +57,8 @@ book.save(sys.argv[1])
   }
   const status = () => page.locator('#kg-action-status').innerText();
   const node = name => page.getByRole('button', { name, exact: true });
-  const arm = kind => page.locator('.kg-action-' + kind);
   const idle = () => page.waitForFunction(() => document.querySelector('#knowledge-map[open]')?.dataset.action === undefined);
   const active = kind => page.waitForFunction(kind => document.querySelector('#knowledge-map[open]')?.dataset.action === kind, kind);
-  const more = async kind => {
-    await page.click('.kg-more-tools > summary');
-    await arm(kind).click();
-  };
   const saved = async (op, trigger) => {
     const received = page.waitForResponse(r => r.url().endsWith('/api/knowledge') && r.request().postDataJSON().op === op);
     await trigger();
@@ -76,75 +71,68 @@ book.save(sys.argv[1])
   await node('Matrix').waitFor();
   assert.equal(await page.locator('.kg-node[aria-pressed=true]').count(), 0, 'a fresh map does not preselect a card');
   assert.equal(await page.locator('.kg-link-form').count(), 0, 'no link form until requested');
-  await arm('learn').press('Enter');
-  await active('learn');
-  assert.equal(await node('Vector').getAttribute('data-action-target'), '');
-  await saved('learn', () => node('Vector').press('Space'));
+
+  // Card-direct button-centric progress flow: select a card -> 1-click Learn / Review.
+  await node('Vector').press('Enter');
+  await page.locator('.kg-card-learn').waitFor();
+  // Cards with page > 0 always expose a direct Jump button even without a quote.
+  assert.equal(await page.locator('.kg-card-jump').isVisible(), true);
+  await saved('learn', () => page.locator('.kg-card-learn').press('Space'));
   assert.match(await status(), /Marked as learned: Vector/);
-  await idle();
-  await node('Matrix').click();
-  await arm('review').click();
-  await active('review');
-  assert.equal(await node('Matrix').getAttribute('aria-disabled'), 'true');
-  await saved('review', () => node('Vector').click());
-  assert.equal(await stage('Matrix'), 0, 'an earlier selection is not the action target');
+  assert.equal(await stage('Vector'), 1);
+  assert.equal(await stage('Matrix'), 0);
+
+  // Stage button automatically advances to Review for stage-1 card.
+  await page.locator('.kg-card-review').waitFor();
+  await saved('review', () => page.locator('.kg-card-review').click());
   assert.equal(await stage('Vector'), 2);
-  await arm('review').click();
-  assert.match(await status(), /Mark a card as learned/);
   assert.equal((await read()).nodes.find(n => n.name === 'Vector').mentions, 0);
+  await page.locator('.kg-card-mention').waitFor();
 
-  await arm('learn').click();
-  await active('learn');
-  await page.keyboard.press('Escape');
-  await idle();
-  assert.equal(await page.locator('#knowledge-map[open]').isVisible(), true);
-  assert.equal(await arm('learn').evaluate(button => button === document.activeElement), true);
+  // Selecting another unstudied card shows Learn (not Review) and never mutates state on click.
   await node('Linear map').click();
-  assert.equal(await stage('Linear map'), 0, 'an idle card click never applies an earlier action');
+  await page.locator('.kg-card-learn').waitFor();
+  assert.equal(await page.locator('.kg-card-review').count(), 0);
+  assert.equal(await stage('Linear map'), 0, 'browsing a card never mutates its stage');
 
-  await arm('edit').click();
+  // Direct card edit + Escape cancellation restores focus to Edit button without saving.
   await node('Vector').click();
+  await page.locator('.kg-card-edit').click();
   const title = page.locator('.kg-edit-form [name=name]');
   assert.equal(await title.inputValue(), 'Vector');
   await title.fill('Discard this');
   await page.keyboard.press('Escape');
-  await node('Vector').waitFor();
+  await page.locator('.kg-card-edit').waitFor();
   assert.equal(await page.locator('.kg-edit-form').count(), 0);
-  assert.equal(await arm('edit').evaluate(button => button === document.activeElement), true);
+  assert.equal(await page.locator('.kg-card-edit').evaluate(btn => btn === document.activeElement), true);
+  assert.equal((await read()).nodes.find(n => n.name === 'Vector').name, 'Vector');
 
-  // Link asks for a line first, even with a card already selected. Keyboard
-  // users are taken to the relation palette, and Escape never writes anything.
-  await arm('link').press('Enter');
-  const types = page.locator('.kg-relation-picker');
-  await types.waitFor();
-  assert.equal(await arm('link').getAttribute('aria-expanded'), 'true');
+  // Topbar Link when a card is selected opens the link editor directly; Escape cancels cleanly.
+  await node('Matrix').click();
+  await page.locator('.kg-card-link').click();
+  const link = page.locator('.kg-link-preview');
+  await link.waitFor();
+  const types = link.locator('.kg-relation-picker');
   const pick = relation => types.locator(`[data-relation="${relation}"]`);
   assert.deepEqual(await types.locator('button').evaluateAll(buttons => buttons.map(b => b.dataset.relation)),
     ['requires', 'applies', 'related', 'contrasts']);
-  assert.equal(await pick('requires').evaluate(b => b === document.activeElement), true);
   for (const relation of ['requires', 'applies']) assert.equal(await pick(relation).locator('.kg-relation-arrow').count(), 1);
   for (const relation of ['related', 'contrasts']) assert.equal(await pick(relation).locator('.kg-relation-arrow').count(), 0);
-  assert.equal(await page.locator('.kg-graph').evaluate(g => g.inert), true);
-  assert.equal(await page.locator('.kg-link-preview').count(), 0);
-  await page.keyboard.press('Escape');
-  await idle();
-  assert.equal(await arm('link').evaluate(b => b === document.activeElement), true);
-  assert.equal((await read()).edges.length, 0);
-
-  await arm('link').click();
-  await pick('applies').press('Enter');
-  await types.waitFor({ state: 'hidden' });
-  assert.match(await status(), /Application: choose the starting card/);
-  await node('Matrix').press('Enter');
-  const link = page.locator('.kg-link-preview');
-  await link.waitFor();
-  assert.equal(await link.locator('[name=relation]').inputValue(), 'applies');
   assert.equal(await link.locator('.kg-link').isDisabled(), true);
   assert.equal(await node('Matrix').getAttribute('aria-disabled'), 'true');
-  assert.notEqual(await link.locator('.kg-link-target-picker').getAttribute('open'), null);
+  await page.keyboard.press('Escape');
+  await idle();
+  assert.equal(await link.count(), 0);
+  assert.equal(await page.locator('.kg-card-link').evaluate(b => b === document.activeElement), true);
+  assert.equal((await read()).edges.length, 0);
+
+  // Choose target via canvas click or search filter + relation pill button, never writing before Save.
+  await page.locator('.kg-card-link').click();
+  await link.waitFor();
+  await active('link');
   await node('Vector').click();
-  assert.equal(await link.locator('.kg-link-target-picker').getAttribute('open'), null, 'canvas target collapses secondary inputs');
-  await link.locator('.kg-link-target-picker summary').click();
+  await pick('applies').click();
+  assert.equal(await link.locator('[name=relation]').inputValue(), 'applies');
   const lookup = link.locator('[name=link_search]');
   await lookup.fill('wrong result');
   assert.equal(await link.locator('[name=target] option').count(), 1);
@@ -221,18 +209,21 @@ book.save(sys.argv[1])
   await saved('undo_link', () => page.locator('.kg-link-undo').click());
   assert.equal((await read()).edges.length, 0);
 
-  await more('remove');
+  // Deletion requires explicit confirmation with default focus on Cancel.
   await node('Linear map').click();
+  await page.click('.kg-card-more > summary');
+  await page.click('.kg-card-remove');
   await page.locator('.kg-remove-confirm').waitFor();
   assert.equal(await page.locator('.kg-remove-confirm .kg-ghost-btn').evaluate(b => b === document.activeElement), true);
   assert.equal((await read()).nodes.length, 3, 'deletion waits for explicit confirmation');
   await page.keyboard.press('Escape');
   assert.equal((await read()).nodes.length, 3);
-  await more('remove');
-  await node('Linear map').click();
+  await page.click('.kg-card-more > summary');
+  await page.click('.kg-card-remove');
   await saved('remove', () => page.locator('.kg-remove-confirm .kg-danger-btn').click());
   assert.equal((await read()).nodes.length, 2);
 
+  // Mobile / 390px narrow screen check: zero horizontal overflow and full touch button flow.
   const phone = await book({ viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true });
   await phone.tap('#btn-knowledge');
   const narrow = phone.locator('#knowledge-map[open]');
@@ -247,19 +238,17 @@ book.save(sys.argv[1])
   await narrow.locator('.kg-node').filter({ hasText: 'Orthogonal vectors' }).waitFor();
   assert.equal((await read()).nodes.find(n => n.name === 'Orthogonal vectors').page, 1);
   assert.ok(await narrow.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'no horizontal overflow on a phone');
-  await narrow.locator('.kg-action-learn').tap();
-  await narrow.locator('.kg-node').filter({ hasText: 'Orthogonal vectors' }).tap();
+  await narrow.locator('.kg-card-learn').tap();
   await narrow.locator('.kg-node[data-stage="1"]').filter({ hasText: 'Orthogonal vectors' }).waitFor();
   assert.equal(await stage('Orthogonal vectors'), 1);
-  await narrow.locator('.kg-action-link').tap();
-  const phoneTypes = narrow.locator('.kg-relation-picker');
-  assert.equal(await phoneTypes.isVisible(), true);
-  assert.ok(await narrow.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-  await phoneTypes.locator('[data-relation=contrasts]').tap();
-  await narrow.locator('.kg-node').filter({ hasText: 'Orthogonal vectors' }).tap();
-  await narrow.locator('.kg-node').filter({ hasText: /^Matrix$/ }).tap();
+  await narrow.locator('.kg-card-link').tap();
   const phoneLink = narrow.locator('.kg-link-preview');
   await phoneLink.waitFor();
+  const phoneTypes = phoneLink.locator('.kg-relation-picker');
+  assert.equal(await phoneTypes.isVisible(), true);
+  assert.ok(await narrow.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await narrow.locator('.kg-node').filter({ hasText: /^Matrix$/ }).tap();
+  await phoneTypes.locator('[data-relation=contrasts]').tap();
   assert.equal(await phoneLink.locator('[name=relation]').inputValue(), 'contrasts');
   assert.equal(await phoneLink.locator('.kg-link-reverse').isVisible(), false);
   assert.equal((await read()).edges.length, 0);
@@ -268,7 +257,7 @@ book.save(sys.argv[1])
   assert.equal((await read()).edges[0].relation, 'contrasts');
   assert.deepEqual(aiRequests, []);
   assert.deepEqual(errors, []);
-  console.log('Manual action-first Knowledge Map browser acceptance passed');
+  console.log('Manual button-centric Knowledge Map browser acceptance passed');
 } finally {
   await browser?.close();
   if (reader?.exitCode === null) {

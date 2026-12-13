@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { extractJsonObject } from './direct-stream.mjs';
 
 const MAX_PAGES = 20;
 const TTL_MS = 30 * 60_000;
@@ -79,7 +80,7 @@ export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiPro
         () => {}, { maxTokens: 1000, applyOutputLimit: true });
       stillAuthorized();
       let proposal;
-      try { proposal = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')).edges; }
+      try { proposal = extractJsonObject(answer).edges; }
       catch { throw new Error('AI returned invalid connection suggestions.'); }
       const edges = await worker.call('knowledge_links', { ...fields, op: 'validate', packet, proposal });
       stillAuthorized();

@@ -481,6 +481,11 @@ def build_status_snapshot_ro(doc: dict[str, Any]) -> dict[str, Any]:
         "reviewed": [],
         "isolated": [],
     }
+    index_status = (
+        pdf_store.read_index_status_ro(doc)
+        if not unregistered
+        else {"indexed": 0, "empty": 0, "failed": 0, "ocr_cached": 0}
+    )
 
     return {
         "doc_id": doc_id,
@@ -497,6 +502,7 @@ def build_status_snapshot_ro(doc: dict[str, Any]) -> dict[str, Any]:
         "notes_markdown_exists": (not unregistered) and md.is_file(),
         "counts": counts,
         "knowledge": kg,
+        "index_status": index_status,
         "project": {
             "initialized": initialized,
             "project_dir": str(pdir),
@@ -531,6 +537,7 @@ def project_summary_ro(doc: dict[str, Any]) -> dict[str, Any]:
         "last_log_at": proj["last_log_at"],
         "session_count": proj["session_count"],
         "knowledge_stats": snap["knowledge"]["stats"],
+        "index_status": snap["index_status"],
     }
 
 

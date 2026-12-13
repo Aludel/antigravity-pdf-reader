@@ -82,7 +82,7 @@ book.save(sys.argv[1])
   assert.equal(await links.filter({has: page.locator('title')}).count(), 2);
   assert.equal(await map.locator('.kg-edge.is-lit').count(), 1);
   assert.equal(await map.locator('.kg-edge.is-lit').getAttribute('data-source'), id(names[0]));
-  await map.locator('.kg-action-edit').hover();
+  await map.locator('.kg-add').hover();
   await map.locator('.kg-graph.kg-has-hover').waitFor({state:'detached'});
   assert.equal(await (await rpc('read')).revision, revision, 'preview made no writes');
 
@@ -92,7 +92,7 @@ book.save(sys.argv[1])
   assert.equal(await label(names[2]).isVisible(), true);
   assert.equal(await label(names[2]).textContent(), names[2]);
   assert.equal(await label(names[1]).isVisible(), false, 'neighbor lights up without revealing its name');
-  await map.locator('.kg-action-edit').hover();
+  await map.locator('.kg-add').hover();
   await label(names[2]).waitFor({state:'hidden'});
   assert.equal(await star(names[2]).getAttribute('title'), null);
 
@@ -108,8 +108,7 @@ book.save(sys.argv[1])
   await page.click('#btn-knowledge');
   await star(names[0]).waitFor();
   assert.equal(await label(names[0]).isVisible(), false, 'preference survives reload');
-  await map.locator('.kg-view-tools > summary').click();
-  await map.getByRole('button',{name:'Switch to route view'}).click();
+  await map.locator('.kg-mode-route').click();
   assert.equal(await label(names[0]).isVisible(), true, 'route cards keep readable names');
   assert.equal((await rpc('read')).revision, revision);
 

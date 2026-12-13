@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import hashlib
 import http.client
+import http.server
 import importlib
 import json
 import os
@@ -36,6 +37,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1450,6 +1452,80 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(self.srv.pdf_open(path, page=3, launch_browser=False)["page"], 2)
         self.assertEqual(self._attr("get_doc")(doc_id)["pages"], 2)
 
+    def test_half_updated_standalone_does_not_replace_legacy_registration(self) -> None:
+        if not self.srv._find_node():
+            self.skipTest("Node.js not installed")
+        legacy_entry = self.base / "old_gateway.mjs"
+        legacy_entry.write_text("""
+import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+writeFileSync(join(process.env.PDF_READER_RUN_DIR, 'standalone.json'), JSON.stringify({ pid: process.pid }));
+setInterval(() => {}, 500);
+""", encoding="utf-8")
+        legacy_reg = self.run_dir / "standalone.json"
+        prior = {"pid": 1234, "port": 18765}
+        self._attr("write_json_atomic")(legacy_reg, prior)
+        with patch.object(self.srv, "READER_ENTRY", legacy_entry):
+            self.assertIsNone(self.srv.ensure_standalone_reader())
+        self.assertEqual(json.loads(legacy_reg.read_text()), prior)
+        self.assertFalse(self._attr("STANDALONE_FILE").exists())
+        self.assertEqual(list(self.run_dir.glob(".reader-bootstrap-*")), [])
+
+    def test_standalone_upgrade_ignores_running_legacy_gateway(self) -> None:
+        if not self.srv._find_node():
+            self.skipTest("Node.js not installed")
+
+        class LegacyGateway(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                body = json.dumps({"ok": True, "mode": "standalone", "pid": os.getpid()}).encode()
+                handler.send_response(200 if handler.path == "/healthz" else 404)
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), LegacyGateway) as retired:
+            thread = threading.Thread(target=retired.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            port = retired.server_port
+            old_url = f"http://127.0.0.1:{port}"
+            fixture = {"port": port, "pid": os.getpid(), "url": old_url}
+            registration = self._attr("STANDALONE_FILE")
+            legacy_reg = self.run_dir / "standalone.json"
+            bookmarks = [self._attr("OPEN_REQUEST_FILE"), self._attr("NAV_REQUEST_FILE")]
+            write = self._attr("write_json_atomic")
+            write(legacy_reg, fixture)
+            # A cached or copied registration cannot upgrade the running process.
+            write(registration, {**fixture, "gateway_protocol": self.srv.READER_PROTOCOL})
+            for file in bookmarks:
+                write(file, {"doc_id": "legacy", "page": 7})
+            try:
+                self.assertFalse(self.srv._is_standalone_alive(fixture))
+                with patch.dict(os.environ, {"PDF_READER_HOST": "standalone", "PDF_READER_PORT": str(port)}):
+                    self.assertIsNone(self.srv.pdf_current(include_capture=False)["reader_url"])
+                    opened = self.srv.pdf_open(str(self.pdf_path), page=2, launch_browser=False)
+                    info = json.loads(registration.read_text())
+                    base = opened["reader_url"].split("?")[0].rstrip("/")
+                    self.assertNotEqual(base, old_url)
+                    self.assertEqual(info["gateway_protocol"], self.srv.READER_PROTOCOL)
+                    self.addCleanup(os.kill, info["pid"], signal.SIGTERM)
+                    self.assertEqual(self.srv.ensure_standalone_reader(), base)
+                    self.assertEqual(self.srv.pdf_current(include_capture=False)["reader_url"], base)
+                    self.assertIn(base, self.srv.pdf_navigate(doc=opened["doc_id"], page=1)["link"])
+                    self.assertEqual(json.loads(self.srv.STANDALONE_OPEN_REQUEST_FILE.read_text())["page"], 2)
+                    self.assertEqual(json.loads(self.srv.STANDALONE_NAV_REQUEST_FILE.read_text())["page"], 1)
+                for file in bookmarks:
+                    self.assertEqual(json.loads(file.read_text()), {"doc_id": "legacy", "page": 7})
+                self.assertEqual(json.loads(legacy_reg.read_text()), fixture)
+                with contextlib.closing(http.client.HTTPConnection(*retired.server_address, timeout=2)) as conn:
+                    conn.request("GET", "/healthz")
+                    self.assertEqual(conn.getresponse().status, 200)
+            finally:
+                retired.shutdown()
+                thread.join(timeout=2)
+
     def test_standalone_origin_and_shared_document_identity(self) -> None:
         url = self.srv.ensure_standalone_reader()
         self.assertTrue(url)
@@ -1573,10 +1649,12 @@ class TestMcpEndToEnd(unittest.TestCase):
 
     def test_rate_limiter_blocks_excess_burst(self) -> None:
         self.srv._rate_bucket[0] = 2.0
-        self.srv.pdf_current()
-        self.srv.pdf_current()
-        with self.assertRaises(self.srv.PdfError):
+        # No automatic refill between calls, even on a contended CI runner.
+        with patch.object(self.srv.time, "monotonic", return_value=self.srv._rate_bucket[1]):
             self.srv.pdf_current()
+            self.srv.pdf_current()
+            with self.assertRaises(self.srv.PdfError):
+                self.srv.pdf_current()
 
     def test_book_project_auto_init_live_status_memory_and_security(self) -> None:
         # 1. Opening / registering a PDF auto-initializes its deterministic book project workspace.
@@ -3253,9 +3331,10 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             previous = rpc("book_index", dict(params, op="status"))["job"]
             job = rpc("book_index", dict(params, op="start", first=page, last=page,
                       token=previous.get("token"), next_page=previous.get("next_page")))["job"]
-            tokens.append(job["token"])
             with patch.object(pdf_index, "_read_page", return_value=(f"Only page {page}", "text")):
-                rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+                completed = rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+            self.assertNotEqual(job["token"], completed["job"]["token"])
+            tokens.append(completed["job"]["token"])
         for mode in ("direct", "host"):
             for bounds in ({}, {"first": 2, "last": 2}):
                 for confirmation in ({}, {"index_token": None}, {"index_token": ""}, {"index_token": tokens[0]}):
@@ -3290,7 +3369,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             run("start", mode="host")
         job = rpc("book_index", dict(params, op="start", first=1, last=1))["job"]
         with patch.object(pdf_index, "_read_page", return_value=("Alpha is a vector. " + "x"*13000 + " Beta uses Alpha.", "text")):
-            rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
+            completed = rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
+        self.assertNotEqual(job["token"], completed["job"]["token"])
+        job = completed["job"]
         token = run("start", mode="host", index_token=job["token"])["token"]
         batch = self.srv.pdf_graph_batch
         with self.assertRaisesRegex(self.db.PdfError, "channel"):
@@ -5062,6 +5143,231 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertFalse(self.store.create_markdown(md, "v2 content"))
         self.assertEqual(md.read_text("utf-8"), "v1 content")
         self.assertEqual(list(self.notes_dir.glob(".pdf-reader-*")), [])
+
+    def test_rotated_page_native_annots_use_visual_normalized_rects(self) -> None:
+        import pymupdf
+        import pdf_layout
+
+        rot_pdf = self.root / "rotated90.pdf"
+        with pymupdf.open() as d:
+            pg = d.new_page(width=400, height=600)
+            pg.insert_text((60, 80), "Rotated highlight target")
+            pg.set_rotation(90)
+            quads = pg.search_for("Rotated highlight target")
+            self.assertTrue(quads)
+            pg.add_highlight_annot(quads[0])
+            d.save(rot_pdf)
+        annots = pdf_layout.read_native_annots(str(rot_pdf))
+        self.assertEqual(len(annots), 1)
+        self.assertIn("Rotated", annots[0]["quote"])
+        with pymupdf.open(rot_pdf) as d:
+            pg = d[0]
+            verts = next(pg.annots()).vertices
+            vis_rect = pymupdf.Quad(verts[:4]).rect * pg.rotation_matrix
+            expected = [
+                round(vis_rect.x0 / pg.rect.width, 4),
+                round(vis_rect.y0 / pg.rect.height, 4),
+                round((vis_rect.x1 - vis_rect.x0) / pg.rect.width, 4),
+                round((vis_rect.y1 - vis_rect.y0) / pg.rect.height, 4),
+            ]
+        self.assertEqual(annots[0]["rects"][0], expected)
+
+    def test_single_selection_exact_anchor_page_and_unclaimed_direct_task_fail(self) -> None:
+        did = self.doc_a["id"]
+        fp = self.doc_a["fp"]
+        sel = {"page": 1, "kind": "selection", "quote": "Alpha"}
+        # Create a single-selection MCP task anchored to page 1.
+        t1 = self.store.ai_task_create(
+            did, execution_mode="mcp", prompt="Explain", requested_fp=fp,
+            idempotency_key="tk_" + "1" * 32, single_selection=sel, stage_capture=lambda: None,
+        )["task"]
+        # Passing the exact matching anchor_page (page=1) should succeed while keeping anchor intact.
+        res = self.srv.pdf_add_note(page=1, comment="Explanation", source_task_id=t1["id"])
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["page"], 1)
+
+        # Mismatched page or passing quote/bbox on single_selection must still be rejected.
+        t2 = self.store.ai_task_create(
+            did, execution_mode="mcp", prompt="Explain 2", requested_fp=fp,
+            idempotency_key="tk_" + "2" * 32, single_selection=sel, stage_capture=lambda: None,
+        )["task"]
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(page=1, quote="Tampered", comment="Bad", source_task_id=t2["id"])
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(page=1, bbox=[0.1, 0.1, 0.2, 0.2], comment="Bad", source_task_id=t2["id"])
+
+        # Unclaimed queued direct task (owner_id=None) can be failed by gateway with non-empty owner_id.
+        td = self.store.ai_task_create(
+            did, execution_mode="direct", prompt="Direct fail before claim", requested_fp=fp,
+            idempotency_key="tk_" + "3" * 32, single_selection=sel, single_destination="dest",
+            reader_view_id="rv_" + "a" * 32, owner_id=None, stage_capture=lambda: None,
+        )["task"]
+        self.assertIsNone(td.get("owner_id"))
+        failed = self.store.ai_task_fail(td["id"], owner_id="gw-1234", error_msg="provider offline")
+        self.assertEqual(failed["task"]["status"], "error")
+        self.assertEqual(failed["task"]["error_msg"], "provider offline")
+
+    def test_pdf_current_image_index_and_oversized_live_capture_warning(self) -> None:
+        did = self.doc_a["id"]
+        a1 = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]
+        a2 = self.store.tray_add(did, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]
+        ho = self.store.tray_handoff(did, prompt="Compare both", tray_ids=[a1["id"], a2["id"]])
+        snap_items = ho["task"]["snapshot"]["tray_items"]
+        self.assertTrue(all(it.get("image_sha256") for it in snap_items))
+
+        res = self.srv.pdf_current(handoff_id=ho["handoff_id"], image_index=2)
+        if self.srv.Image is not None:
+            self.assertIsInstance(res, list)
+            self.assertEqual(len(res), 2)
+            payload = json.loads(res[0])
+        else:
+            payload = res
+        self.assertEqual(payload["returned_image_index"], 2)
+        self.assertEqual([it.get("image_index") for it in payload["capture_tray"]], [1, 2])
+        with self.assertRaisesRegex(self.store.PdfError, "out of range"):
+            self.srv.pdf_current(handoff_id=ho["handoff_id"], image_index=3)
+
+        # Live oversized capture (>12 MiB) emits capture_warning instead of silent drop.
+        cap_file = self.store.CONTEXT_CAPTURE_FILE
+        cap_file.parent.mkdir(parents=True, exist_ok=True)
+        with cap_file.open("wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\n")
+            f.truncate(12 * 1024 * 1024 + 16)
+        self.store.write_json_atomic(
+            self.store.STATE_FILE,
+            {
+                "doc_id": did,
+                "page": 1,
+                "active_context": {
+                    "kind": "area",
+                    "page": 1,
+                    "capture_path": str(cap_file),
+                    "updated_at": self.store.local_iso(),
+                },
+                "updated_at": self.store.local_iso(),
+            },
+        )
+        live = self.srv.pdf_current(include_capture=True)
+        live_payload = json.loads(live[0]) if isinstance(live, list) else live
+        self.assertIn("capture_warning", live_payload)
+        self.assertIn("12 MiB", live_payload["capture_warning"])
+
+    def test_markdown_ai_note_cross_minute_draft_and_custom_export_image_paths(self) -> None:
+        from datetime import datetime, timezone
+
+        did = self.doc_a["id"]
+        # Save an ai_note with multi-line Markdown block and capture PNG.
+        added = self.store.upsert_item(
+            did,
+            {
+                "page": 1,
+                "kind": "ai_note",
+                "quote": "Source quote",
+                "comment": "### Key Idea\n- bullet 1\n- bullet 2",
+            },
+            image_base64=self.TINY_PNG_B64,
+        )
+        rendered = "\n".join(self.store.render_item(added))
+        self.assertIn("- 🤖 **AI Note**:\n\n  ### Key Idea", rendered)
+        self.assertIn("\n\n  ![AI capture](", rendered)
+
+        # Cross-minute tick between draft save and render must not cause md_hash_mismatch.
+        ticks = iter([
+            datetime(2026, 6, 1, 10, 0, 59, tzinfo=timezone.utc),
+            datetime(2026, 6, 1, 10, 1, 0, tzinfo=timezone.utc),
+            datetime(2026, 6, 1, 10, 1, 1, tzinfo=timezone.utc),
+        ])
+        original = self.store.markdown_path(self.doc_a)
+        original.write_text(self.store.render_markdown(self.doc_a, [], "old"), "utf-8")
+        r0 = self.store.notes_my_read(did)
+        with patch.object(self.store, "local_now", side_effect=lambda: next(ticks)):
+            w = self.store.notes_my_write(did, "cross minute note", r0["my_notes_version"], r0["draft_version"])
+        self.assertTrue(w["ok"])
+        r1 = self.store.notes_my_read(did)
+        original.write_text(r1["proposed_md"], "utf-8")
+        confirmed = self.store.notes_my_confirm(did, r1["draft_version"], r1["proposed_hash"])
+        self.assertTrue(confirmed["ok"])
+
+        # Custom output_path Markdown export rewrites .pdfnotes/captures/ relative to output dir.
+        custom_out = self.root / "exports" / "nested" / "custom_notes.md"
+        exp = self.srv.pdf_export_notes(doc=did, format="markdown", output_path=str(custom_out), open_in="none")
+        self.assertTrue(exp["ok"])
+        exported_md = custom_out.read_text("utf-8")
+        self.assertNotIn("(.pdfnotes/captures/", exported_md)
+        import re
+        m = re.search(r"!\[AI capture\]\(([^)]+)\)", exported_md)
+        self.assertIsNotNone(m)
+        resolved_img = (custom_out.parent / m.group(1)).resolve()
+        self.assertEqual(resolved_img, (self.notes_dir / added["image"]).resolve())
+
+    def test_index_diagnostics_direct_ocr_project_status_and_graph_cycle_preview(self) -> None:
+        import pymupdf
+        import pdf_graph
+        import pdf_ocr_mac
+        import pdf_project
+
+        gpdf = self.root / "graph_diag.pdf"
+        with pymupdf.open() as d:
+            pg = d.new_page()
+            pg.insert_text((50, 60), "Gradient descent optimizes differentiable objectives step by step.")
+            d.save(gpdf)
+        doc = self.store.register_doc(str(gpdf))
+        did = doc["id"]
+        fp = doc["fp"]
+
+        # project_summary_ro includes index_status purely read-only before indexing.
+        summary0 = pdf_project.project_summary_ro(doc)
+        self.assertIn("index_status", summary0)
+        self.assertEqual(summary0["index_status"]["indexed"], 0)
+
+        # Direct OCR works on an unindexed page and creates index_pages row.
+        fake_ocr = {"pages": {1: {"text": "Recognized scan text", "blocks": []}}, "cached_skipped": []}
+        with patch.object(pdf_ocr_mac, "ocr_pages", return_value=fake_ocr):
+            res_ocr = self.store._dispatch_rpc("book_index", {"doc": did, "fp": fp, "op": "ocr", "page": 1})
+        self.assertTrue(res_ocr["ok"])
+        self.assertTrue(res_ocr["recognized"])
+
+        st = self.store._dispatch_rpc("book_index", {"doc": did, "fp": fp, "op": "status"})
+        for key in ("empty", "low_text", "low_text_pages", "ocr_done", "ranges"):
+            self.assertIn(key, st)
+        self.assertEqual(st["indexed"], 1)
+
+        # OCR-first creates a readable, confirmed cursor. No re-index is needed.
+        self.assertEqual(st["job"]["status"], "done")
+        gstart = pdf_graph.reader(doc, {"op": "start", "mode": "host",
+                                      "index_token": st["job"]["token"], "index_scope": st["index_scope"]})
+        token = gstart["token"]
+        b0 = pdf_graph.batch(token)
+        sample_quote = b0["pages"][0]["text"][:20]
+        # Submit two concepts A -> B in extract, then finish review.
+        b1 = pdf_graph.batch(token, step=b0["step"], proposal={
+            "nodes": [
+                {"name": "Concept A", "origin": "concept", "page": 1, "quote": sample_quote, "summary": "A"},
+                {"name": "Concept B", "origin": "concept", "page": 1, "quote": sample_quote, "summary": "B"},
+            ],
+            "edges": [
+                {"source": "Concept A", "target": "Concept B", "relation": "requires", "weight": 3,
+                 "page": 1, "quote": sample_quote, "reason": "A before B"},
+            ],
+        })
+        if b1["phase"] == "review":
+            b2 = pdf_graph.batch(token, step=b1["step"], proposal={"nodes": [], "edges": []})
+            self.assertEqual(b2["phase"], "done")
+
+        # Now save reverse edge B -> A into knowledge map so staged A -> B would cycle.
+        nA = self.store._dispatch_rpc("knowledge", {"doc": did, "fp": fp, "op": "add", "revision": 0,
+            "page": 1, "name": "Concept A", "origin": "concept", "quote": sample_quote})
+        nB = self.store._dispatch_rpc("knowledge", {"doc": did, "fp": fp, "op": "add", "revision": nA["revision"],
+            "page": 1, "name": "Concept B", "origin": "concept", "quote": sample_quote})
+        self.store._dispatch_rpc("knowledge", {"doc": did, "fp": fp, "op": "link", "revision": nB["revision"],
+            "source": nB["selected"], "target": nA["selected"], "relation": "requires", "weight": 3, "reason": "B before A"})
+
+        gst = pdf_graph.reader(doc, {"op": "status"})
+        self.assertEqual(gst["nodes_count"], 2)
+        self.assertEqual(gst["edges_count"], 1)
+        self.assertIn("review_done", gst)
+        self.assertIn("review_total", gst)
+        self.assertTrue(gst["edges"][0].get("would_cycle"))
 
 
 if __name__ == "__main__":
