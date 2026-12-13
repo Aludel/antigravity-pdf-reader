@@ -103,6 +103,8 @@ Opening or importing any PDF automatically provisions a dedicated workspace at `
 > **Release vs. Source Version**
 > Prebuilt **v2.0.0** packages (`.mcpb` / `.zip` on [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)) include **14 MCP tools** and predate the multi-capture tray, host annotation tasks, SQLite store, offline KaTeX, split notes, and knowledge map. The **current source** documented here provides **18 MCP tools**. Install the reader and MCP server from the same revision, and back up `~/Documents/PDF Notes` (including `.pdfnotes/`) before switching builds across SQLite schema versions (`TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py)).
 
+**Upgrading the standalone reader:** Save edits and finish or cancel tasks in old browser tabs before updating. Reopen the PDF through your updated agent rather than reusing a bookmarked localhost URL. A compatible reader may use a new port while an older one is still running; the update does not terminate that process or delete notes. Without a connected host, run `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'` (use `python3 server/mcp_server.py` in a source checkout).
+
 ### Prerequisites
 
 - **Node.js >= 18** (zero third-party npm packages — no `npm install` required)

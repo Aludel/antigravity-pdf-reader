@@ -774,6 +774,8 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .menu-item.missing { opacity: 0.5; }
 .menu-item.checked::after { content: "✓"; position: absolute; right: 12px; color: var(--ag-accent); font-weight: 700; }
 .more-menu .menu-item { position: relative; padding-right: 26px; }
+.more-menu .compact-history { display: none; }
+.app.ultra-compact .more-menu .compact-history { display: flex; min-height: 36px; justify-content: center; }
 .menu-sep { height: 1px; margin: 5px 4px; background: var(--ag-border); }
 .menu-tip { padding: 4px 8px; font-size: 11px; color: var(--ag-fg-muted); line-height: 1.4; }
 .menu-empty { padding: 8px; color: var(--ag-fg-muted); font-size: 12px; }

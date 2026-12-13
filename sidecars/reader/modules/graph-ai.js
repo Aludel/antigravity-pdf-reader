@@ -181,6 +181,7 @@ export function graphPanel(ctx) {
   const current = () => active() && panel.isConnected;
   const call = (op, fields = {}) => apiPost('/api/graph/run', { doc: doc.id, fp: doc.fp, op, ...fields });
   let busy = false, stop = false, needsRefresh = false, pollTimer = null, configFetched = false;
+  let phase = null, hostPending = false;
 
   function clearPoll() {
     if (pollTimer) {
@@ -197,8 +198,16 @@ export function graphPanel(ctx) {
 
   const stopConfigListen = on('state:ai-config', () => {
     if (!current()) { stopConfigListen(); return; }
-    if (panel.open && !busy) void runLoad();
+    if (panel.open && !busy && phase !== 'done') void runLoad();
   });
+
+  function schedulePoll() {
+    if (pollTimer || !hostPending || busy || !current() || !panel.open) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (current() && panel.open && !busy) void runLoad();
+    }, 3000);
+  }
 
   function action(title, fn, cls) {
     return button(title, async () => {
@@ -208,13 +217,13 @@ export function graphPanel(ctx) {
       controls.inert = true;
       preview.querySelector('.kg-graph-footer')?.setAttribute('inert', '');
       try { await fn(); }
-      catch (err) {
-        status.textContent = err.message;
-        controls.replaceChildren(refresh);
-      } finally {
+      catch (err) { showError(err); }
+      finally {
         busy = false;
         controls.inert = false;
         preview.querySelector('.kg-graph-footer')?.removeAttribute('inert');
+        // Cancellation leaves the current job intact; restart its stopped poll.
+        schedulePoll();
       }
     }, cls);
   }
@@ -270,17 +279,27 @@ export function graphPanel(ctx) {
     }
   }
 
+  function showError(err) {
+    if (!current()) return;
+    hostPending = false;
+    phase = null;
+    status.textContent = err.message;
+    if (ctx.refreshIndex && err.message === 'Index job changed in another window. Refresh the index.') {
+      // A status-only refresh would keep the same stale consent snapshot.
+      controls.replaceChildren(button(tr('Refresh local index', '刷新本地索引'), ctx.refreshIndex, 'kg-refresh-index'));
+    } else {
+      controls.replaceChildren(refresh);
+    }
+  }
+
   async function runLoad() {
     if (busy || !current()) return;
     busy = true;
     try { await load(); }
-    catch (err) {
-      if (current()) {
-        status.textContent = err.message;
-        controls.replaceChildren(refresh);
-      }
-    } finally {
+    catch (err) { showError(err); }
+    finally {
       busy = false;
+      schedulePoll();
     }
   }
 
@@ -296,6 +315,8 @@ export function graphPanel(ctx) {
     }
     const job = await call('status');
     if (!current()) return;
+    phase = job.phase;
+    hostPending = !job.stale && job.mode === 'host' && !['idle', 'done'].includes(phase);
     controls.replaceChildren();
     preview.replaceChildren();
     preview.onchange = null;
@@ -346,15 +367,21 @@ export function graphPanel(ctx) {
       scope.append(latest);
     }
     scope.append(all);
-    const rangeFields = () => !idle ? {} : {
-      index_token: state.job.token,
-      ...(scope.value === 'latest' ? { first: state.job.first_page, last: state.job.last_page } : {}),
-    };
     const pageList = el('small', 'kg-share-pages');
+    let shownScope;
     const showPages = () => {
-      const chosen = scope.value === 'latest' ? ranges.map(([a, b]) =>
+      const latest = scope.value === 'latest';
+      const chosen = latest ? ranges.map(([a, b]) =>
         [Math.max(a, state.job.first_page), Math.min(b, state.job.last_page)]).filter(([a, b]) => a <= b) : ranges;
-      pageList.textContent = tr('Authorized indexed pages: ', '授权读取索引页码：') + (describe(chosen) || '—');
+      shownScope = {
+        fields: idle ? {
+          index_token: state.job.token,
+          index_scope: state.index_scope,
+          ...(latest ? { first: state.job.first_page, last: state.job.last_page } : {}),
+        } : {},
+        label: tr('Authorized indexed pages: ', '授权读取索引页码：') + (describe(chosen) || '—'),
+      };
+      pageList.textContent = shownScope.label;
     };
     scope.onchange = showPages;
     showPages();
@@ -375,11 +402,13 @@ export function graphPanel(ctx) {
           '宿主 Agent 通过令牌在 24 小时内分批读取已索引文字和缓存 OCR，仅暂存知识点、书外补充与关系建议。续做会替换旧令牌。')));
         const chat = window.sidecar?.conversationId;
         async function handoff(send) {
+          // Hold the exact range and content revision shown at confirmation.
+          const approved = shownScope;
           const dest = send ? chat : tr('clipboard', '剪贴板');
           if (!await confirmAction(tr(`Share an indexed-page access token for ${doc.name} with ${dest}?`,
-            `确认向 ${dest} 提供《${doc.name}》的索引访问令牌？`) + '\n' + pageList.textContent)) return;
+            `确认向 ${dest} 提供《${doc.name}》的索引访问令牌？`) + '\n' + approved.label)) return;
           if (send && window.sidecar?.conversationId !== chat) throw new Error(tr('Conversation changed', '会话已变化'));
-          const { token } = await call('start', { mode: 'host', run: job.run, ...rangeFields() });
+          const { token } = await call('start', { mode: 'host', run: job.run, ...approved.fields });
           const valid = () => current() && (!send || window.sidecar?.conversationId === chat);
           if (!valid()) throw new Error(tr('Conversation changed', '会话已变化，请刷新进度'));
           const text = tr(
@@ -403,11 +432,11 @@ export function graphPanel(ctx) {
           `直连 ${recipient}（${model}），分批发送上述页码的文字、缓存 OCR 和生成的名称，可能计费。`)));
         controls.append(action(idle ? tr('Confirm and generate', '确认直连生成') : tr('Resume with this provider', '确认直连续做'), async () => {
           stop = false;
-          const { token } = await call('start', { mode: 'direct', run: job.run, ...rangeFields() });
+          const { token } = await call('start', { mode: 'direct', run: job.run, ...shownScope.fields });
           const pause = button(tr('Pause after batch', '本批后暂停'), () => { stop = true; pause.disabled = true; }, 'kg-ai-pause');
           preview.replaceChildren(pause);
           try {
-            while (current() && !stop) {
+            while (current() && panel.open && !stop) {
               const next = await apiPost('/api/ai/graph', { token, recipient, provider, model });
               if (!current()) break;
               updateMeter(next);
@@ -418,7 +447,7 @@ export function graphPanel(ctx) {
                 + formatStagedCounts(next);
             }
           } finally { pause.remove(); }
-          if (current()) await load();
+          if (current() && panel.open) await load();
           else needsRefresh = true;
         }, 'kg-generate'));
       }
@@ -428,35 +457,24 @@ export function graphPanel(ctx) {
       const footBtns = el('div', 'kg-btn-row');
       footBtns.append(refresh, discard);
       controls.append(footBtns);
-      // Auto-poll host agent runs every 3s while panel is open so users see live progress without manual clicking.
-      if (job.mode === 'host' && panel.open) {
+      if (hostPending) {
         controls.append(el('small', 'kg-auto-poll-hint', tr('Auto-checking progress every 3s…', '每 3 秒自动刷新进度…')));
-        pollTimer = setTimeout(() => {
-          pollTimer = null;
-          if (current() && panel.open && !busy) void runLoad();
-        }, 3000);
       }
     }
   }
 
   panel.ontoggle = () => {
     if (!panel.open) {
+      stop = true;
       clearPoll();
       return;
     }
-    if (!busy && (!controls.childElementCount || needsRefresh)) {
-      controls.append(refresh);
-      refresh.click();
-    }
+    // Reopening a finished preview must retain the user's checked items.
+    if (phase === null || hostPending || needsRefresh) void runLoad();
   };
   if (autoOpen) {
     panel.open = true;
-    queueMicrotask(() => {
-      if (current() && panel.open && !busy && !controls.childElementCount) {
-        controls.append(refresh);
-        refresh.click();
-      }
-    });
+    queueMicrotask(() => { if (panel.open && phase === null) void runLoad(); });
   }
   return panel;
 }

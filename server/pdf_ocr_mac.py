@@ -239,7 +239,9 @@ def ocr_pages(
     for pno in pages:
         if not force:
             cached = pdf_store.read_ocr_cache_page_with_lang(doc["id"], pno, fp=fp)
-            if cached.get("cached") and cached.get("lang") == clean_lang:
+            # A cached no-text attempt is not a successful recognition.
+            # Keep manual Retry and subsequent MCP OCR able to run again.
+            if cached.get("cached") and cached.get("lang") == clean_lang and cached["text"].strip():
                 results[pno] = {
                     "text": cached["text"],
                     "blocks": cached["blocks"],
@@ -278,7 +280,7 @@ def ocr_pages(
     if new_results:
         cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, new_results)
     else:
-        cache_path = pdf_store.ocr_cache_file(doc["id"])
+        cache_path = pdf_store.retry_ocr_mirror(doc["id"])
 
     return {
         "cache_path": str(cache_path),

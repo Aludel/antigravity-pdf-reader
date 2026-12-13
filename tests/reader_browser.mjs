@@ -74,6 +74,17 @@ other.save(sys.argv[3])
   const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+  // Updated assets may be served by a gateway that was already running.
+  const obsolete = await context.newPage();
+  const obsoleteRequests = [];
+  obsolete.on('request', r => obsoleteRequests.push(new URL(r.url()).pathname));
+  await obsolete.route('**/api/health', r => r.fulfill({ json: { ok: true, mode: 'standalone' } }));
+  await obsolete.goto(url + '/?file=' + encodeURIComponent(pdf));
+  await obsolete.getByText(/older reader|旧版阅读器/).waitFor();
+  assert.ok(obsoleteRequests.includes('/api/health'));
+  assert.ok(obsoleteRequests.every(p => p !== '/app.js' && !p.startsWith('/modules/')
+    && p !== '/api/ai/config' && p !== '/api/state'));
+  await obsolete.close();
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -325,6 +336,12 @@ with pymupdf.open(sys.argv[1]) as doc:
   const unavailableMode = route => route.abort();
   const oldRevision = 'remembered-from-an-older-reader';
   for (const marker of [oldRevision, null]) {
+    // Block both upgrade paths before seeding the old version’s grant. The
+    // immediate report clears any debounce and queues behind all earlier
+    // state writes, so a late online report cannot revoke the fixture.
+    await page.route('**/api/annotation-mode', unavailableMode);
+    await page.route('**/api/state', unavailableMode);
+    assert.equal(await page.evaluate(() => window.__pdfReaderBridge.reportState({ immediate: true })), false);
     writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
       ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
       annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
@@ -333,10 +350,6 @@ with pymupdf.open(sys.argv[1]) as doc:
       if (value) localStorage.setItem('pdf-reader-annotation-mode', value);
       else localStorage.removeItem('pdf-reader-annotation-mode');
     }, marker);
-    // Neither a grant lookup nor the upgrade state publication can be
-    // acknowledged offline, whether or not local storage knows the grant.
-    await page.route('**/api/annotation-mode', unavailableMode);
-    await page.route('**/api/state', unavailableMode);
     await page.reload();
     await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
     await page.waitForSelector('#legacy-annotation-status:visible');
@@ -688,7 +701,7 @@ print(register_doc(sys.argv[1])['id'])
   assert.match(directTask.id, /^tk_/);
   let navSequence = Date.now();
   function requestOpen(id) {
-    const path = join(root, 'run', 'open_request.json');
+    const path = join(root, 'run', 'open_request-standalone-v1.json');
     writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
     renameSync(path + '.next', path);
   }
@@ -1313,13 +1326,20 @@ with pymupdf.open() as doc:
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
   if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
   await page.click('.kg-focus-exit');
+  const indexStatus = page.waitForResponse(r => r.url().endsWith('/api/book-index')
+    && r.request().postDataJSON()?.op === 'status');
+  const indexPages = page.waitForRequest(r => r.url().endsWith('/api/book-index')
+    && r.postDataJSON()?.op === 'pages');
   await initialize();
+  const indexSnapshot = await (await indexStatus).json();
+  assert.match(indexSnapshot.index_scope, /^[a-f0-9]{64}$/);
+  assert.equal((await indexPages).postDataJSON().index_scope, indexSnapshot.index_scope);
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
   // Step 2 AI map panel opens automatically on Initialize PDF.
   if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
-  // Pause after a committed model batch, then resume without paying for it twice.
+  // Folding the panel stops at the current committed model batch.
   const batches = [];
   let finalPhase = '';
   let releaseGraph;
@@ -1332,11 +1352,18 @@ with pymupdf.open() as doc:
     if (batches.length === 1) releaseGraph(() => route.fulfill({ response }));
     else await route.fulfill({ response });
   });
+  const firstGraphStart = page.waitForRequest(r => r.url().endsWith('/api/graph/run')
+    && r.postDataJSON()?.op === 'start');
   await page.click('.kg-generate');
+  assert.equal((await firstGraphStart).postDataJSON().index_scope, indexSnapshot.index_scope);
   const release = await Promise.race([firstGraph, new Promise((_, reject) =>
     setTimeout(() => reject(new Error('No AI graph batch')), 8000).unref())]);
-  await page.click('.kg-ai-pause');
+  await page.click('.kg-ai > summary');
+  assert.equal(await page.locator('.kg-ai').getAttribute('open'), null);
   await release();
+  await page.waitForSelector('.kg-ai-pause', { state: 'detached' });
+  assert.deepEqual(batches, [1], 'folding must not send or charge for the next batch');
+  await page.click('.kg-ai > summary');
   await page.waitForSelector('.kg-progress');
   await page.click('.kg-generate');
   await page.waitForSelector('.kg-accept-graph');
@@ -1350,6 +1377,9 @@ with pymupdf.open() as doc:
   assert.ok(await page.isDisabled('.kg-accept-graph'));
   await page.click('.kg-select-all');
   await page.locator('.kg-ai label input').first().uncheck();
+  await page.click('.kg-ai > summary');
+  await page.click('.kg-ai > summary');
+  assert.equal(await page.locator('.kg-ai label input').first().isChecked(), false);
   assert.ok(await page.locator('.kg-ai label input').last().isDisabled());
   assert.ok(await page.isDisabled('.kg-accept-graph'));
   await page.locator('.kg-ai label input').first().check();
@@ -1370,6 +1400,16 @@ with pymupdf.open() as doc:
   await page.click('.kg-graph-ok');
   await page.waitForSelector('.kg-progress');
   const graphToken = await page.evaluate(() => window.copied.at(-1).match(/kg_[a-f0-9]{64}/)[0]);
+  // Canceling either confirmation must not stop the active Agent progress poll.
+  for (const selector of ['.kg-discard', '.kg-host-copy']) {
+    await page.click(selector);
+    await page.waitForSelector('dialog.kg-graph-confirm[open]');
+    const nextPoll = page.waitForResponse(response =>
+      response.url().endsWith('/api/graph/run') && response.request().postDataJSON()?.op === 'status');
+    await page.keyboard.press('Escape');
+    await nextPoll;
+    assert.equal(await page.locator('.kg-graph-confirm[open]').count(), 0);
+  }
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -1423,7 +1463,7 @@ assert batch["phase"] == "done", batch
   await page.waitForFunction(() => window.cancelledImport);
   assert.equal(readdirSync(join(root, 'run')).some(name => name.startsWith('upload_')), false);
   await page.evaluate(() => window.dropPdf());
-  await page.waitForFunction(() => window.__pdfReaderM1.state.doc?.name === 'drop.pdf' && window.__pdfReaderBridge.itemsReady);
+  await page.waitForFunction(() => window.__pdfReaderM1?.state?.doc?.name === 'drop.pdf' && window.__pdfReaderBridge?.itemsReady);
   assert.deepEqual(await page.evaluate(() => window.uploadAttempts), [0, 0, 2097152, 2097152, 4194304, 4194304]);
   assert.ok(readFileSync(join(notes, 'Imported PDFs', 'drop.pdf')).equals(readFileSync(dropped)));
   assert.deepEqual(errors, []);
@@ -1445,3 +1485,5 @@ execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });
+
+execFileSync(process.execPath, ['tests/reader_review_browser.mjs'], { stdio: 'inherit' });

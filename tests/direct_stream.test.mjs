@@ -349,5 +349,9 @@ test('extractJsonObject parses fenced JSON and prose-wrapped objects', () => {
     edges: [{ id: 1 }],
   });
   assert.deepEqual(extractJsonObject('Prefix {"a": "val {1}", "b": 2} suffix'), { a: 'val {1}', b: 2 });
+  const quotedFence = { edges: [{ quote: '```\nx -= gradient\n```' }] };
+  const raw = JSON.stringify(quotedFence);
+  assert.deepEqual(extractJsonObject(raw), quotedFence);
+  assert.deepEqual(extractJsonObject('Intro\n```json\n' + raw + '\n```\nEnd'), quotedFence);
   assert.throws(() => extractJsonObject('no json object here'), /Malformed JSON/);
 });

@@ -148,8 +148,8 @@ const I18N = {
     closeEsc: '关闭 (Esc)',
     cancelEsc: '取消 (Esc)',
     deleteNote: '删除批注',
-    backTitle: (p) => (p ? `返回第 ${p} 页 (⌘[)` : '跳转后退 (⌘[)'),
-    fwdTitle: (p) => (p ? `前进到第 ${p} 页 (⌘])` : '跳转前进 (⌘])'),
+    backTitle: (p, shortcut = true) => (p ? '返回第 ' + p + ' 页' : '跳转后退') + (shortcut ? ' (⌘[)' : ''),
+    fwdTitle: (p, shortcut = true) => (p ? '前进到第 ' + p + ' 页' : '跳转前进') + (shortcut ? ' (⌘])' : ''),
     linkPeekCta: '点击跳转',
     linkPeekPage: (p) => `预览 · ${p}`,
     tocLoading: '正在加载目录…',
@@ -303,8 +303,8 @@ const I18N = {
     closeEsc: 'Close (Esc)',
     cancelEsc: 'Cancel (Esc)',
     deleteNote: 'Delete note',
-    backTitle: (p) => (p ? `Back to p. ${p} (⌘[)` : 'Jump back (⌘[)'),
-    fwdTitle: (p) => (p ? `Forward to p. ${p} (⌘])` : 'Jump forward (⌘])'),
+    backTitle: (p, shortcut = true) => (p ? 'Back to p. ' + p : 'Jump back') + (shortcut ? ' (⌘[)' : ''),
+    fwdTitle: (p, shortcut = true) => (p ? 'Forward to p. ' + p : 'Jump forward') + (shortcut ? ' (⌘])' : ''),
     linkPeekCta: 'Click to jump',
     linkPeekPage: (p) => `Peek · ${p}`,
     tocLoading: 'Loading table of contents…',
@@ -876,6 +876,12 @@ function updateNavHistoryUI() {
   bFwd.disabled = !S.pdf || !S.forwardStack.length;
   bBack.title = T().backTitle(lastBack?.page || 0);
   bFwd.title = T().fwdTitle(lastFwd?.page || 0);
+  const menuBack = $('mi-jump-back');
+  const menuFwd = $('mi-jump-forward');
+  menuBack.hidden = bBack.disabled;
+  menuFwd.hidden = bFwd.disabled;
+  menuBack.textContent = T().backTitle(lastBack?.page || 0, false);
+  menuFwd.textContent = T().fwdTitle(lastFwd?.page || 0, false);
 }
 
 $('btn-back').addEventListener('click', navBack);
@@ -3211,6 +3217,12 @@ $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
   closeFloating();
+  if (act === 'jump-back' || act === 'jump-forward') {
+    $('btn-more').focus();
+    if (act === 'jump-back') navBack();
+    else navForward();
+    return;
+  }
   if (act === 'initialize') return window.__pdfReaderM1.openKnowledge(true);
   if (act === 'rotate') return rotatePages();
   if (act === 'night') {

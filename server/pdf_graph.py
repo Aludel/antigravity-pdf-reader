@@ -365,12 +365,13 @@ def reader(doc, params):
             # New tasks must match the index shown at confirmation, even for all pages.
             # Resumes above instead validate the original index and saved page selection.
             index_token = params.get("index_token")
-            if not index_token or index_token != index["token"]:
+            if not index_token or index_token != pdf_index._public_token(index):
                 raise PdfError(pdf_index.STALE)
-            indexed_pages = [r[0] for r in conn.execute(
-                "SELECT page FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
-                (*scope, pdf_index.VERSION),
-            )]
+            indexed_pages = pdf_index._indexed_pages(conn, scope)
+            if "index_scope" in params:
+                ranges = pdf_index._compress_ranges(indexed_pages)
+                if params["index_scope"] != pdf_index._index_scope(conn, scope, index, ranges):
+                    raise PdfError(pdf_index.STALE)
             if not indexed_pages:
                 raise PdfError("Finish indexing the PDF or selected range first.")
             first_p = params.get("first")

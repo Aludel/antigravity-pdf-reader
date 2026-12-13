@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import re
 import secrets
 import sys
 from contextlib import contextmanager
+from functools import lru_cache
 
 import pdf_db
 import pdf_layout
@@ -15,9 +19,10 @@ from pdf_db import PdfError
 VERSION = 1
 BATCH = 8
 LOW_TEXT_THRESHOLD = 40
+HAS_SUFFICIENT_TEXT = re.compile(rf'^(?:\s*\S){{{LOW_TEXT_THRESHOLD}}}')
 CHANGED = "Document changed. Reopen the PDF."
 STALE = "Index job changed in another window. Refresh the index."
-_RUNNING_TEMPLATES: dict[int, set[tuple[str, str]]] = {}
+_RUNNING_TEMPLATES: dict[int, frozenset[tuple[str, str]]] = {}
 
 
 def _signature(path):
@@ -45,8 +50,15 @@ def _job(conn, scope):
     return dict(row) if row else {}
 
 
+def _public_token(job):
+    # Reject cursor/consent tokens captured by a window before the scope
+    # protocol upgrade. Older clients can still use a freshly loaded status.
+    token = job.get("token")
+    return hashlib.sha256(("reader-index-v2:" + token).encode("ascii")).hexdigest() if token else None
+
+
 def _check(job, params):
-    if not job or params.get("token") != job["token"] or params.get("next_page") != job["next_page"]:
+    if not job or params.get("token") != _public_token(job) or params.get("next_page") != job["next_page"]:
         raise PdfError(STALE)
 
 
@@ -67,38 +79,57 @@ def _compress_ranges(pages):
     return ranges
 
 
-def _summary(conn, scope):
+def _indexed_pages(conn, scope):
+    return [int(row[0]) for row in conn.execute(
+        "SELECT page FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
+        (*scope, VERSION),
+    )]
+
+
+def _index_scope(conn, scope, job, ranges):
+    if not job:
+        return None
+    ocr = conn.execute("SELECT ocr_version_seq FROM document_keys WHERE id=?", (scope[0],)).fetchone()[0]
+    state = [_public_token(job), job["next_page"], int(ocr), ranges]
+    return hashlib.sha256(json.dumps(state, separators=(",", ":")).encode("ascii")).hexdigest()
+
+
+def _summary(conn, scope, *, diagnostics=True):
     job = _job(conn, scope)
     counts = dict(conn.execute("""SELECT status, count(*) FROM index_pages
         WHERE doc_id=? AND fp=? AND version=? GROUP BY status""", (*scope, VERSION)))
-    ocr_pages = {
-        int(r["page"])
-        for r in conn.execute("SELECT page, text FROM ocr_pages WHERE doc_id=? AND fp=?", scope)
-        if str(r["text"] or "").strip()
-    }
-    indexed_pages = []
-    low_text_pages = []
-    for row in conn.execute(
-        "SELECT page, text, status FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
-        (*scope, VERSION),
-    ):
-        pno = int(row["page"])
-        indexed_pages.append(pno)
-        if row["status"] == "text" and pno not in ocr_pages:
-            compact_len = len("".join(str(row["text"] or "").split()))
-            if compact_len < LOW_TEXT_THRESHOLD:
-                low_text_pages.append(pno)
-    return {
+    ranges = _compress_ranges(_indexed_pages(conn, scope))
+    result = {
         "ok": True,
         "indexed": sum(counts.values()),
         "failed": counts.get("failed", 0),
         "empty": counts.get("empty", 0),
-        "low_text": len(low_text_pages),
-        "low_text_pages": low_text_pages[:200],
-        "ocr_done": len(ocr_pages),
-        "ranges": _compress_ranges(indexed_pages),
-        "job": {k: job[k] for k in ("token", "first_page", "last_page", "next_page", "status") if k in job},
+        "ranges": ranges,
+        "index_scope": _index_scope(conn, scope, job, ranges),
+        "job": {**{k: job[k] for k in ("first_page", "last_page", "next_page", "status") if k in job},
+                **({"token": _public_token(job)} if job else {})},
     }
+    # Progress only needs counters/page numbers. Reading all prior text on
+    # every eight-page advance would turn indexing a long book quadratic.
+    if diagnostics:
+        ocr_pages = {
+            int(r["page"])
+            for r in conn.execute("SELECT page, text FROM ocr_pages WHERE doc_id=? AND fp=?", scope)
+            if str(r["text"] or "").strip()
+        }
+        low_text = 0
+        low_text_pages = []
+        for row in conn.execute(
+            "SELECT page, text FROM index_pages WHERE doc_id=? AND fp=? AND version=? AND status='text' ORDER BY page",
+            (*scope, VERSION),
+        ):
+            pno = int(row["page"])
+            if pno not in ocr_pages and not HAS_SUFFICIENT_TEXT.match(row["text"]):
+                low_text += 1
+                if len(low_text_pages) < 200:
+                    low_text_pages.append(pno)
+        result.update(low_text=low_text, low_text_pages=low_text_pages, ocr_done=len(ocr_pages))
+    return result
 
 
 def _outline(pdf, doc=None):
@@ -115,6 +146,18 @@ def _outline(pdf, doc=None):
             entry["book_page"] = pdf_store.format_book_page(p, doc)
         out.append(entry)
     return out
+
+
+@lru_cache(maxsize=4)
+def _sample_templates(path, signature):
+    """Sample optional running headers once per file identity, not once per batch."""
+    try:
+        with pdf_layout.open_fitz(path) as pdf:
+            return frozenset(pdf_layout.detect_running_templates(pdf, max_sample=BATCH))
+    except (RuntimeError, ValueError, IndexError):
+        # An unreadable sample elsewhere must not block this range, or bypass
+        # _read_page's per-page failure accounting if it is in the range.
+        return frozenset()
 
 
 def _read_page(pdf, page):
@@ -136,7 +179,7 @@ def _advance(conn, doc, scope, params, signature):
     start = job["next_page"]
     with pdf_layout.open_fitz(doc["path"]) as pdf:
         pdf_key = id(pdf)
-        _RUNNING_TEMPLATES[pdf_key] = pdf_layout.detect_running_templates(pdf)
+        _RUNNING_TEMPLATES[pdf_key] = _sample_templates(doc["path"], signature)
         try:
             for page in range(start, min(start + BATCH, job["last_page"] + 1)):
                 # PDF work stays outside the write lock. A paused or superseded batch
@@ -151,14 +194,17 @@ def _advance(conn, doc, scope, params, signature):
                     job["next_page"] = page + 1
                     if page == job["last_page"]:
                         job["status"] = "done"
-                    conn.execute("UPDATE index_jobs SET next_page=?,status=? WHERE doc_id=? AND fp=?",
-                                 (page + 1, job["status"], *scope))
+                        # Never authorize a finished page set with a working
+                        # cursor that may have seen only a subset of those pages.
+                        job["token"] = secrets.token_hex(16)
+                    conn.execute("UPDATE index_jobs SET next_page=?,status=?,token=? WHERE doc_id=? AND fp=?",
+                                 (page + 1, job["status"], job["token"], *scope))
         finally:
             _RUNNING_TEMPLATES.pop(pdf_key, None)
     with _transaction(conn, scope):
         if _job(conn, scope) != job:
             raise PdfError(STALE)
-        return {**_summary(conn, scope), "signature": signature}
+        return {**_summary(conn, scope, diagnostics=job["status"] == "done"), "signature": signature}
 
 
 def _pages(conn, scope, params, total):
@@ -178,6 +224,13 @@ def _pages(conn, scope, params, total):
     return {"ok": True, "pages": pages}
 
 
+def _has_index_page(conn, scope, page):
+    return conn.execute(
+        "SELECT 1 FROM index_pages WHERE doc_id=? AND fp=? AND page=? AND version=?",
+        (*scope, page, VERSION),
+    ).fetchone() is not None
+
+
 def request(conn, doc, params):
     scope = doc["id"], doc["fp"]
     op = params.get("op")
@@ -195,26 +248,48 @@ def request(conn, doc, params):
             if page > total:
                 raise PdfError(f"Page number out of range: this PDF has {total} pages.")
         result = pdf_ocr_mac.ocr_pages(doc, [page], lang=lang, force=force)
-        # Ensure the OCR'd page also has an `index_pages` row so graph/init flows can read it immediately.
+        # Ensure the OCR'd page is available immediately, with a matching
+        # cursor even when OCR ran before the first indexing job.
         with _transaction(conn, scope):
-            has_row = conn.execute(
-                "SELECT 1 FROM index_pages WHERE doc_id=? AND fp=? AND page=? AND version=?",
-                (*scope, page, VERSION),
-            ).fetchone() is not None
+            has_row = _has_index_page(conn, scope, page)
         if not has_row:
             with pdf_layout.open_fitz(path) as pdf:
-                text, status = _read_page(pdf, page)
-            with _transaction(conn, scope, write=True):
-                if _signature(path) != signature:
-                    raise PdfError(CHANGED)
-                conn.execute(
+                pdf_key = id(pdf)
+                _RUNNING_TEMPLATES[pdf_key] = _sample_templates(path, signature)
+                try:
+                    text, status = _read_page(pdf, page)
+                finally:
+                    _RUNNING_TEMPLATES.pop(pdf_key, None)
+        with _transaction(conn, scope, write=True):
+            if _signature(path) != signature:
+                raise PdfError(CHANGED)
+            if has_row:
+                if not _has_index_page(conn, scope, page):
+                    raise PdfError(STALE)
+                inserted = False
+            else:
+                inserted = conn.execute(
                     "INSERT OR IGNORE INTO index_pages(doc_id,fp,version,page,text,status) VALUES (?,?,?,?,?,?)",
                     (*scope, VERSION, page, text, status),
-                )
+                ).rowcount == 1
+            job = _job(conn, scope)
+            if not job:
+                conn.execute("""INSERT OR REPLACE INTO index_jobs
+                    (doc_id,fp,version,token,status,first_page,last_page,next_page,signature,total)
+                    VALUES (?,?,?,?,'done',?,?,?,?,?)""",
+                             (*scope, VERSION, secrets.token_hex(16), page, page, page + 1, signature, total))
+            elif inserted and job["status"] != "running":
+                # A stale reader may only submit the old job token, without
+                # an exact scope snapshot. Invalidate it atomically with the
+                # coverage change. A running job already blocks new graph
+                # launches; keeping its token intact preserves active indexing.
+                conn.execute("UPDATE index_jobs SET token=? WHERE doc_id=? AND fp=? AND version=?",
+                             (secrets.token_hex(16), *scope, VERSION))
         return {
             "ok": True,
             "recognized": bool(result["pages"][page]["text"].strip()),
             "cached": page in (result.get("cached_skipped") or ()),
+            "index_changed": inserted or not job,
         }
     if op == "advance":
         return _advance(conn, doc, scope, params, signature)
@@ -233,14 +308,18 @@ def request(conn, doc, params):
             return {**_summary(conn, scope), "total": total, "chapters": chapters,
                     "reviews": dict(reviews), "signature": signature, "can_ocr": sys.platform == "darwin"}
         if op == "pages":
-            if (params.get("signature") != signature or params.get("token") != job.get("token")
+            if (params.get("signature") != signature or params.get("token") != _public_token(job)
                     or params.get("next_page") != job.get("next_page")):
                 raise PdfError(STALE)
             if not job:
                 raise PdfError(STALE)
+            if "index_scope" in params:
+                ranges = _compress_ranges(_indexed_pages(conn, scope))
+                if params["index_scope"] != _index_scope(conn, scope, job, ranges):
+                    raise PdfError(STALE)
             return _pages(conn, scope, params, job["total"])
         if op == "start":
-            if params.get("token") != job.get("token") or params.get("next_page") != job.get("next_page"):
+            if params.get("token") != _public_token(job) or params.get("next_page") != job.get("next_page"):
                 raise PdfError(STALE)
             first, last = _range(params, total)
             conn.execute("""INSERT OR REPLACE INTO index_jobs
@@ -248,7 +327,7 @@ def request(conn, doc, params):
                 VALUES (?,?,?,?,'running',?,?,?,?,?)""",
                          (*scope, VERSION, secrets.token_hex(16), first, last, first, signature, total))
         elif op in ("pause", "resume"):
-            if job.get("status") == "done" or not job or params.get("token") != job["token"]:
+            if job.get("status") == "done" or not job or params.get("token") != _public_token(job):
                 raise PdfError(STALE)
             if op == "resume":
                 _check(job, params)
@@ -256,4 +335,4 @@ def request(conn, doc, params):
                          (secrets.token_hex(16), "paused" if op == "pause" else "running", signature, *scope))
         else:
             raise PdfError("Unknown indexing operation.")
-        return {**_summary(conn, scope), "signature": signature}
+        return {**_summary(conn, scope, diagnostics=op == "pause"), "signature": signature}

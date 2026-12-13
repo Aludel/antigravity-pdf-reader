@@ -1437,6 +1437,24 @@ def save_ocr_pages(doc_id: str, fp: str, lang: str, pages: dict[int, dict[str, A
     return cache_path
 
 
+def retry_ocr_mirror(doc_id: str) -> Path:
+    """Retry previous cache publication on a hit without re-running or re-saving OCR."""
+    cache_path = ocr_cache_file(doc_id)
+    conn = _open_ro()
+    if conn is None:
+        return cache_path
+    try:
+        pending = pdf_db.ocr_mirror_pending_ro(conn, doc_id)
+    finally:
+        conn.close()
+    if pending:
+        try:
+            return rebuild_ocr_mirror(doc_id)
+        except Exception as exc:
+            print(f"[pdf-reader] OCR mirror retry failed for {doc_id}: {exc}", file=sys.stderr)
+    return cache_path
+
+
 def sync_pending_ocr_mirrors() -> int:
     """Retry any pending OCR JSON mirror rebuilds recorded in `ocr_mirror_pending`."""
     conn = _open_ro()
@@ -1644,30 +1662,59 @@ def render_markdown(doc: dict, items: list[dict], user_section: str = "", now: d
 
 
 def rewrite_markdown_image_paths(md_text: str, dest_dir: Path) -> str:
-    """Rewrite relative `.pdfnotes/captures/*.png` links so Typora resolves them from `dest_dir`."""
+    """Rebase generated capture images without rewriting prose, My Notes, or literal Markdown."""
     try:
         target_dir = dest_dir.resolve()
         notes_dir = NOTES_ROOT.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return md_text
     if target_dir == notes_dir:
         return md_text
 
-    def _replace(match: re.Match[str]) -> str:
-        prefix, rel, suffix = match.group(1), match.group(2), match.group(3)
+    image_line = re.compile(
+        r"^( {2}(?:> )?!\[(?:AI capture|Area capture|Captured region)\]\()"
+        r"(\.pdfnotes/captures/[a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)(\)[ \t]*)$"
+    )
+    fence_line = re.compile(r"^(?P<indent>[ \t]*(?:>[ \t]*)*)(?P<fence>`{3,}|~{3,})(?P<tail>.*)$")
+    result = []
+    in_notes = False
+    fence: tuple[str, str] | None = None
+    for raw_line in str(md_text or "").splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        ending = raw_line[len(line):]
+        if in_notes or line.startswith(USER_START_KEY):
+            in_notes = not line.startswith(USER_END_KEY)
+            result.append(raw_line)
+            continue
+        # Indented/quoted fences in generated list items end with that
+        # container. A top-level fence instead requires a closing marker.
+        if fence and line.strip() and not (
+                line.startswith(fence[0]) or line.rstrip() == fence[0].rstrip()):
+            fence = None
+        marker = fence_line.fullmatch(line)
+        if fence:
+            if (marker and marker["indent"].count(">") == fence[0].count(">")
+                    and marker["fence"].startswith(fence[1]) and not marker["tail"].strip()):
+                fence = None
+            result.append(raw_line)
+            continue
+        if marker and not (marker["fence"][0] == "`" and "`" in marker["tail"]):
+            fence = marker["indent"], marker["fence"]
+            result.append(raw_line)
+            continue
+        image = image_line.fullmatch(line)
+        if not image:
+            result.append(raw_line)
+            continue
+        prefix, rel, suffix = image.groups()
         abs_img = notes_dir / rel
         try:
-            rel_out = os.path.relpath(abs_img, target_dir).replace("\\", "/")
+            rel_out = Path(os.path.relpath(abs_img, target_dir)).as_posix()
             encoded = urllib.parse.quote(rel_out, safe="/-_.~")
         except ValueError:
-            encoded = file_url(str(abs_img))
-        return f"{prefix}{encoded}{suffix}"
-
-    return re.sub(
-        r"(!\[[^\]]*\]\()(\.pdfnotes/captures/[a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)(\))",
-        _replace,
-        str(md_text or ""),
-    )
+            encoded = abs_img.as_uri()
+        result.append(f"{prefix}{encoded}{suffix}{ending}")
+    return "".join(result)
 
 
 def markdown_path(doc: dict) -> Path:

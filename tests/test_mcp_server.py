@@ -26,6 +26,7 @@ import asyncio
 import contextlib
 import hashlib
 import http.client
+import http.server
 import importlib
 import json
 import os
@@ -36,6 +37,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -1450,6 +1452,80 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertEqual(self.srv.pdf_open(path, page=3, launch_browser=False)["page"], 2)
         self.assertEqual(self._attr("get_doc")(doc_id)["pages"], 2)
 
+    def test_half_updated_standalone_does_not_replace_legacy_registration(self) -> None:
+        if not self.srv._find_node():
+            self.skipTest("Node.js not installed")
+        legacy_entry = self.base / "old_gateway.mjs"
+        legacy_entry.write_text("""
+import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
+writeFileSync(join(process.env.PDF_READER_RUN_DIR, 'standalone.json'), JSON.stringify({ pid: process.pid }));
+setInterval(() => {}, 500);
+""", encoding="utf-8")
+        legacy_reg = self.run_dir / "standalone.json"
+        prior = {"pid": 1234, "port": 18765}
+        self._attr("write_json_atomic")(legacy_reg, prior)
+        with patch.object(self.srv, "READER_ENTRY", legacy_entry):
+            self.assertIsNone(self.srv.ensure_standalone_reader())
+        self.assertEqual(json.loads(legacy_reg.read_text()), prior)
+        self.assertFalse(self._attr("STANDALONE_FILE").exists())
+        self.assertEqual(list(self.run_dir.glob(".reader-bootstrap-*")), [])
+
+    def test_standalone_upgrade_ignores_running_legacy_gateway(self) -> None:
+        if not self.srv._find_node():
+            self.skipTest("Node.js not installed")
+
+        class LegacyGateway(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                body = json.dumps({"ok": True, "mode": "standalone", "pid": os.getpid()}).encode()
+                handler.send_response(200 if handler.path == "/healthz" else 404)
+                handler.send_header("Content-Length", str(len(body)))
+                handler.end_headers()
+                handler.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), LegacyGateway) as retired:
+            thread = threading.Thread(target=retired.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thread.start()
+            port = retired.server_port
+            old_url = f"http://127.0.0.1:{port}"
+            fixture = {"port": port, "pid": os.getpid(), "url": old_url}
+            registration = self._attr("STANDALONE_FILE")
+            legacy_reg = self.run_dir / "standalone.json"
+            bookmarks = [self._attr("OPEN_REQUEST_FILE"), self._attr("NAV_REQUEST_FILE")]
+            write = self._attr("write_json_atomic")
+            write(legacy_reg, fixture)
+            # A cached or copied registration cannot upgrade the running process.
+            write(registration, {**fixture, "gateway_protocol": self.srv.READER_PROTOCOL})
+            for file in bookmarks:
+                write(file, {"doc_id": "legacy", "page": 7})
+            try:
+                self.assertFalse(self.srv._is_standalone_alive(fixture))
+                with patch.dict(os.environ, {"PDF_READER_HOST": "standalone", "PDF_READER_PORT": str(port)}):
+                    self.assertIsNone(self.srv.pdf_current(include_capture=False)["reader_url"])
+                    opened = self.srv.pdf_open(str(self.pdf_path), page=2, launch_browser=False)
+                    info = json.loads(registration.read_text())
+                    base = opened["reader_url"].split("?")[0].rstrip("/")
+                    self.assertNotEqual(base, old_url)
+                    self.assertEqual(info["gateway_protocol"], self.srv.READER_PROTOCOL)
+                    self.addCleanup(os.kill, info["pid"], signal.SIGTERM)
+                    self.assertEqual(self.srv.ensure_standalone_reader(), base)
+                    self.assertEqual(self.srv.pdf_current(include_capture=False)["reader_url"], base)
+                    self.assertIn(base, self.srv.pdf_navigate(doc=opened["doc_id"], page=1)["link"])
+                    self.assertEqual(json.loads(self.srv.STANDALONE_OPEN_REQUEST_FILE.read_text())["page"], 2)
+                    self.assertEqual(json.loads(self.srv.STANDALONE_NAV_REQUEST_FILE.read_text())["page"], 1)
+                for file in bookmarks:
+                    self.assertEqual(json.loads(file.read_text()), {"doc_id": "legacy", "page": 7})
+                self.assertEqual(json.loads(legacy_reg.read_text()), fixture)
+                with contextlib.closing(http.client.HTTPConnection(*retired.server_address, timeout=2)) as conn:
+                    conn.request("GET", "/healthz")
+                    self.assertEqual(conn.getresponse().status, 200)
+            finally:
+                retired.shutdown()
+                thread.join(timeout=2)
+
     def test_standalone_origin_and_shared_document_identity(self) -> None:
         url = self.srv.ensure_standalone_reader()
         self.assertTrue(url)
@@ -1573,10 +1649,12 @@ class TestMcpEndToEnd(unittest.TestCase):
 
     def test_rate_limiter_blocks_excess_burst(self) -> None:
         self.srv._rate_bucket[0] = 2.0
-        self.srv.pdf_current()
-        self.srv.pdf_current()
-        with self.assertRaises(self.srv.PdfError):
+        # No automatic refill between calls, even on a contended CI runner.
+        with patch.object(self.srv.time, "monotonic", return_value=self.srv._rate_bucket[1]):
             self.srv.pdf_current()
+            self.srv.pdf_current()
+            with self.assertRaises(self.srv.PdfError):
+                self.srv.pdf_current()
 
     def test_book_project_auto_init_live_status_memory_and_security(self) -> None:
         # 1. Opening / registering a PDF auto-initializes its deterministic book project workspace.
@@ -3253,9 +3331,10 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             previous = rpc("book_index", dict(params, op="status"))["job"]
             job = rpc("book_index", dict(params, op="start", first=page, last=page,
                       token=previous.get("token"), next_page=previous.get("next_page")))["job"]
-            tokens.append(job["token"])
             with patch.object(pdf_index, "_read_page", return_value=(f"Only page {page}", "text")):
-                rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+                completed = rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+            self.assertNotEqual(job["token"], completed["job"]["token"])
+            tokens.append(completed["job"]["token"])
         for mode in ("direct", "host"):
             for bounds in ({}, {"first": 2, "last": 2}):
                 for confirmation in ({}, {"index_token": None}, {"index_token": ""}, {"index_token": tokens[0]}):
@@ -3290,7 +3369,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             run("start", mode="host")
         job = rpc("book_index", dict(params, op="start", first=1, last=1))["job"]
         with patch.object(pdf_index, "_read_page", return_value=("Alpha is a vector. " + "x"*13000 + " Beta uses Alpha.", "text")):
-            rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
+            completed = rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
+        self.assertNotEqual(job["token"], completed["job"]["token"])
+        job = completed["job"]
         token = run("start", mode="host", index_token=job["token"])["token"]
         batch = self.srv.pdf_graph_batch
         with self.assertRaisesRegex(self.db.PdfError, "channel"):
@@ -5251,10 +5332,10 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             self.assertIn(key, st)
         self.assertEqual(st["indexed"], 1)
 
-        # Re-index cleanly so a graph run can start, then verify status metrics & would_cycle preview.
-        started = self.store._dispatch_rpc("book_index", {"doc": did, "fp": fp, "op": "start", "first": 1, "last": 1})
-        self.store._dispatch_rpc("book_index", {"doc": did, "fp": fp, "op": "advance", "token": started["job"]["token"], "next_page": 1})
-        gstart = pdf_graph.reader(doc, {"op": "start", "mode": "host", "index_token": started["job"]["token"]})
+        # OCR-first creates a readable, confirmed cursor. No re-index is needed.
+        self.assertEqual(st["job"]["status"], "done")
+        gstart = pdf_graph.reader(doc, {"op": "start", "mode": "host",
+                                      "index_token": st["job"]["token"], "index_scope": st["index_scope"]})
         token = gstart["token"]
         b0 = pdf_graph.batch(token)
         sample_quote = b0["pages"][0]["text"][:20]

@@ -103,6 +103,8 @@
 > **发行包与源码版说明**
 > [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 中的 **v2.0.0** 预打包发行件（`.mcpb` / `.zip`）包含 **14 个 MCP 工具**，尚未包含多图托盘、宿主批注任务、SQLite 存储、离线 KaTeX、分屏笔记与知识导图；本文档介绍的**当前源码版**包含 **18 个 MCP 工具**。请确保阅读器与 MCP 服务来自同一版本；跨 SQLite 数据结构版本（见 [`server/pdf_db.py`](server/pdf_db.py) 中 `TARGET_SCHEMA_VERSION`）切换前，请先关闭阅读器并备份 `~/Documents/PDF Notes`（含隐藏的 `.pdfnotes/` 目录）。
 
+**升级独立阅读器：** 先保存旧标签页的编辑，完成或取消其中的任务。升级后请通过新版 Agent 重新打开 PDF，不要沿用收藏的本地地址。旧进程仍在运行时，新版可能使用另一个端口，不会终止旧进程或删除笔记。未接入宿主时可运行 `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'`；源码版将命令开头替换为 `python3 server/mcp_server.py`。
+
 ### 环境准备
 
 - **Node.js >= 18**（零第三方 npm 依赖，无需 `npm install`）

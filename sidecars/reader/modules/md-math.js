@@ -23,7 +23,7 @@ function escapeHtml(raw) {
 
 function safeUrl(raw) {
   const s = String(raw || '').trim();
-  if (/^(https?:\/\/|mailto:|#)/i.test(s)) return s;
+  if (!/[\u0000-\u001f\u007f]/.test(s) && /^(https?:\/\/|mailto:|#)/i.test(s)) return s;
   return '';
 }
 
@@ -58,8 +58,16 @@ function renderInlineMarkdown(escapedLine, restorePlaceholders) {
     inlineSlots.push(html);
     return `\u0001M1IL${idx}\u0001`;
   };
-  // Protect escaped Markdown punctuation (\*, \_, \~, \[, \], \\) outside code & math
-  s = s.replace(/\\([*_~[\]\\])/g, (_, ch) => stashInline(ch));
+  // Keep literal escapes in their own slots so labels can contain both literal
+  // punctuation and stashed links/images without leaking a placeholder.
+  const escapeSlots = [];
+  s = s.replace(/\\([*_~[\]\\])/g, (_, ch) => {
+    const idx = escapeSlots.length;
+    escapeSlots.push(ch);
+    return '\u0001M1ES' + idx + '\u0001';
+  });
+  const unescapeInline = text => text.replace(/\u0001M1ES(\d+)\u0001/g, (_, n) => escapeSlots[Number(n)] ?? '');
+  const decodeUrl = url => unescapeInline(url).replace(/&amp;/g, '&');
   const formatEmphasis = (text) => text
     // Highlight ==text==
     .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
@@ -74,8 +82,8 @@ function renderInlineMarkdown(escapedLine, restorePlaceholders) {
     // Strikethrough ~~text~~
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   // Images ![alt](url): safely handle local capture refs and web links without raw unauthenticated <img src>
-  s = s.replace(/!\[([^\]]*)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (_, alt, url) => {
-    const cleanUrl = url.replace(/&amp;/g, '&').trim();
+  s = s.replace(/!\[([^[\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, alt, url) => {
+    const cleanUrl = decodeUrl(url);
     const cap = /^(?:\.\/)?\.pdfnotes\/captures\/([a-zA-Z0-9._-]+\.png)$/.exec(cleanUrl);
     if (cap) {
       return stashInline(`<span class="md-img-ref" data-capture="${escapeHtml(cap[1])}">${alt || escapeHtml(cap[1])}</span>`);
@@ -86,16 +94,18 @@ function renderInlineMarkdown(escapedLine, restorePlaceholders) {
     }
     return alt ? stashInline(`[${alt}]`) : '';
   });
-  // Links [label](url): allow balanced parentheses in URLs; stash <a> before emphasis so underscores in href stay intact
-  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (_, label, url) => {
-    const href = safeUrl(url.replace(/&amp;/g, '&'));
+  // Links [label](url): use disjoint URL alternatives with single characters
+  // in the first branch, so a partially typed URL cannot backtrack through
+  // all possible ways of splitting that branch into different lengths.
+  s = s.replace(/\[([^[\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, url) => {
+    const href = safeUrl(decodeUrl(url));
     const renderedLabel = formatEmphasis(label);
     if (!href) return renderedLabel;
     return stashInline(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`);
   });
   s = formatEmphasis(s);
   s = s.replace(/\u0001M1IL(\d+)\u0001/g, (_, n) => inlineSlots[Number(n)] ?? '');
-  return restorePlaceholders(s);
+  return restorePlaceholders(unescapeInline(s));
 }
 
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)*\s*\|?\s*$/;
@@ -229,8 +239,28 @@ function replaceInlineDollarMath(text, stash) {
   return out;
 }
 
+const FENCE_RE = /^[ \t]*(```|~~~)([^\n]*)$/;
+const QUOTE_RE = /^[ \t]*>[ \t]?/;
+
+// Identify a multiline display expression opened on a non-quote line, so a
+// leading relation sign in its body does not start a Markdown blockquote.
+// A fence still takes priority, and an incomplete expression during editing
+// must not consume following quotes. The existing math pass does the rendering.
+function unclosedDisplayEnd(line) {
+  const withoutCode = line.replace(/``[^\n]+?``|`[^`\n]+`/g, m => ' '.repeat(m.length));
+  const pattern = /(?<!\\)(\$\$|\\\[)|^[ \t]*\\begin(\{(?:equation|align|aligned|gather|gathered|cases|bmatrix|pmatrix|vmatrix|matrix)\*?\})/g;
+  let opening;
+  while ((opening = pattern.exec(withoutCode))) {
+    const closing = opening[2] ? '\\end' + opening[2] : opening[1] === '$$' ? '$$' : '\\]';
+    const closeAt = withoutCode.indexOf(closing, pattern.lastIndex);
+    if (closeAt < 0) return closing;
+    pattern.lastIndex = closeAt + closing.length;
+  }
+  return null;
+}
+
 function renderMdMathInternal(src, depth = 0) {
-  const raw = String(src ?? '').replace(/\r\n?/g, '\n');
+  const raw = String(src ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000\u0001]/g, '\uFFFD');
   if (!raw.trim()) return '';
 
   const slots = [];
@@ -246,9 +276,10 @@ function renderMdMathInternal(src, depth = 0) {
   // 1. Protect fenced code blocks (``` or ~~~) & recursively parse contiguous blockquotes (> ...)
   const rawLines = raw.split('\n');
   const preLines = [];
+  const unmatchedThrough = new Map();
   for (let i = 0; i < rawLines.length; i += 1) {
     const line = rawLines[i];
-    const fenceMatch = /^[ \t]*(```|~~~)([^\n]*)$/.exec(line);
+    const fenceMatch = FENCE_RE.exec(line);
     if (fenceMatch) {
       const fence = fenceMatch[1];
       const lang = fenceMatch[2].trim().split(/\s+/)[0] || '';
@@ -266,10 +297,10 @@ function renderMdMathInternal(src, depth = 0) {
       preLines.push('');
       continue;
     }
-    if (depth < 4 && /^[ \t]*>[ \t]?/.test(line)) {
+    if (depth < 4 && QUOTE_RE.test(line)) {
       const qLines = [];
-      while (i < rawLines.length && /^[ \t]*>[ \t]?/.test(rawLines[i])) {
-        qLines.push(rawLines[i].replace(/^[ \t]*>[ \t]?/, ''));
+      while (i < rawLines.length && QUOTE_RE.test(rawLines[i])) {
+        qLines.push(rawLines[i].replace(QUOTE_RE, ''));
         i += 1;
       }
       i -= 1;
@@ -278,6 +309,17 @@ function renderMdMathInternal(src, depth = 0) {
       preLines.push(stash(innerHtml ? `<blockquote>\n${innerHtml}\n</blockquote>` : '<blockquote></blockquote>', true));
       preLines.push('');
       continue;
+    }
+    const closing = !QUOTE_RE.test(line) && unclosedDisplayEnd(line);
+    if (closing && i > (unmatchedThrough.get(closing) ?? -1)) {
+      let end = i + 1;
+      while (end < rawLines.length && !FENCE_RE.test(rawLines[end]) && !rawLines[end].includes(closing)) end += 1;
+      if (end < rawLines.length && !FENCE_RE.test(rawLines[end])) {
+        for (; i <= end; i += 1) preLines.push(rawLines[i]);
+        i -= 1;
+        continue;
+      }
+      unmatchedThrough.set(closing, end - 1);
     }
     preLines.push(line);
   }

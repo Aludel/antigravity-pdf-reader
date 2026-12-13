@@ -37,24 +37,27 @@ const HOME = homedir();
 const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF Notes');
 const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
 const CAPTURES_DIR = join(DATA_DIR, 'captures');
-const RUN_DIR = process.env.PDF_READER_RUN_DIR || (IS_WHEEL_LAYOUT ? join(DATA_DIR, 'run') : join(PLUGIN_ROOT, 'run'));
+// Shared with server/mcp_server.py and loader.js; not the release version.
+const READER_PROTOCOL = 1;
+const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
+// Only adopt the shared runtime directory when the spawning MCP launcher
+// has the same protocol. Old entry points use the private bootstrap path.
+const compatibleRunDir = FORCE_STANDALONE && process.env.PDF_READER_GATEWAY_PROTOCOL === String(READER_PROTOCOL)
+  ? process.env.PDF_READER_GATEWAY_RUN_DIR : '';
+const RUN_DIR = compatibleRunDir || process.env.PDF_READER_RUN_DIR
+  || (IS_WHEEL_LAYOUT ? join(DATA_DIR, 'run') : join(PLUGIN_ROOT, 'run'));
 const STATE_FILE = join(RUN_DIR, 'state.json');
-const OPEN_REQUEST_FILE = join(RUN_DIR, 'open_request.json');
-const NAV_REQUEST_FILE = join(RUN_DIR, 'nav_request.json');
 const CONTEXT_CAPTURE_FILE = join(RUN_DIR, 'context_capture.png');
 
 const MAX_SINGLE_CAPTURE_BYTES = 12 * 1024 * 1024;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_SINGLE_CAPTURE_URL_LENGTH = PNG_DATA_URL_PREFIX.length + 4 * Math.ceil(MAX_SINGLE_CAPTURE_BYTES / 3);
-const STANDALONE_FILE = join(RUN_DIR, 'standalone.json');
 
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
 const TYPORA_APP = IS_MAC
   ? (['/Applications/Typora.app', join(HOME, 'Applications', 'Typora.app')].find((p) => existsSync(p)) || '')
   : '';
-
-const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
 
 // Dynamic sidecar_sdk detection: native inside Antigravity, HTTP fallback everywhere else.
 let SidecarApp = null;
@@ -69,6 +72,11 @@ if (!FORCE_STANDALONE) {
   }
 }
 const IS_STANDALONE = !SidecarApp;
+// Do not send PDF-open or navigation commands to a still-running old reader.
+const STANDALONE_FILE = join(RUN_DIR, `standalone-v${READER_PROTOCOL}.json`);
+const requestSuffix = IS_STANDALONE ? `-standalone-v${READER_PROTOCOL}` : '';
+const OPEN_REQUEST_FILE = join(RUN_DIR, `open_request${requestSuffix}.json`);
+const NAV_REQUEST_FILE = join(RUN_DIR, `nav_request${requestSuffix}.json`);
 const STANDALONE_TOKEN = randomBytes(16).toString('hex');
 
 class LocalResponse {
@@ -680,6 +688,7 @@ api('/api/health', () => ({
   ok: true,
   mode: IS_STANDALONE ? 'standalone' : 'sidecar',
   pid: process.pid,
+  gateway_protocol: READER_PROTOCOL,
   version: APP_VERSION,
   channel: INSTALL_CHANNEL,
 }));
@@ -1942,7 +1951,7 @@ function startStandaloneServer() {
       }
       const u = new URL(req.url || '/', `http://${host}`);
       if (req.method === 'GET' && u.pathname === '/healthz') {
-        const body = Buffer.from(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid }), 'utf-8');
+        const body = Buffer.from(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid, gateway_protocol: READER_PROTOCOL }), 'utf-8');
         res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Length': body.length });
         res.end(body);
         return;
@@ -2019,6 +2028,7 @@ function startStandaloneServer() {
       writeJsonAtomic(STANDALONE_FILE, {
         pid: process.pid,
         port: actualPort,
+        gateway_protocol: READER_PROTOCOL,
         url,
         started_at: localISO(),
       });
