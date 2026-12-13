@@ -23,6 +23,7 @@ import pymupdf, sys
 book = pymupdf.open()
 for n in range(3):
     book.new_page().insert_text((72, 72), f'Book page {n+1} contents')
+book.set_page_labels([{'startpage': 0, 'prefix': 'Appendix-B-Supplement-', 'style': 'D'}])
 page = book[0]
 page.insert_text((72, 116), 'Jump to page three')
 page.insert_link({'kind': pymupdf.LINK_GOTO, 'from': pymupdf.Rect(72, 98, 200, 145), 'page': 2, 'to': pymupdf.Point(0, 10)})
@@ -284,8 +285,35 @@ book.save(sys.argv[1])
   });
   phone.setDefaultTimeout(7_000);
   const mobile = monitor(phone);
-  await phone.goto(url);
+  await phone.goto(url + '&page=1');
   await phone.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+
+  // A long printed page label and both history directions used to push
+  // Settings and More outside the clipped toolbar just above 390px.
+  for (const n of [2, 3]) {
+    await phone.fill('#page-input', String(n));
+    await phone.press('#page-input', 'Enter');
+    await phone.waitForFunction(n => window.__pdfReaderBridge.page === n, n);
+  }
+  await phone.locator('#btn-more').tap();
+  await phone.locator('#mi-jump-back').tap();
+  await phone.waitForFunction(() => window.__pdfReaderBridge.page === 2
+    && document.querySelector('#book-page-pill').textContent.includes('Appendix-B'));
+  for (const width of [400, 420, 480, 620, 1280]) {
+    await phone.setViewportSize({ width, height: 720 });
+    await phone.locator('#book-page-pill').waitFor();
+    assert.ok(await phone.locator('#topbar').evaluate(bar => bar.scrollWidth <= bar.clientWidth),
+      `Toolbar overflow at ${width}px`);
+    await phone.locator('#btn-more').tap();
+    for (const direction of ['back', 'forward']) {
+      assert.ok(await phone.locator('#btn-' + direction).isVisible()
+        || await phone.locator('#mi-jump-' + direction).isVisible(), `Missing ${direction} at ${width}px`);
+    }
+    await phone.locator('#btn-more').tap();
+    await phone.locator('#btn-settings').tap();
+    await phone.locator('#settings-done').tap();
+  }
+  await phone.setViewportSize({ width: 390, height: 720 });
   await phone.getByRole('button', { name: '设置', exact: true }).tap();
   const narrow = phone.getByRole('dialog', { name: '阅读器设置', exact: true });
   await narrow.waitFor();

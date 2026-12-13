@@ -297,7 +297,11 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
   .reader-settings-footer button { min-height: 40px; }
 }
 
+/* Keep tools and physical page numbers intact. Only the optional printed
+   page label should give up space once the document title has shrunk. */
+.app:not(.ultra-compact) .nav-group { flex-shrink: 1; min-width: 0; }
 .page-input {
+  flex: none;
   width: 32px;
   height: 22px;
   padding: 0 3px;
@@ -311,6 +315,7 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .page-input:focus { outline: 2px solid color-mix(in srgb, var(--ag-accent) 45%, transparent); outline-offset: -1px; }
 
 .page-total-btn {
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -326,6 +331,9 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 }
 .page-total-btn:hover { background: var(--ag-hover); color: var(--ag-fg); }
 .book-page-pill {
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin-left: 2px;
   padding: 0 4px;
   border-radius: 999px;
@@ -367,8 +375,9 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .app.compact .zoom-group { display: none; }
 .app.ultra-compact .topbar { gap: 3px; padding: 0 4px; }
 .app.ultra-compact .book-page-pill,
-.app.ultra-compact #btn-back,
-.app.ultra-compact #btn-forward { display: none; }
+.app.menu-history #btn-back,
+.app.menu-history #btn-forward { display: none; }
+.app.ultra-compact .doc-btn { min-width: 32px; }
 .app.ultra-compact .icon-btn { width: 22px; height: 22px; }
 .app.ultra-compact .page-input { width: 28px; }
 .app.ultra-compact .tb-sep { margin: 0 1px; }
@@ -831,7 +840,7 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .menu-item.checked::after { content: "✓"; position: absolute; right: 12px; color: var(--ag-accent); font-weight: 700; }
 .more-menu .menu-item { position: relative; padding-right: 26px; }
 .more-menu .compact-history { display: none; }
-.app.ultra-compact .more-menu .compact-history { display: flex; min-height: 36px; justify-content: center; }
+.app.menu-history .more-menu .compact-history { display: flex; min-height: 36px; justify-content: center; }
 .menu-sep { height: 1px; margin: 5px 4px; background: var(--ag-border); }
 .menu-tip { padding: 4px 8px; font-size: 11px; color: var(--ag-fg-muted); line-height: 1.4; }
 .menu-empty { padding: 8px; color: var(--ag-fg-muted); font-size: 12px; }

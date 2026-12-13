@@ -1112,6 +1112,7 @@ function updatePageUI() {
   const bp = S.pdf ? bookPageFor(S.page) : '';
   const showBook = Boolean(S.pdf && bp && bp !== String(S.page));
   pill.textContent = showBook ? (S.lang === 'zh' ? `书${bp}` : `bk ${bp}`) : '';
+  pill.title = pill.textContent;
   pill.classList.toggle('hidden', !showBook);
   if (S.tocUsesPageGroups && S.drawerTab === 'toc' && drawerOpen()) markCurrentPageGroup();
 }
@@ -1178,6 +1179,7 @@ function syncResponsiveLayout() {
   stage.classList.toggle('split-vertical', sw < 640);
   const aw = appEl?.clientWidth || sw;
   appEl?.classList.toggle('compact', aw < 620);
+  appEl?.classList.toggle('menu-history', aw < 480);
   appEl?.classList.toggle('ultra-compact', aw < 400);
   const vw = viewerShell.clientWidth;
   viewerShell.classList.toggle('compact', vw < 620);
