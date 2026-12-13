@@ -1085,17 +1085,27 @@ api('/api/forget', async (d) => {
   return { ok: Boolean(res?.ok) };
 });
 
+function requireAnnotationRevision(d, needsItemVersion) {
+  if (typeof d.fp !== 'string' || !d.fp.trim()
+      || (needsItemVersion && (typeof d.expected_version !== 'string' || !d.expected_version.trim()))) {
+    throw new Error('Reader updated. Copy any unsaved notes, then reload the reader before editing annotations.');
+  }
+}
+
 api('/api/annot/anchor', async (d) => {
+  requireAnnotationRevision(d, true);
   const res = await worker.call('save_anchor', {
     doc: String(d.doc || ''),
-    fp: String(d.fp || ''),
+    fp: d.fp,
     id: String(d.id || ''),
+    expected_version: d.expected_version,
     rects: Array.isArray(d.rects) ? d.rects : [],
   });
-  return { ok: Boolean(res?.ok) };
+  return { ok: Boolean(res?.ok), edit_version: res?.edit_version, rects: res?.rects };
 });
 
 api('/api/annot/upsert', async (d) => {
+  requireAnnotationRevision(d, Boolean(d.item?.id));
   const doc = await requireDoc(d.doc);
   const item = { ...(d.item || {}) };
   let imageBase64 = d.image_base64 || item.image_data_url || d.image || '';
@@ -1104,15 +1114,16 @@ api('/api/annot/upsert', async (d) => {
     const pngBuf = decodePngDataUrl(imageBase64);
     imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
   }
-  const params = { doc: doc.id, item, fp: d.fp || "", expected_version: d.expected_version, restore: d.restore === true };
+  const params = { doc: doc.id, item, fp: d.fp, expected_version: d.expected_version, restore: d.restore === true };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
   return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
+  requireAnnotationRevision(d, true);
   const doc = await requireDoc(d.doc);
-  const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || ''), fp: d.fp || '', expected_version: d.expected_version });
+  const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || ''), fp: d.fp, expected_version: d.expected_version });
   return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 

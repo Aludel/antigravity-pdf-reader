@@ -2079,10 +2079,17 @@ function anchorPageItems(n) {
       S.unanchorable.add(it.id);
       continue;
     }
-    it.rects = rects;
-    it.anchor_fp = doc.fp;
     pending.add(it.id);
-    api('/api/annot/anchor', { doc: doc.id, fp: doc.fp, id: it.id, rects })
+    api('/api/annot/anchor', { doc: doc.id, fp: doc.fp, id: it.id, rects, expected_version: it.edit_version })
+      .then(saved => {
+        // Keep geometry and its edit token together. Never refresh an undo
+        // entry or a draft that still represents the pre-anchor version.
+        if (S.pdf !== pdf || itemById(it.id) !== it) return;
+        Object.assign(it, { rects: saved.rects, anchor_fp: doc.fp, edit_version: saved.edit_version });
+        S.sig = 'dirty:' + (++localMutation);
+        renderPageHighlights(n);
+        if (drawerOpen()) renderDrawer();
+      })
       .catch(() => {
         if (S.pdf === pdf) {
           S.unanchorable.add(it.id);
@@ -2091,8 +2098,6 @@ function anchorPageItems(n) {
       })
       .finally(() => pending.delete(it.id));
   }
-  renderPageHighlights(n);
-  if (drawerOpen()) renderDrawer();
 }
 
 function anchorAllRendered() {

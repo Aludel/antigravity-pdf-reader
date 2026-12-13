@@ -1501,6 +1501,8 @@ class TestMcpEndToEnd(unittest.TestCase):
         self.assertTrue(post("doc/meta", fp=updated["fp"], pages=3)["ok"])
         note = self.srv.pdf_add_note(doc=doc["id"], page=1, quote="Attention")
         geometry = {"id": note["note_id"], "rects": [[0.1, 0.1, 0.3, 0.1]]}
+        self.assertIn("reload", post("annot/anchor", fp=updated["fp"], **geometry)["error"])
+        geometry["expected_version"] = post("doc")["items"][0]["edit_version"]
         self.assertFalse(post("annot/anchor", fp=digest, **geometry)["ok"])
         self.assertTrue(post("annot/anchor", fp=updated["fp"], **geometry)["ok"])
         self.assertEqual(self._attr("load_items")(doc["id"])[0]["anchor_fp"], updated["fp"])
@@ -2253,8 +2255,8 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         try:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute(
-                "INSERT INTO capture_tray(id, doc_id, page, kind, image_rel, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                ("tr_1", doc["id"], 1, "area", f".pdfnotes/captures/{keep_tray.name}", self.store.local_iso()),
+                "INSERT INTO capture_tray(id, doc_id, page, kind, image_rel, created_at, source_fp) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("tr_1", doc["id"], 1, "area", f".pdfnotes/captures/{keep_tray.name}", self.store.local_iso(), doc["fp"]),
             )
             conn.execute(
                 "INSERT INTO ai_tasks(id, doc_id, execution_mode, target_mode, status, prompt, source_fp, snapshot_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -3455,15 +3457,23 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         old = store.tray_add(did, 1, "selection", "legacy")["item"]
         conn = store._open_rw()
         try:
+            conn.execute("DROP TRIGGER tray_require_edition")
             conn.execute("DROP INDEX tray_edition")
             conn.execute("ALTER TABLE capture_tray DROP COLUMN source_fp")
             conn.execute("UPDATE schema_meta SET value='3.3' WHERE key='schema_version'")
             conn.commit()
-        finally:
-            conn.close()
-        conn = store._open_rw()
-        try:
+            # Hold a pre-upgrade connection open while a separate writer upgrades.
+            self.assertEqual(self.db.check_schema_version_ro(conn), "3.3")
+            store._open_rw().close()
+            self.assertEqual(self.db.check_schema_version_ro(conn), "3.4")
             self.assertEqual(conn.execute("SELECT source_fp FROM capture_tray WHERE id=?", (old["id"],)).fetchone()[0], "")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "Reload"):
+                conn.execute("INSERT INTO capture_tray(id, doc_id, page, kind, created_at) VALUES (?, ?, 1, 'area', ?)",
+                             ("old_writer", did, store.local_iso()))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "Reload"):
+                conn.execute("""INSERT INTO capture_tray(id, doc_id, page, kind, created_at, source_fp)
+                             VALUES (?, ?, 1, 'area', ?, ?)""", ("other_edition", did, store.local_iso(), self.doc_b["fp"]))
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM capture_tray").fetchone()[0], 1)
         finally:
             conn.close()
         store.tray_add(did, 1, "selection", "current")
@@ -3523,6 +3533,102 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         bundle = rpc("load_items", {"doc": did})
         self.assertEqual({i["comment"] for i in bundle["items"]}, {"updated", "other window"})
         self.assertEqual(bundle["sig"], rpc("poll_sigs", {"doc": did})["sig"])
+
+    def test_reader_excludes_legacy_annotations_without_a_matching_anchor(self):
+        store, did, fp = self.store, self.doc_a["id"], self.doc_a["fp"]
+        marks = [store.upsert_item(did, {"kind": "highlight", "page": 1, "quote": "Alpha",
+                                        "rects": [[.1, .1, .2, .2]]}) for _ in range(3)]
+        conn = store._open_rw()
+        try:
+            for mark, anchor in zip(marks, (fp, self.doc_b["fp"], "")):
+                conn.execute("UPDATE annotations SET extra_json='{}', anchor_fp=? WHERE doc_id=? AND id=?",
+                             (anchor, did, mark["id"]))
+        finally:
+            conn.close()
+        for method in ("load_doc_bundle", "load_items"):
+            seen = store._dispatch_rpc(method, {"doc": did})["items"]
+            self.assertEqual([mark["id"] for mark in seen], [marks[0]["id"]])
+        for hidden in marks[1:]:
+            self.assertFalse(store.save_anchor(did, fp, hidden["id"], [[.2, .2, .2, .2]]))
+            with self.assertRaisesRegex(store.PdfError, "another PDF edition"):
+                store.upsert_item(did, hidden, expected_fp=fp)
+            with self.assertRaisesRegex(store.PdfError, "another PDF edition"):
+                store.delete_item(did, hidden["id"], expected_fp=fp)
+        self.assertEqual(len(store.load_items(did)), 3)
+
+    def test_reader_rejects_edits_and_undo_with_stale_geometry(self):
+        rpc = self.store._dispatch_rpc
+        req = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        note = {"kind": "highlight", "page": 1, "quote": "Alpha"}
+        first = rpc("upsert_item", {**req, "item": note})["item"]
+        edited = rpc("upsert_item", {**req, "item": {**first, "comment": "second"},
+                                     "expected_version": first["edit_version"]})["item"]
+        rects = [[.1, .2, .3, .1]]
+        anchor = {**req, "id": first["id"], "rects": rects}
+        self.assertFalse(rpc("save_anchor", {**anchor, "expected_version": first["edit_version"]})["ok"])
+        positioned = rpc("save_anchor", {**anchor, "expected_version": edited["edit_version"]})
+        self.assertTrue(positioned["ok"])
+        self.assertEqual(positioned["rects"], rects)
+        self.assertNotEqual(positioned["edit_version"], edited["edit_version"])
+        for prior in (first, {**edited, "comment": "stale"}):
+            with self.assertRaisesRegex(self.store.PdfError, "Annotation changed"):
+                rpc("upsert_item", {**req, "item": prior, "expected_version": edited["edit_version"]})
+        current = rpc("load_items", req)["items"][0]
+        self.assertEqual(current["edit_version"], positioned["edit_version"])
+        self.assertEqual((current["comment"], current["rects"]), ("second", rects))
+        for change in ({"rects": []}, {"anchor_fp": self.doc_b["fp"]}):
+            self.assertNotEqual(self.store._edit_version({**current, **change}), current["edit_version"])
+        fresh = rpc("upsert_item", {**req, "item": {"id": first["id"], "comment": "fresh"},
+                                    "expected_version": positioned["edit_version"]})["item"]
+        self.assertEqual(fresh["rects"], rects)
+
+    def test_handoff_replay_recovers_progress_without_reviving_a_cancelled_task(self):
+        store, did = self.store, self.doc_a["id"]
+        chosen = store.tray_add(did, 1, "selection", "Alpha")["item"]
+        req = dict(prompt="A", tray_ids=[chosen["id"]], request_token="ho_" + os.urandom(32).hex())
+        original = store.tray_handoff(did, **req)
+        tid = original["task"]["id"]
+        store.tray_clear(did)
+        store.ai_task_update(tid, expected_status="queued", stage="streaming")
+        replay = store.tray_handoff(did, **req)
+        self.assertEqual(replay["handoff_id"], original["handoff_id"])
+        self.assertEqual(replay["expires_at"], original["expires_at"])
+        self.assertEqual(replay["task"]["snapshot"], original["task"]["snapshot"])
+        self.assertEqual(replay["task"]["status"], "streaming")
+        store.ai_task_cancel(tid)
+        self.assertEqual(store.tray_handoff(did, **req)["task"]["status"], "cancelled")
+        with self.assertRaisesRegex(store.PdfError, "no longer active"):
+            self.srv.pdf_current(handoff_id=original["handoff_id"])
+        with self.assertRaisesRegex(store.PdfError, "changed"):
+            store.tray_handoff(did, **{**req, "tray_ids": []})
+        with patch.object(store.time, "time", return_value=original["expires_at"]):
+            with self.assertRaisesRegex(store.PdfError, "expired"):
+                store.tray_handoff(did, **req)
+        self.assertEqual(len(store.ai_task_list(did, active_only=False)), 1)
+
+    def test_task_listing_filters_keep_expired_and_terminal_rows_out_of_polling(self):
+        store, did = self.store, self.doc_a["id"]
+        active = store.ai_task_create(did, "mcp", prompt="active")["task"]
+        expired = store.ai_task_create(did, "mcp", prompt="expired")["task"]
+        cancelled = store.ai_task_create(did, "mcp", prompt="cancelled")["task"]
+        store.ai_task_cancel(cancelled["id"])
+        other = store.ai_task_create(self.doc_b["id"], "mcp", prompt="another doc")["task"]
+        handoff = store.tray_handoff(did, "handoff")["task"]
+        conn = store._open_rw()
+        try:
+            conn.execute("UPDATE ai_tasks SET expires_at=1 WHERE id=?", (expired["id"],))
+            conn.execute("UPDATE ai_tasks SET updated_at=?", (store.local_iso(),))
+        finally:
+            conn.close()
+
+        def ids(*args, **kwargs):
+            return [t["id"] for t in store.ai_task_list(*args, **kwargs)]
+
+        self.assertEqual(ids(), [handoff["id"], other["id"], active["id"]])
+        self.assertEqual(ids(did, target_mode="pdf_annotation"), [active["id"]])
+        self.assertEqual(ids(did, False, "pdf_annotation"), [cancelled["id"], expired["id"], active["id"]])
+        self.assertEqual(ids(target_mode="chat_handoff"), [handoff["id"]])
+        self.assertEqual(ids(did, target_mode="unrecognized"), [])
 
     def test_audit_replay_and_poll_content(self):
         did = self.doc_a["id"]
@@ -3857,12 +3963,23 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         replay = self.store._dispatch_rpc("ai_task_create", request)
         self.assertTrue(replay["replayed"])
         self.assertEqual(replay["task"]["id"], task["id"])
+        with self.assertRaisesRegex(self.db.PdfError, "different request"):
+            self.store._dispatch_rpc("ai_task_create", {**request, "owner_id": "other-gateway"})
         self.store.ai_task_fail(task["id"], "timeout", owner_id="gw-test")
         self.store.cleanup_orphan_captures(min_age_seconds=0)
         request.update(retry_of=task["id"], idempotency_key="request2")
+        for change in ({"prompt": "new prompt"}, {"tray_ids": []}, {"tray_ids": None}, {"anchor_page": 1},
+                       {"anchor_bbox": [.1, .2, .3, .4]}, {"anchor_quote": "new quote"}):
+            with self.subTest(change=change), self.assertRaisesRegex(self.db.PdfError, "Retry request changed"):
+                self.store._dispatch_rpc("ai_task_create", {**request, **change})
+        self.assertEqual(len(self.store.ai_task_list(doc, active_only=False)), 1)
         retry = self.store._dispatch_rpc("ai_task_create", request)["task"]
         self.assertNotEqual(retry["id"], task["id"])
         self.assertEqual(retry["snapshot"], task["snapshot"])
+        self.assertTrue(self.store._dispatch_rpc("ai_task_create", request)["replayed"])
+        self.store.ai_task_fail(retry["id"], "timeout", owner_id="gw-test")
+        request.update(retry_of=retry["id"], idempotency_key="request3")
+        self.assertEqual(self.store._dispatch_rpc("ai_task_create", request)["task"]["snapshot"], task["snapshot"])
         with self.assertRaises(self.db.PdfError):
             self.store.ai_task_create(self.doc_b["id"], "direct", retry_of=task["id"])
 
