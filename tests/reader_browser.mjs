@@ -13,9 +13,10 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = mkdtempSync(join(tmpdir(), 'reader-browser-'));
 const pdf = join(root, 'sample.pdf');
 const dropped = join(root, 'drop.pdf');
+const switchPdf = join(root, 'other-book.pdf');
 const notes = join(root, 'notes');
 const python = process.env.PDF_READER_PYTHON || 'python3';
-let browser, server, pending;
+let browser, server, pending, onProviderStream;
 const requests = [];
 const provider = createServer(async (req, res) => {
   let source = '';
@@ -38,19 +39,28 @@ const provider = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
   pending = res;
+  onProviderStream?.(res);
 });
 try {
   execFileSync(python, ['-c', `
 import pymupdf, sys
 doc = pymupdf.open()
-doc.new_page().insert_text((72, 72), "Gradient descent is defined as an optimization method.")
+page = doc.new_page()
+page.insert_text((72, 72), "Gradient descent is defined as an optimization method.")
+for x0, y0, x1, y1 in [(142, 285, 169, 305), (175, 270, 202, 305), (208, 250, 235, 305)]:
+    page.draw_rect(pymupdf.Rect(x0, y0, x1, y1), color=(.16, .43, .78), fill=(.74, .85, .98))
+for a, b in [((260, 298), (343, 298)), ((260, 298), (260, 230)), ((263, 239), (288, 273)), ((288, 273), (315, 288)), ((315, 288), (340, 291))]:
+    page.draw_line(a, b, color=(.16, .43, .78), width=2)
 doc.new_page()
 doc.set_toc([[1, "Methods", 1], [1, "Exercises", 2]])
 doc.save(sys.argv[1])
 stream = doc[0].get_contents()[0]
 doc.update_stream(stream, doc.xref_stream(stream) + b" " * (4 * 1024 * 1024), compress=False)
 doc.save(sys.argv[2])
-`, pdf, dropped]);
+other = pymupdf.open()
+other.new_page().insert_text((72, 72), "A different document.")
+other.save(sys.argv[3])
+`, pdf, dropped, switchPdf]);
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
@@ -309,142 +319,170 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.waitForSelector('#ns-status-badge.is-synced');
   await page.click('#ns-close');
   await page.setViewportSize({ width: 1180, height: 800 });
+  // Upgrade from an old remembered grant while its revocation endpoint is
+  // temporarily unavailable. Never re-enable or renew it from local storage.
+  const readState = () => JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8'));
+  const unavailableMode = route => route.abort();
+  const oldRevision = 'remembered-from-an-older-reader';
+  for (const marker of [oldRevision, null]) {
+    writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
+      ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
+      annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
+    }));
+    await page.evaluate(value => {
+      if (value) localStorage.setItem('pdf-reader-annotation-mode', value);
+      else localStorage.removeItem('pdf-reader-annotation-mode');
+    }, marker);
+    // Neither a grant lookup nor the upgrade state publication can be
+    // acknowledged offline, whether or not local storage knows the grant.
+    await page.route('**/api/annotation-mode', unavailableMode);
+    await page.route('**/api/state', unavailableMode);
+    await page.reload();
+    await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+    await page.waitForSelector('#legacy-annotation-status:visible');
+    assert.match(await page.innerText('#legacy-annotation-status'), /not been confirmed off|尚未确认关闭/);
+    assert.equal(await page.locator('#btn-auto-annotate, #sel-pin, #tray-ai-note, #tray-direct').count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), marker);
+    assert.equal(readState().annotation_enabled, true);
+    await page.unroute('**/api/annotation-mode', unavailableMode);
+    await page.unroute('**/api/state', unavailableMode);
+    assert.equal(await page.evaluate(() => window.__pdfReaderBridge.reportState({ immediate: true })), true);
+    await page.waitForSelector('#legacy-annotation-status', { state: 'hidden' });
+    assert.equal(readState().annotation_enabled, false);
+    assert.equal(readState().annotation_until, 0);
+    assert.equal(readState().question_flows, 2);
+    assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), null);
+  }
+
+  const selectText = async () => {
+    if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
+    const source = page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'Gradient descent' }).first();
+    await page.evaluate(() => { document.getElementById('viewer-container').scrollTop = 0; });
+    await source.scrollIntoViewIfNeeded();
+    const bounds = await source.boundingBox();
+    const mid = bounds.y + bounds.height / 2;
+    await page.mouse.move(bounds.x + 1, mid);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width - 1, mid, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForSelector('#sel-annotate:visible');
+  };
+  const crop = async (x = 0.23, y = 0.28) => {
+    if (!await page.locator('#btn-area.active').count()) await page.click('#btn-area');
+    await page.evaluate(() => { document.getElementById('viewer-container').scrollTop = 0; });
+    const box = await page.locator('.page[data-page-number="1"]').boundingBox();
+    await page.mouse.move(box.x + x * box.width, box.y + y * box.height);
+    await page.mouse.down();
+    await page.mouse.move(box.x + (x + 0.16) * box.width, box.y + (y + 0.09) * box.height, { steps: 5 });
+    await page.mouse.up();
+    await page.waitForSelector('#area-annotate:visible');
+  };
+  let submissions = 0;
+  let handoffCount = 0;
+  page.on('request', req => {
+    if (req.url().endsWith('/api/ai/annotate')) submissions++;
+    if (req.url().endsWith('/api/tray/handoff')) handoffCount++;
+  });
+  await selectText();
+  assert.match(await page.innerText('#sel-annotate'), /Ask & annotate|提问并批注/);
+  assert.match(await page.innerText('#sel-tray'), /Add to chat|加入对话/);
+  assert.equal(await page.locator('#sel-annotate svg').count(), 1);
+  assert.equal(await page.locator('#btn-page-note svg').count(), 1);
+  assert.equal(await page.locator('#fchip-note svg').count(), 1);
+  await page.click('#sel-annotate');
+  await page.waitForSelector('#annotation-question[open]');
+  assert.match(await page.innerText('#annotation-question-quote'), /Gradient descent/);
+  assert.equal(await page.locator('#annotation-question-prompt').evaluate(el => el === document.activeElement), true);
+  await page.locator('#annotation-question-prompt').dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+  await page.locator('#annotation-question-prompt').dispatchEvent('keydown', { key: 'Enter', repeat: true });
+  assert.equal(await page.locator('#annotation-question[open]').count(), 1);
+  assert.equal(submissions, 0);
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#annotation-question', { state: 'hidden' });
+  await page.waitForFunction(() => document.activeElement.id === 'viewer-container');
+
+  // A new pointer gesture invalidates an older crop even if the stale PNG
+  // finishes rendering while that new gesture is still in progress.
   await page.click('#btn-area');
-  await page.mouse.move(250, 215);
-  await page.mouse.down();
-  await page.mouse.move(450, 300, { steps: 5 });
-  await page.mouse.up();
+  await page.evaluate(() => {
+    const source = document.querySelector('.page[data-page-number="1"]');
+    const { x, y, width, height } = source.getBoundingClientRect();
+    const encode = HTMLCanvasElement.prototype.toDataURL;
+    window.cropEncodingFinished = false;
+    HTMLCanvasElement.prototype.toDataURL = function (...args) {
+      const result = encode.apply(this, args);
+      window.cropEncodingFinished = true;
+      HTMLCanvasElement.prototype.toDataURL = encode;
+      return result;
+    };
+    function pointer(type, left, top) {
+      source.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, button: 0, clientX: x + width * left, clientY: y + height * top,
+      }));
+    }
+    pointer('pointerdown', .23, .28);
+    pointer('pointerup', .39, .37);
+    pointer('pointerdown', .43, .27);
+  });
+  await page.waitForFunction(() => window.cropEncodingFinished);
+  assert.equal(await page.locator('#area-annotate').isVisible(), false);
+  await page.keyboard.press('Escape');
+  await crop();
   await page.click('#area-tray');
   await page.waitForSelector('.tray-card img');
-  assert.equal(await page.isVisible('#tray-send-chat'), false);
-  assert.equal(await page.isVisible('#tray-copy-chat'), true);
+  assert.match(await page.innerText('#tray-send-chat'), /Copy question|复制提问指令/);
+  assert.equal(handoffCount, 0);
   await page.evaluate(() => window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Excluded' }));
   const expectedSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   const update = page.waitForRequest(req => req.url().endsWith('/api/tray/update'));
   await page.locator('.tray-cb').nth(1).uncheck();
   assert.equal((await update).postDataJSON().expected_sig, expectedSig);
   await page.waitForSelector('#tray-clear-selected');
-  await page.fill('#tray-prompt', 'Explain this area');
-  await page.waitForSelector('#tray-direct');
-  // Simulate an embedded reader without clipboard permission.
-  let submissions = 0;
-  page.on('request', req => { if (req.url().endsWith('/api/ai/annotate')) submissions++; });
+  await page.fill('#tray-prompt', 'Compare in chat only');
+  const originalMaterials = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.map(it => [it.id, it.selected]));
+  await page.waitForFunction(r => window.__pdfReaderM1.state.traySig !== r, expectedSig);
+  // No clipboard permission: the confirmed, isolated crop is still available
+  // via manual copy, without changing the tray or adding the tray to the task.
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('denied'); } } });
     document.execCommand = () => false;
   });
-  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'false');
-  // An in-flight enabled state must not overwrite a newer opt-out.
-  await page.evaluate(() => {
-    const fetch = window.sidecar.fetch.bind(window.sidecar);
-    window.stateRequests = [];
-    window.sidecar.fetch = async (path, options) => {
-      if (path === '/api/state') {
-        const enabled = JSON.parse(options.body).auto_annotate;
-        if (enabled || window.releaseEnabled) {
-          window.stateRequests.push(enabled);
-          if (enabled) await new Promise(resolve => { window.releaseEnabled = resolve; });
-          else window.sidecar.fetch = fetch;
-        }
-      }
-      return fetch(path, options);
-    };
-  });
-  await page.click('#btn-auto-annotate');
-  await page.waitForFunction(() => window.releaseEnabled);
-  await page.click('#btn-auto-annotate');
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
-  assert.deepEqual(await page.evaluate(() => window.stateRequests), [true]);
-  const disabled = page.waitForResponse(r => r.url().endsWith('/api/state') && !r.request().postDataJSON().auto_annotate);
-  await page.evaluate(() => window.releaseEnabled());
-  await disabled;
-  assert.equal(JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8')).annotation_fp, '');
-  const enabled = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().auto_annotate);
-  await page.click('#btn-auto-annotate');
-  const firstState = (await enabled).request().postDataJSON();
-  const readerState = () => JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8'));
-  assert.equal(readerState().annotation_fp, await page.evaluate(() => window.__pdfReaderM1.state.doc.fp));
-  assert.ok(readerState().annotation_until > Date.now());
-  assert.ok(readerState().annotation_until <= firstState.annotation_sent + 30000);
-  // A conversation switch with no selection change must still update the reader state.
-  const switchChat = async cid => {
-    const updated = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().cid === cid);
-    await page.evaluate(id => { window.sidecar.conversationId = id; }, cid);
-    await updated;
-    assert.equal(readerState().conversation_id, cid);
-  };
-  const firstRevision = readerState().annotation_revision;
-  await switchChat('alternate-conversation');
-  const replay = body => page.evaluate(async data => {
-    const response = await window.sidecar.fetch('/api/state', { method: 'POST', body: JSON.stringify(data) });
-    return response.json();
-  }, body);
-  // A delayed state request from another tab cannot roll the newer context back.
-  assert.equal((await replay(firstState)).superseded, true);
-  assert.equal((await replay({ ...firstState, renew_revision: firstRevision, annotation_sent: Date.now() })).superseded, true);
-  assert.equal(readerState().conversation_id, 'alternate-conversation');
-  await switchChat(firstState.cid);
-  assert.notEqual(readerState().annotation_revision, firstRevision);
-  // Simulate a disconnected reader. No success claim or renewal while an opt-out is unacknowledged.
-  const beforeDisconnect = readerState().annotation_until;
-  await page.evaluate(async () => {
-    const fetch = window.sidecar.fetch.bind(window.sidecar);
-    window.reconnect = () => { window.sidecar.fetch = fetch; };
-    window.sidecar.fetch = async (path, options) => {
-      if (path === '/api/annotation-mode' || path === '/api/state') throw new Error('Disconnected');
-      return fetch(path, options);
-    };
-    await window.__pdfReaderBridge.reportState({ immediate: true });
-  });
-  assert.match(await page.getAttribute('#btn-auto-annotate', 'title'), /Renewal failed|未能续期/);
-  await page.click('#btn-auto-annotate');
-  assert.match(await page.getAttribute('#btn-auto-annotate', 'title'), /30/);
-  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
-  assert.equal(readerState().annotation_until, beforeDisconnect);
-  // Reopening the reader while disconnected must not turn the pending marker into a false "off".
-  const reopened = await context.newPage();
-  reopened.setDefaultTimeout(8000);
-  try {
-    await reopened.route('**/api/annotation-mode', route => route.abort());
-    await reopened.route('**/api/state', route => route.abort());
-    await reopened.goto(page.url());
-    await reopened.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
-    assert.match(await reopened.getAttribute('#btn-auto-annotate', 'title'), /30/);
-    assert.equal(await reopened.evaluate(() => window.__pdfReaderBridge.autoAnnotate), false);
-    assert.equal(readerState().annotation_until, beforeDisconnect);
-  } finally {
-    await reopened.close();
+  await crop(0.43, 0.27);
+  await page.click('#area-annotate');
+  await page.waitForSelector('#annotation-question[open]');
+  assert.equal(await page.locator('#annotation-question-image').isVisible(), true);
+  assert.match(await page.innerText('#annotation-question-submit'), /Copy annotation instructions|复制批注指令/);
+  await page.fill('#annotation-question-prompt', 'Explain only this cropped area');
+  if (process.env.READER_ANNOTATION_SCREENSHOT) {
+    await page.screenshot({ path: process.env.READER_ANNOTATION_SCREENSHOT });
   }
-  await page.evaluate(() => window.reconnect());
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
-  assert.equal(readerState().annotation_fp, '');
-  assert.equal((await replay(firstState)).revoked, true);
-  assert.equal(readerState().annotation_fp, '');
-  // Re-enabling never restores a previously issued consent or anchor identity.
-  const reenabled = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().auto_annotate);
-  await page.click('#btn-auto-annotate');
-  await reenabled;
-  assert.notEqual(readerState().annotation_mode, firstState.annotation_mode);
-  assert.notEqual(readerState().annotation_revision, firstRevision);
-  assert.equal((await replay(firstState)).revoked, true);
-  await page.click('#tray-copy-chat');
-  await page.click('#handoff-confirm');
-  await page.waitForSelector('#prompt-copy:visible');
+  const annotation = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  await page.press('#annotation-question-prompt', 'Control+Enter');
+  const annotationResponse = await annotation;
+  const annotationBody = annotationResponse.request().postDataJSON();
+  assert.equal(annotationBody.single_selection.kind, 'area');
+  assert.match(annotationBody.single_selection.image_data_url, /^data:image\/png;base64,/);
+  assert.equal(annotationBody.prompt, 'Explain only this cropped area');
+  assert.equal('tray_ids' in annotationBody || 'auto_annotate' in annotationBody || 'anchor_page' in annotationBody, false);
+  const { task } = await annotationResponse.json();
+  assert.equal(task.snapshot.input_mode, 'single_selection');
+  assert.equal(task.snapshot.tray_items.length, 1);
+  assert.equal(task.snapshot.tray_items[0].page, 1);
+  assert.deepEqual(task.anchor_bbox, task.snapshot.tray_items[0].bbox);
+  assert.equal(task.snapshot.tray_items[0].id === originalMaterials[0][0], false);
+  assert.deepEqual(await page.evaluate(() => window.__pdfReaderM1.state.trayItems.map(it => [it.id, it.selected])), originalMaterials);
+  assert.equal(await page.inputValue('#tray-prompt'), 'Compare in chat only');
+  await page.waitForSelector('#prompt-copy[open]');
   const manual = await page.inputValue('#prompt-copy-text');
+  assert.match(manual, /begin_generation=true/);
+  assert.ok(manual.includes(`pdf_current(task_id="${task.id}")`));
+  assert.ok(manual.includes(`source_task_id="${task.id}"`));
   await page.keyboard.press('Escape');
   await page.waitForSelector('#prompt-copy', { state: 'hidden' });
   await page.waitForSelector('#ai-status-copy:visible');
   assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
   assert.equal(await page.isVisible('#ai-status-dot'), false);
-  assert.match(manual, /begin_generation=true/);
-  const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
-  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
-  await page.click('#tray-clear-selected');
-  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
-  assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
-  assert.ok(manual.includes(`pdf_current(task_id="${taskId}")`));
-  assert.ok(manual.includes(`source_task_id="${taskId}"`));
-  // Reload must adopt the same queued task without creating or copying a new one.
+  const taskId = task.id;
   await page.addInitScript(() => {
     window.copied = [];
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied.push(text) } });
@@ -454,14 +492,21 @@ with pymupdf.open(sys.argv[1]) as doc:
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id), taskId);
   assert.deepEqual(await page.evaluate(() => window.copied), []);
   await page.click('#ai-status-copy');
+  await page.click('#handoff-confirm');
+  await page.waitForFunction(() => window.copied.length === 1);
   assert.deepEqual(await page.evaluate(() => window.copied), [manual]);
   assert.equal(submissions, 1);
-  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
   assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
   execFileSync(python, ['-c', `
-import sys
+import json, sys
 sys.path.insert(0, 'server')
 import mcp_server
+live = mcp_server.pdf_current()
+assert not isinstance(live, list)
+assert live['capture_tray'] == [] and live['tray_prompt'] == ""
+assert not live['pending_ai_tasks'] and 'annotation_request' not in live
+snapshot = mcp_server.pdf_current(task_id=sys.argv[1])
+assert len(snapshot) == 2 and json.loads(snapshot[0])['capture_tray'][0]['page'] == 1
 assert mcp_server.pdf_add_note(source_task_id=sys.argv[1], begin_generation=True)['ok']
 `, taskId], {
     env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') },
@@ -502,20 +547,9 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.waitForSelector('.pr-task-anchor', { state: 'detached' });
   await page.waitForSelector('.pr-area');
   await page.waitForSelector('.card .qa-shot');
-  await page.click('#btn-auto-annotate');
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
   await page.click('#drawer-close');
   if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
   await page.waitForTimeout(320); // let Fit-Width ResizeObserver settle after closing drawer
-  // Verify clear button naming & crisp SVG icons (no raw pushpin/memo emojis)
-  assert.match(await page.innerText('#sel-pin'), /Quick Ask|快捷提问/);
-  assert.doesNotMatch(await page.innerText('#sel-pin'), /📌/);
-  assert.equal(await page.locator('#sel-pin svg').count(), 1, 'Quick Ask button should render an SVG icon');
-  assert.equal(await page.locator('#pop-pin svg').count(), 1, 'Popover Quick Ask button should render an SVG icon');
-  assert.equal(await page.locator('#btn-page-note svg').count(), 1, 'Topbar Notes button should render an SVG icon');
-  assert.equal(await page.locator('#fchip-note svg').count(), 1, 'Drawer Notes chip should render an SVG icon');
-  assert.match(await page.innerText('#sel-tray'), /Multi \/ AI Note|多选\/批注/);
-  assert.match(await page.innerText('#tray-ai-note'), /AI Note|生成 AI 批注/);
   // Hovering over the annotation auto-expands the popover and renders AI Markdown + table + code + KaTeX
   const box = await page.locator('.pr-area').first().boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -541,20 +575,69 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.waitForSelector('#pop-comment .m1-md-preview .katex');
   assert.match(readFileSync(draft, 'utf8'), /Edited \$z=3\$/);
   assert.equal(requests.length, 0);
-  await page.click('#pop-comment .m1-md-preview');
-  await page.locator('.tray-cb').check();
-  await page.click('#tray-direct');
+  await page.keyboard.press('Escape');
+  // A refreshed same-host provider path cannot reuse the open review.
+  let releaseConfig;
+  let configFetched;
+  const configRead = new Promise(resolve => { configFetched = resolve; });
+  const configGate = new Promise(resolve => { releaseConfig = resolve; });
+  await page.route('**/api/ai/config', async route => {
+    const response = await route.fetch();
+    const cfg = await response.json();
+    configFetched(cfg);
+    await configGate;
+    await route.fulfill({ response, json: {
+      ...cfg, endpoint_id: 'a'.repeat(64),
+      endpoint_label: `http://${cfg.recipient}/different-path/chat/completions`,
+    } });
+  }, { times: 1 });
+  const beforeEndpointChange = submissions;
+  await selectText();
+  await page.click('#sel-annotate');
+  const originalEndpoint = await configRead;
+  await page.selectOption('#annotation-provider', 'direct');
+  assert.ok((await page.innerText('#annotation-destination-label')).includes(originalEndpoint.endpoint_label));
+  assert.equal(await page.locator('#annotation-question-submit').isEnabled(), true);
+  releaseConfig();
+  await page.waitForSelector('#annotation-question-submit:disabled');
+  assert.match(await page.innerText('#annotation-question-error'), /destination changed|接收方已变化/);
+  await page.press('#annotation-question-prompt', 'Enter');
+  assert.equal(submissions, beforeEndpointChange);
+  assert.equal(requests.length, 0);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady &&
+    window.__pdfReaderM1.state.aiConfig.endpointId, null);
+
+  const directQuestion = async () => {
+    await selectText();
+    await page.click('#sel-annotate');
+    assert.match(await page.innerText('#annotation-destination-label'), /Clipboard|剪贴板/);
+    await page.selectOption('#annotation-provider', 'direct');
+    assert.match(await page.innerText('#annotation-destination-label'), /127\.0\.0\.1/);
+    assert.match(await page.innerText('#annotation-destination-info'), /Charges may apply|可能计费/);
+    await page.fill('#annotation-question-prompt', 'Explain this text');
+    await page.click('#annotation-question-submit');
+  };
+  const requestForReviewedEndpoint = page.waitForRequest(r => r.url().endsWith('/api/ai/annotate'));
+  await directQuestion();
+  const reviewedPayload = (await requestForReviewedEndpoint).postDataJSON();
+  assert.equal(reviewedPayload.endpoint_id, originalEndpoint.endpoint_id);
+  assert.match(reviewedPayload.reader_view_id, /^rv_[0-9a-f]{32}$/);
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(await page.isVisible('#ai-status-copy'), false);
   assert.equal(await page.isVisible('#ai-status-dot.breathing'), true);
   assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
   assert.equal(requests[0].stream, true);
+  assert.match(requests[0].messages[0].content[0].text, /Gradient descent/);
+  assert.doesNotMatch(requests[0].messages[0].content[0].text, /Excluded|Compare in chat only/);
+  assert.equal(requests[0].messages[0].content.length, 1);
   assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-preview', { state: 'hidden' });
   assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
   assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
-  await page.click('#tray-direct');
+  await directQuestion();
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(requests.length, 2);
   pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
@@ -565,6 +648,80 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
   assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.equal(readFileSync(md, 'utf8'), merged);
+  await page.click('#drawer-close');
+  // Let a direct job reach the local provider but hold the create response
+  // from the reader. A host request to open another book must revoke the view
+  // before switching, even though the UI cannot yet know the task ID.
+  const localEnv = { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') };
+  const otherDocId = String(execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from pdf_store import register_doc
+print(register_doc(sys.argv[1])['id'])
+`, switchPdf], { env: localEnv })).trim();
+  await page.evaluate(() => {
+    const fetch = window.sidecar.fetch;
+    window.sidecar.fetch = async (path, opts) => {
+      if (path !== '/api/ai/annotate') return fetch(path, opts);
+      window.sidecar.fetch = fetch;
+      const response = await fetch(path, opts);
+      window.heldDirectTask = (await response.clone().json()).task;
+      await new Promise(resolve => { window.releaseDirectResponse = resolve; });
+      return response;
+    };
+  });
+  const integratedStream = new Promise(resolve => {
+    onProviderStream = (res) => {
+      onProviderStream = null;
+      resolve(res);
+    };
+  });
+  await directQuestion();
+  await page.waitForFunction(() => window.heldDirectTask && window.releaseDirectResponse);
+  const directTask = await page.evaluate(() => window.heldDirectTask);
+  const staleProvider = await Promise.race([
+    integratedStream,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Direct fixture did not start')), 10000).unref();
+    }),
+  ]);
+  assert.match(directTask.id, /^tk_/);
+  let navSequence = Date.now();
+  function requestOpen(id) {
+    const path = join(root, 'run', 'open_request.json');
+    writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
+    renameSync(path + '.next', path);
+  }
+  await page.route('**/api/ai/revoke-view', route => route.fulfill({
+    json: { ok: false, error: 'Unable to confirm revocation' },
+  }), { times: 1 });
+  const failedRevoke = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
+  requestOpen(otherDocId);
+  assert.equal((await (await failedRevoke).json()).ok, false);
+  await page.locator('#annotation-question-error:visible').filter({ hasText: /confirm annotation cancellation|未能确认批注已取消/ }).waitFor();
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.doc.id), docId);
+  const revokedView = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
+  const disconnected = once(staleProvider, 'close', { signal: AbortSignal.timeout(10000) });
+  requestOpen(otherDocId);
+  assert.equal((await (await revokedView).json()).ok, true);
+  await disconnected;
+  await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, otherDocId);
+  await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'A different document.' }).waitFor();
+  await page.evaluate(() => window.releaseDirectResponse());
+  await page.waitForSelector('#annotation-question', { state: 'hidden' });
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from pdf_store import ai_task_get
+assert ai_task_get(sys.argv[1])['status'] == 'cancelled'
+`, directTask.id], { env: localEnv });
+  requestOpen(docId);
+  await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, docId);
+  await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'Gradient descent' }).waitFor();
+  assert.equal(await page.locator('#ai-status-pill').isVisible(), false);
+  assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
+  await page.click('#tray-clear-selected');
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   // A rejected deletion followed by a failed refresh must leave the item
   // visible and tell the user that the displayed list may be out of date.
@@ -584,96 +741,124 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.equal((await removal).postDataJSON().expected_sig, removeSig);
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 0);
 
-  // Three real crops, only A and C selected. No host messages leave this page.
+  // Collect across pages, with one excluded item. All delivery stays in a local mock.
+  await page.evaluate(async () => {
+    await window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Page 2 evidence' });
+    await window.__pdfReaderM1.addToTray({ page: 2, kind: 'selection', quote: 'Page 2 excluded' });
+  });
+  await page.locator('.tray-cb').nth(1).uncheck();
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).length === 1);
+  // Multi-capture always goes to chat, including when only one item remains.
   await page.evaluate(() => {
     window.hostMessages = [];
-    window.sidecar.conversationId = 'test-conversation';
-    window.sidecar.agent = { sendMessage: async (text, id) => window.hostMessages.push({ text, id }) };
+    window.sidecar = {
+      ...window.sidecar,
+      conversationId: 'test-conversation',
+      agent: { sendMessage: async (text, id) => { window.hostMessages.push({ text, id }); } },
+    };
   });
-  for (const x of [210, 280, 350]) {
-    if (!(await page.locator('#btn-area.active').count())) await page.click('#btn-area');
-    await page.mouse.move(x, 260);
-    await page.mouse.down();
-    await page.mouse.move(x + 60, 320, { steps: 4 });
-    await page.mouse.up();
-    await page.click('#area-tray');
-    await page.waitForFunction(n => window.__pdfReaderM1.state.trayItems.length === n, (x - 210) / 70 + 1);
-  }
-  await page.locator('.tray-cb').nth(1).uncheck();
-  await page.waitForSelector('#tray-clear-selected');
-  await page.fill('#tray-prompt', 'Compare A and C');
-  const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
-  assert.equal(selected.length, 2);
-  await page.click('#btn-auto-annotate');
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=true]');
-  // A task may be created after consent changes, but its instructions must not be delivered.
-  const beforeCopy = await page.evaluate(() => window.copied);
+  // A conversation change after creating a single-selection task cancels it
+  // without sharing an instruction with either conversation or the clipboard.
+  await selectText();
+  await page.click('#sel-annotate');
+  assert.match(await page.innerText('#annotation-destination-label'), /test-conversation/);
+  const staleAnnotation = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  const cancelStale = page.waitForResponse(r => r.url().endsWith('/api/ai/task-cancel'));
+  const copiedBeforeStale = await page.evaluate(() => window.copied.length);
   await page.route('**/api/ai/annotate', async route => {
     const response = await route.fetch();
-    await page.evaluate(() => document.getElementById('btn-auto-annotate').click());
-    await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
+    await page.evaluate(() => { window.sidecar.conversationId = 'another-chat'; });
     await route.fulfill({ response });
   }, { times: 1 });
-  const revoked = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
-  await page.click('#tray-copy-chat');
-  await page.click('#handoff-confirm');
-  const revokedTask = (await (await revoked).json()).task;
-  assert.ok(revokedTask.snapshot.annotation_binding);
-  await page.waitForSelector('#tray-copy-chat:enabled');
-  assert.deepEqual(await page.evaluate(() => window.copied), beforeCopy);
+  await page.click('#annotation-question-submit');
+  const createdStale = (await (await staleAnnotation).json()).task;
+  const cancelledStale = (await (await cancelStale).json()).task;
+  assert.equal(cancelledStale.id, createdStale.id);
+  assert.equal(cancelledStale.status, 'cancelled');
   assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
-  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  assert.equal(await page.evaluate(() => window.copied.length), copiedBeforeStale);
+  await page.waitForSelector('#annotation-question-cancel:enabled');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#annotation-question', { state: 'hidden' });
+  await page.evaluate(() => { window.sidecar.conversationId = 'test-conversation'; });
+
+  // Retrying a failed hosted annotation needs a new delivery review. A
+  // changed host may offer clipboard copy, but it never copies by default.
+  await selectText();
+  await page.click('#sel-annotate');
+  await page.fill('#annotation-question-prompt', 'Keep this exact wording on retry');
+  const firstMcp = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  await page.click('#annotation-question-submit');
+  const firstMcpRequest = await firstMcp;
+  const failedTask = (await firstMcpRequest.json()).task;
+  await page.waitForFunction(() => window.hostMessages.length === 1);
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
-import mcp_server
-for params in ({'begin_generation': True}, {'comment': 'Do not save'}):
-    try:
-        mcp_server.pdf_add_note(source_task_id=sys.argv[1], **params)
-    except mcp_server.PdfError as exc:
-        assert 'permission' in str(exc)
-    else:
-        raise AssertionError('Revoked automatic task accepted')
-`, revokedTask.id], { env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
-
-  await page.click('#btn-auto-annotate');
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=true]');
-  await page.press('#tray-prompt', 'Enter');
-  assert.match(await page.innerText('#handoff-warning'), /write|写入/i);
+from pdf_store import ai_task_fail
+ai_task_fail(sys.argv[1], "Host fixture declined")
+`, failedTask.id], { env: localEnv });
+  await page.waitForSelector('#ai-status-retry:visible');
+  const beforeRetry = submissions;
+  const copiesBeforeRetry = await page.evaluate(() => {
+    delete window.sidecar.agent;
+    return window.copied.length;
+  });
+  await page.click('#ai-status-retry');
+  assert.match(await page.innerText('#handoff-confirm'), /Copy retry instructions|复制重试指令/);
+  await page.click('#handoff-cancel');
+  assert.equal(submissions, beforeRetry);
+  assert.equal(await page.evaluate(() => window.copied.length), copiesBeforeRetry);
+  await page.click('#ai-status-retry');
+  const retried = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
   await page.click('#handoff-confirm');
-  await page.waitForFunction(() => window.hostMessages.length === 1);
-  const forced = await page.evaluate(() => window.hostMessages.pop());
-  assert.equal(forced.id, 'test-conversation');
-  assert.match(forced.text, /begin_generation=true/);
-  assert.doesNotMatch(forced.text, /handoff_id/);
+  const retriedResponse = await retried;
+  const retryBody = retriedResponse.request().postDataJSON();
+  const originalBody = firstMcpRequest.request().postDataJSON();
+  assert.equal(retryBody.retry_of, failedTask.id);
+  assert.equal(retryBody.prompt, originalBody.prompt);
+  assert.deepEqual(retryBody.single_selection, originalBody.single_selection);
+  const retryTask = (await retriedResponse.json()).task;
+  assert.notEqual(retryTask.id, failedTask.id);
+  await page.waitForFunction(id => window.copied.at(-1)?.includes(id), retryTask.id);
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
-  await page.click('#btn-auto-annotate');
-  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
-  let handoffCount = 0;
-  page.on('request', req => { if (req.url().endsWith('/api/tray/handoff')) handoffCount++; });
-  await page.click('#tray-send-chat');
+  await page.evaluate(() => {
+    window.hostMessages = [];
+    window.sidecar.agent = { sendMessage: async (text, id) => { window.hostMessages.push({ text, id }); } };
+  });
+
+  await selectText();
+  await page.click('#sel-tray');
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 3);
+  await page.fill('#tray-prompt', 'Compare page 2 and the paragraph');
+  const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
+  const annotationCount = submissions;
+  const providerCount = requests.length;
+  const itemCount = await page.evaluate(() => window.__pdfReaderBridge.items.length);
+  await page.press('#tray-prompt', 'Control+Enter');
   assert.match(await page.innerText('#handoff-target'), /test-conversation/);
   assert.match(await page.innerText('#handoff-title'), /2/);
+  assert.match(await page.innerText('#handoff-warning'), /in chat only|只在对话中回答/);
   await page.click('#handoff-cancel');
   await page.waitForSelector('#tray-send-chat:enabled');
   assert.equal(handoffCount, 0);
   assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
-  await page.click('#tray-send-chat');
+
+  await page.press('#tray-prompt', 'Enter');
   const handoff = page.waitForResponse(r => r.url().endsWith('/api/tray/handoff'));
   await page.click('#handoff-confirm');
   const snapshot = await (await handoff).json();
+  assert.equal(snapshot.task.target_mode, 'chat_handoff');
   assert.deepEqual(snapshot.task.snapshot.tray_items.map(i => i.id), selected);
   await page.waitForFunction(() => window.hostMessages.length === 1);
   const [sent] = await page.evaluate(() => window.hostMessages);
   assert.equal(sent.id, 'test-conversation');
-  assert.ok(sent.text.includes('Compare A and C'));
+  assert.match(sent.text, /Compare page 2 and the paragraph/);
   assert.ok(sent.text.includes('pdf_current(handoff_id="' + snapshot.handoff_id + '")'));
-  await page.click('#tray-copy-chat');
-  assert.match(await page.innerText('#handoff-target'), /clipboard|剪贴板/i);
-  await page.click('#handoff-confirm');
-  await page.waitForFunction(() => window.copied.at(-1)?.includes('handoff_id='));
-  assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+  assert.doesNotMatch(sent.text, /task_id=|pdf_add_note/);
+
+  // A host switch after snapshot creation must invalidate the reviewed target.
   await page.route('**/api/tray/handoff', async route => {
     const response = await route.fetch();
     await page.evaluate(() => { window.sidecar.conversationId = 'another-chat'; });
@@ -681,13 +866,49 @@ for params in ({'begin_generation': True}, {'comment': 'Do not save'}):
   }, { times: 1 });
   await page.click('#tray-send-chat');
   await page.click('#handoff-confirm');
-  await page.waitForFunction(() => window.sidecar.conversationId === 'another-chat'
-    && !document.getElementById('tray-send-chat').disabled);
+  await page.locator('#toast:visible').filter({ hasText: /selection changed|材料已变化/ }).waitFor();
   assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+
+  // A partially supported host offers just the copy form of the same action.
+  await page.evaluate(() => { delete window.sidecar.agent; });
+  await page.locator(`.tray-card[data-id="${selected.at(-1)}"] .tray-cb`).uncheck();
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).length === 1);
+  assert.match(await page.innerText('#tray-send-chat'), /Copy question|复制提问指令/);
+  await page.press('#tray-prompt', 'Enter');
+  assert.match(await page.innerText('#handoff-target'), /paste|粘贴/i);
+  assert.match(await page.innerText('#handoff-title'), /1/);
+  await page.click('#handoff-confirm');
+  await page.waitForFunction(() => window.copied.at(-1)?.includes('handoff_id='));
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 1);
+  assert.equal(submissions, annotationCount);
+  assert.equal(requests.length, providerCount);
+  assert.equal(await page.evaluate(() => window.__pdfReaderBridge.items.length), itemCount);
+
+  await page.setViewportSize({ width: 375, height: 700 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   if (await page.locator('html').getAttribute('lang') !== 'zh-CN') {
     await page.click('#btn-more');
     await page.click('#mi-lang');
   }
+  assert.match(await page.innerText('#tray-heading'), /在对话中提问/);
+  assert.match(await page.innerText('#tray-send-chat'), /复制提问指令/);
+  const layout = await page.evaluate(() => {
+    const bounds = id => document.getElementById(id).getBoundingClientRect().toJSON();
+    return { tray: bounds('capture-tray'), prompt: bounds('tray-prompt'), action: bounds('tray-send-chat') };
+  });
+  assert.ok(layout.prompt.width > 110 && layout.action.right <= layout.tray.right);
+  assert.ok(layout.action.bottom <= layout.tray.bottom);
+  await page.waitForSelector('#toast', { state: 'hidden' });
+  if (process.env.READER_CHAT_SCREENSHOT) await page.screenshot({ path: process.env.READER_CHAT_SCREENSHOT });
+  await page.click('#tray-clear');
+  await page.waitForSelector('#capture-tray', { state: 'hidden' });
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.evaluate(() => {
+    window.sidecar.agent = { sendMessage: async (text, id) => { window.hostMessages.push({ text, id }); } };
+    window.sidecar.conversationId = 'test-conversation';
+  });
+  await page.setViewportSize({ width: 1180, height: 800 });
   const openMap = async () => {
     await page.click('#btn-knowledge');
     await page.waitForSelector('#knowledge-map[open]');

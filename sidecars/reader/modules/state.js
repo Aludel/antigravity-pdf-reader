@@ -16,6 +16,8 @@ export const M1State = {
     provider: null,
     recipient: null,
     model: null,
+    endpointId: null,
+    endpointLabel: null,
     hostAgent: null,
     maxImages: 8,
   },
@@ -28,8 +30,9 @@ export const M1State = {
 export function setDoc(doc) {
   const prevId = M1State.doc ? M1State.doc.id : '';
   const nextId = doc ? doc.id : '';
+  const changed = prevId !== nextId || M1State.doc?.fp !== doc?.fp;
   M1State.doc = doc || null;
-  if (prevId !== nextId) {
+  if (changed) {
     M1State.mdSig = '0:0';
     M1State.draftSig = '0:0';
     M1State.trayItems = [];
@@ -38,7 +41,7 @@ export function setDoc(doc) {
     M1State.activeTask = null;
     M1State.activeTasks = [];
   }
-  emit('state:doc', { doc: M1State.doc, changed: prevId !== nextId });
+  emit('state:doc', { doc: M1State.doc, changed });
 }
 
 export function setPage(page) {
@@ -73,6 +76,8 @@ export function setAiConfig(cfg) {
     recipient: cfg.recipient || null,
     provider: cfg.provider || null,
     model: cfg.model || null,
+    endpointId: cfg.endpoint_id || null,
+    endpointLabel: cfg.endpoint_label || null,
     hostAgent: cfg.hostAgent || null,
     maxImages: Number(cfg.maxImages) || 8,
   };

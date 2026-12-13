@@ -18,9 +18,9 @@
 import { readAnswer } from './direct-stream.mjs';
 import { MAX_AI_IMAGES_BYTES, MAX_PNG_BYTES, PdfUploads, readTaskCapture, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
+  closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -41,6 +41,10 @@ const STATE_FILE = join(RUN_DIR, 'state.json');
 const OPEN_REQUEST_FILE = join(RUN_DIR, 'open_request.json');
 const NAV_REQUEST_FILE = join(RUN_DIR, 'nav_request.json');
 const CONTEXT_CAPTURE_FILE = join(RUN_DIR, 'context_capture.png');
+
+const MAX_SINGLE_CAPTURE_BYTES = 12 * 1024 * 1024;
+const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
+const MAX_SINGLE_CAPTURE_URL_LENGTH = PNG_DATA_URL_PREFIX.length + 4 * Math.ceil(MAX_SINGLE_CAPTURE_BYTES / 3);
 const STANDALONE_FILE = join(RUN_DIR, 'standalone.json');
 
 const IS_MAC = process.platform === 'darwin';
@@ -93,10 +97,13 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs', 'transfers.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
+const revokingReaderViews = new Map();
+const READER_VIEW_RE = /^rv_[0-9a-f]{32}$/;
+const readerViewKey = (doc, fp, view) => JSON.stringify([doc, fp, view]);
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
@@ -852,6 +859,9 @@ let stateWrites = Promise.resolve();
 api('/api/annotation-mode', d => {
   const state = readJson(STATE_FILE, {}) || {};
   if (typeof d.enabled === 'boolean') {
+    if (d.enabled && state.question_flows === 2) {
+      throw new Error('Live automatic annotation is retired. Ask from a selection in the reader.');
+    }
     if (d.enabled && d.expected !== (state.annotation_mode || '')) {
       throw new Error('Annotation mode changed. Review the setting again.');
     }
@@ -861,7 +871,8 @@ api('/api/annotation-mode', d => {
     });
     writeJsonAtomic(STATE_FILE, state);
   }
-  return { ok: true, revision: state.annotation_mode || '', enabled: state.annotation_enabled === true };
+  return { ok: true, revision: state.annotation_mode || '',
+    enabled: state.question_flows !== 2 && state.annotation_enabled === true };
 });
 
 function annotationAnchor(state) {
@@ -880,16 +891,20 @@ async function writeReaderState(d) {
   const doc = d.doc ? await getDocCached(d.doc) : null;
   // Check the persisted grant *after* the asynchronous lookup, then write synchronously.
   const prev = readJson(STATE_FILE, {}) || {};
+  const explicitQuestions = d.question_flows === 2 || prev.question_flows === 2;
+  const upgrading = explicitQuestions && prev.question_flows !== 2;
   const now = Date.now();
   const sent = Number.isSafeInteger(d.annotation_sent) ? Math.min(now, d.annotation_sent) : 0;
-  if ((d.annotation_mode !== undefined && d.annotation_mode !== (prev.annotation_mode || ''))
-      || (d.auto_annotate && (!prev.annotation_enabled || !prev.annotation_mode || !d.annotation_mode))) {
-    return { ok: true, revoked: true };
-  }
-  // Delivery order is not creation order. Do not restore an older chat or anchor.
-  if ((d.annotation_mode && sent < (prev.annotation_sent || 0))
-      || (d.renew_revision !== undefined && d.renew_revision !== prev.annotation_revision)) {
-    return { ok: true, superseded: true };
+  if (!upgrading) {
+    if ((d.annotation_mode !== undefined && d.annotation_mode !== (prev.annotation_mode || ''))
+        || (d.auto_annotate && (explicitQuestions || !prev.annotation_enabled || !prev.annotation_mode || !d.annotation_mode))) {
+      return { ok: true, revoked: true };
+    }
+    // Delivery order is not creation order. Do not restore an older chat or anchor.
+    if ((d.annotation_mode && sent < (prev.annotation_sent || 0))
+        || (d.renew_revision !== undefined && d.renew_revision !== prev.annotation_revision)) {
+      return { ok: true, superseded: true };
+    }
   }
   const pdfOffset = d.pdf_offset !== undefined
     ? (parseInt(d.pdf_offset, 10) || 0)
@@ -976,14 +991,16 @@ async function writeReaderState(d) {
     visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
     selection: sel,
     active_context: activeContext,
-    annotation_mode: prev.annotation_mode || '',
-    annotation_enabled: prev.annotation_enabled === true,
-    annotation_sent: Math.max(prev.annotation_sent || 0, sent),
+    annotation_mode: upgrading ? newRevision() : prev.annotation_mode || '',
+    annotation_enabled: !explicitQuestions && prev.annotation_enabled === true,
+    annotation_sent: explicitQuestions ? 0 : Math.max(prev.annotation_sent || 0, sent),
     annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0,
     tray_prompt: trayPrompt,
+    // Legacy heartbeats cannot re-enable an old grant or reveal tray drafts.
+    question_flows: explicitQuestions ? 2 : 1,
   };
   // A queued renewal never extends consent beyond 30 seconds from its creation.
-  if (d.auto_annotate === true && doc?.fp && doc.fp === d.annotation_fp
+  if (!explicitQuestions && d.auto_annotate === true && doc?.fp && doc.fp === d.annotation_fp
       && sent + ANNOTATION_LEASE_MS > now && (IS_STANDALONE || state.conversation_id)) {
     const sameSession = prev.annotation_until > now && prev.doc_id === doc.id
       && prev.annotation_fp === doc.fp && prev.conversation_id === state.conversation_id;
@@ -1359,15 +1376,39 @@ function detectDirectAiProvider() {
   const cfg = preferred ? (Object.hasOwn(providers, preferred) && providers[preferred])
     : configured.length === 1 ? configured[0] : null;
   if (!cfg) return null;
-  if (cfg.baseUrl) {
-    try {
-      cfg.recipient = new URL(cfg.baseUrl).host;
-    } catch { return null; }
-    if (!cfg.recipient) return null;
-  } else {
-    cfg.recipient = cfg.provider;
+  try {
+    let endpoint;
+    if (cfg.baseUrl) {
+      const base = new URL(cfg.baseUrl);
+      if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password
+          || base.href.includes('?') || base.href.includes('#')) return null;
+      cfg.recipient = base.host;
+      base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';
+      endpoint = base;
+    } else {
+      cfg.recipient = cfg.provider;
+      endpoint = cfg.provider === 'gemini'
+        ? new URL(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`)
+        : new URL('https://api.anthropic.com/v1/messages');
+    }
+    cfg.endpoint = endpoint.href;
+    cfg.endpoint_label = endpoint.origin + endpoint.pathname;
+    cfg.endpoint_id = createHash('sha256').update(cfg.endpoint).digest('hex');
+    return cfg;
+  } catch {
+    return null;
   }
-  return cfg;
+}
+
+function directDestination(cfg) {
+  return JSON.stringify([cfg.provider, cfg.recipient, cfg.model, cfg.endpoint_id]);
+}
+
+function requireCurrentDirectDestination(expected) {
+  const current = detectDirectAiProvider();
+  if (!current || directDestination(expected) !== directDestination(current)) {
+    throw new Error('Direct AI recipient or endpoint changed. Confirm the destination again.');
+  }
 }
 
 async function loadTaskImagesBase64(task) {
@@ -1382,6 +1423,10 @@ async function loadTaskImagesBase64(task) {
     const abs = resolveCapturePath(rel);
     if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
     const bytes = await readTaskCapture(abs, MAX_AI_IMAGES_BYTES - total);
+    if (snap.input_mode === 'single_selection'
+        && createHash('sha256').update(bytes).digest('hex') !== it.image_sha256) {
+      throw new Error('The submitted capture is unavailable. Select the material again.');
+    }
     total += bytes.length;
     images.push({ page: it.page, book_page: it.book_page, base64: bytes.toString('base64') });
   }
@@ -1413,12 +1458,11 @@ function buildDirectAiPrompt(task) {
 
 async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
   if (cfg.provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
     for (const img of images) {
       parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
     }
-    const res = await fetch(url, {
+    const res = await fetch(cfg.endpoint, {
       method: 'POST', redirect: 'error',
       signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
@@ -1431,7 +1475,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
     for (const img of images) {
       content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
     }
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await fetch(cfg.endpoint, {
       method: 'POST', redirect: 'error',
       signal,
       headers: {
@@ -1447,7 +1491,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
   for (const img of images) {
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
   }
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+  const res = await fetch(cfg.endpoint, {
     method: 'POST', redirect: 'error',
     signal,
     headers: {
@@ -1461,10 +1505,15 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
 
 function runDirectAiJob(task, cfg) {
   const taskId = task.id;
+  if (activeAiJobs.has(taskId)) return;
+  const view = task.snapshot?.reader_view_id;
+  const viewKey = view ? readerViewKey(task.doc_id, task.source_fp, view) : null;
+  if (viewKey && revokingReaderViews.has(viewKey)) return;
   const controller = new AbortController();
   const timeoutTimer = setTimeout(() => controller.abort(new Error('AI request timed out (90s)')), 90000);
-  let currentStage = 'thinking';
+  let currentStage = view ? 'queued' : 'thinking';
   const renewTimer = setInterval(() => {
+    if (currentStage === 'queued') return;
     worker.call('ai_task_update', {
       id: taskId,
       owner_id: GATEWAY_OWNER_ID,
@@ -1478,22 +1527,35 @@ function runDirectAiJob(task, cfg) {
     });
   }, 30000);
   renewTimer.unref?.();
-  const job = { controller, renewTimer, timeoutTimer, preview: '' };
+  const job = { controller, renewTimer, timeoutTimer, preview: '', viewKey };
   activeAiJobs.set(taskId, job);
 
   (async () => {
     try {
+      if (view) {
+        requireCurrentDirectDestination(cfg);
+        const claim = await worker.call('ai_claim_direct', {
+          id: taskId, owner_id: GATEWAY_OWNER_ID, reader_view_id: view,
+          single_destination: directDestination(cfg),
+        });
+        if (!claim?.claimed) return;
+        currentStage = 'streaming';
+      }
       const promptText = buildDirectAiPrompt(task);
       const images = await loadTaskImagesBase64(task);
       controller.signal.throwIfAborted();
-      await worker.call('ai_task_update', {
-        id: taskId,
-        owner_id: GATEWAY_OWNER_ID,
-        expected_status: 'thinking',
-        stage: 'streaming',
-        lease_seconds: 90,
-      });
-      currentStage = 'streaming';
+      if (!view) {
+        await worker.call('ai_task_update', {
+          id: taskId,
+          owner_id: GATEWAY_OWNER_ID,
+          expected_status: 'thinking',
+          stage: 'streaming',
+          lease_seconds: 90,
+        });
+        currentStage = 'streaming';
+      }
+      if (view) requireCurrentDirectDestination(cfg);
+      controller.signal.throwIfAborted();
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();
@@ -1515,7 +1577,7 @@ function runDirectAiJob(task, cfg) {
         author: 'ai_direct',
       });
     } catch (err) {
-      if (controller.signal.aborted && String(controller.signal.reason || '') === 'user_cancelled') return;
+      if (controller.signal.aborted && ['user_cancelled', 'reader_view_revoked'].includes(controller.signal.reason)) return;
       const msg = controller.signal.reason?.message || err?.message || 'AI annotation failed';
       await worker.call('ai_task_fail', {
         id: taskId,
@@ -1554,6 +1616,8 @@ api('/api/ai/config', () => {
     provider: cfg ? cfg.provider : null,
     recipient: cfg?.recipient || null,
     model: cfg ? cfg.model : null,
+    endpoint_id: cfg?.endpoint_id || null,
+    endpoint_label: cfg?.endpoint_label || null,
     hostAgent: detectHostAgent(),
     maxImages: 8,
   };
@@ -1586,17 +1650,59 @@ api('/api/ai/graph', async d => {
 });
 
 api('/api/ai/annotate', async (d) => {
-  const doc = await requireDoc(d.doc);
+  const single = Object.hasOwn(d, 'single_selection');
+  const doc = single ? await getDocCached(d.doc, { refresh: true }) : await requireDoc(d.doc);
+  if (single && (!doc?.fp || d.fp !== doc.fp)) throw new Error('PDF changed. Reopen before submitting.');
   const cfg = detectDirectAiProvider();
   const executionMode = d.execution_mode ?? d.mode ?? 'mcp';
   if (!['mcp', 'direct'].includes(executionMode)) throw new Error('Invalid AI execution mode');
-  if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient)) {
-    throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
+  if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient
+      || (single && (d.model !== cfg.model || d.endpoint_id !== cfg.endpoint_id
+          || (d.provider !== undefined && d.provider !== cfg.provider))))) {
+    throw new Error('Direct AI recipient unavailable or changed. Review the endpoint and model.');
+  }
+  let selectionFields;
+  if (single) {
+    if (Object.keys(d).some(k => k === 'tray_ids' || k.startsWith('anchor_')
+      || ['auto_annotate', 'annotation_binding', 'annotation_session'].includes(k))) {
+      throw new Error('Single selection cannot be combined with tray, anchor or automatic annotation fields.');
+    }
+    const selection = d.single_selection;
+    if (!selection || typeof selection !== 'object' || Array.isArray(selection)) {
+      throw new Error('Single selection must be an object.');
+    }
+    if (!['area', 'selection'].includes(selection.kind)) throw new Error('Invalid single selection kind.');
+    const fields = ['kind', 'page', 'bbox', selection.kind === 'area' ? 'image_data_url' : 'quote'];
+    if (Object.keys(selection).some(k => !fields.includes(k))) {
+      throw new Error('Unexpected single selection field; no image paths are accepted.');
+    }
+    if (typeof d.prompt !== 'string' || !d.prompt.trim() || d.prompt.length > 8000) {
+      throw new Error('Provide a nonempty question of at most 8000 characters.');
+    }
+    if (selection.kind === 'area') {
+      if (typeof selection.image_data_url !== 'string' || !selection.image_data_url.startsWith(PNG_DATA_URL_PREFIX)) {
+        throw new Error('An area selection requires a PNG data URL.');
+      }
+      if (selection.image_data_url.length > MAX_SINGLE_CAPTURE_URL_LENGTH) {
+        throw new Error('Capture image exceeds 12 MiB.');
+      }
+    }
+    selectionFields = { single_selection: selection };
+    if (executionMode === 'direct') {
+      if (typeof d.reader_view_id !== 'string' || !READER_VIEW_RE.test(d.reader_view_id)) {
+        throw new Error('Reader view changed. Confirm the selection again.');
+      }
+      if (revokingReaderViews.has(readerViewKey(doc.id, doc.fp, d.reader_view_id))) {
+        throw new Error('Reader view changed. Confirm the selection again.');
+      }
+      selectionFields.reader_view_id = d.reader_view_id;
+      selectionFields.single_destination = directDestination(cfg);
+    }
   }
   let annotationBinding;
   if (d.auto_annotate) {
     const state = readJson(STATE_FILE, {}) || {};
-    if (executionMode !== 'mcp' || state.doc_id !== doc.id || state.annotation_fp !== doc.fp
+    if (executionMode !== 'mcp' || state.question_flows === 2 || state.doc_id !== doc.id || state.annotation_fp !== doc.fp
         || !state.annotation_session || state.annotation_session !== d.annotation_session
         || state.conversation_id !== d.cid || !(state.annotation_until > Date.now())) {
       throw new Error('Automatic annotation context changed. Confirm the selection again.');
@@ -1605,21 +1711,31 @@ api('/api/ai/annotate', async (d) => {
     annotationBinding = { session: state.annotation_session, conversation: state.conversation_id };
   }
   const res = await worker.call('ai_task_create', {
-    doc: doc.id, fp: d.fp || '', annotation_binding: annotationBinding,
+    doc: doc.id, fp: d.fp || '',
     execution_mode: executionMode,
     idempotency_key: d.idempotency_key,
     retry_of: d.retry_of,
     target_mode: 'pdf_annotation',
-    prompt: String(d.prompt || ''),
-    ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
-    anchor_page: parseInt(d.anchor_page, 10) || 0,
-    ...(d.anchor_bbox !== undefined ? { anchor_bbox: d.anchor_bbox } : {}),
-    anchor_quote: String(d.anchor_quote || ''),
+    prompt: single ? d.prompt : String(d.prompt || ''),
+    ...(selectionFields || {
+      annotation_binding: annotationBinding,
+      ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
+      anchor_page: parseInt(d.anchor_page, 10) || 0,
+      ...(d.anchor_bbox !== undefined ? { anchor_bbox: d.anchor_bbox } : {}),
+      anchor_quote: String(d.anchor_quote || ''),
+    }),
     ...(executionMode === 'direct' ? { owner_id: GATEWAY_OWNER_ID, lease_seconds: 90 } : {}),
   });
   const task = res?.task || null;
-  if (executionMode === 'direct' && task && cfg && !res.replayed) {
-    runDirectAiJob(task, cfg);
+  if (executionMode === 'direct' && task && cfg) {
+    if (single) {
+      requireCurrentDirectDestination(cfg);
+      if (task.status === 'queued' && !task.owner_id && task.snapshot?.reader_view_id === d.reader_view_id) {
+        runDirectAiJob(task, cfg);
+      }
+    } else if (!res.replayed) {
+      runDirectAiJob(task, cfg);
+    }
   }
   return {
     ok: true,
@@ -1631,6 +1747,23 @@ api('/api/ai/annotate', async (d) => {
     provider: executionMode === 'direct' && cfg ? cfg.provider : null,
     model: executionMode === 'direct' && cfg ? cfg.model : null,
   };
+});
+
+api('/api/ai/revoke-view', d => {
+  if (typeof d.doc !== 'string' || !DOC_ID_RE.test(d.doc) || typeof d.fp !== 'string'
+      || !/^[a-f0-9]{64}$/.test(d.fp) || typeof d.reader_view_id !== 'string' || !READER_VIEW_RE.test(d.reader_view_id)) {
+    throw new Error('Invalid reader view.');
+  }
+  const key = readerViewKey(d.doc, d.fp, d.reader_view_id);
+  const pending = revokingReaderViews.get(key);
+  if (pending) return pending;
+  const revocation = worker.call('ai_revoke_view', { doc: d.doc, fp: d.fp, reader_view_id: d.reader_view_id })
+    .finally(() => revokingReaderViews.delete(key));
+  revokingReaderViews.set(key, revocation);
+  for (const job of activeAiJobs.values()) {
+    if (job.viewKey === key) job.controller.abort('reader_view_revoked');
+  }
+  return revocation;
 });
 
 function isGatewayOwnerAlive(ownerId) {
@@ -1791,7 +1924,8 @@ function startStandaloneServer() {
           res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
           return;
         }
-        const limit = requestBodyLimit(u.pathname);
+        const limit = Math.min(requestBodyLimit(u.pathname),
+          u.pathname === '/api/ai/annotate' ? 17 * 1024 * 1024 : Infinity);
         const chunks = [];
         let total = 0;
         for await (const ch of req) {

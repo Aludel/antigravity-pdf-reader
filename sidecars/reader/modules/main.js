@@ -10,8 +10,9 @@ import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.j
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { openKnowledge, closeKnowledge, isKnowledgeOpen } from './knowledge.js';
-import { initTray, refreshTray, addToTray, renderTray } from './tray.js';
-import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
+import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
+import { initAiAnnot, syncActiveTasksFromPoll, prepareAnnotationDocumentChange } from './ai-annot.js';
+import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
 import {
   initNotesSplit,
   flushNotes,
@@ -47,6 +48,7 @@ function handlePollUpdate(payload, mirrorChanged = false) {
 export function initM1() {
   initTray();
   initAiAnnot();
+  initQuestion();
   initNotesSplit();
 
   const bridge = window.__pdfReaderBridge;
@@ -64,7 +66,12 @@ export function initM1() {
     createAgentBeacon,
     resolveAgentBrand,
     addToTray,
-    renderTray,
+    openAnnotationQuestion,
+    prepareAnnotationDocumentChange,
+    refreshQuestionDestinations() {
+      renderChatAction();
+      renderQuestionDestination();
+    },
     openNotesSplit,
     openKnowledge,
     closeKnowledge,
@@ -93,9 +100,6 @@ export function initM1() {
       setLang(lang);
     },
     onPollUpdate: handlePollUpdate,
-    requestAddToTray(payload) {
-      emit('tray:add-request', payload);
-    },
     getPollParams() {
       return { traySig: M1State.traySig };
     },

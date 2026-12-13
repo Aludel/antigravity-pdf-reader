@@ -50,9 +50,6 @@
         <button id="btn-area" type="button" class="icon-btn" title="Area Marquee (A or Option+Drag)" aria-label="Area marquee">
           <svg class="ico" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
         </button>
-        <button id="btn-auto-annotate" type="button" class="icon-btn" aria-pressed="false" title="Always annotate AI answers" aria-label="Always annotate AI answers">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M12 4H5a2 2 0 0 0-2 2v15l5-4h10a2 2 0 0 0 2-2v-3"/><path d="M17 1q.5 5 5 5-4.5.5-5 5-.5-4.5-5-5 4.5 0 5-5Z"/><path d="M7 10h3m-3 3h7"/></svg><span id="auto-annotate-label"></span>
-        </button>
         <button id="btn-page-note" type="button" class="icon-btn" title="Notes Sidebar (N)" aria-label="Page note">
           <svg class="ico" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
         </button>
@@ -123,18 +120,22 @@
           <div id="viewer" class="pdfViewer"></div>
         </div>
 
-        <!-- ===== top multi-item collector bar (0px when empty, compact bar when populated) ===== -->
-        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Multi-select Q&A and AI annotation collector">
+        <!-- Question materials are not shared until the reader confirms sending. -->
+        <section id="capture-tray" class="capture-tray tray-empty" aria-labelledby="tray-heading">
+          <div class="tray-intro">
+            <h2 id="tray-heading">Ask in chat</h2>
+            <span id="tray-count" class="tray-count" role="status"></span>
+          </div>
           <div id="tray-cards" class="tray-cards"></div>
           <div class="tray-controls">
-            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected items or request an AI note…" autocomplete="off">
-            <button id="tray-send-chat" type="button" class="tbtn hidden">Send to current chat</button>
-            <button id="tray-copy-chat" type="button" class="tbtn">Copy question</button>
-            <button id="tray-ai-note" type="button" class="primary-btn small">AI Note</button>
-            <button id="tray-direct" type="button" class="tbtn hidden"></button>
-            <button id="tray-clear-selected" type="button" class="tbtn hidden">Clear selected</button>
-            <button id="tray-clear" type="button" class="pill-x" title="Clear collector" aria-label="Clear collector">×</button>
+            <input id="tray-prompt" class="tray-prompt" type="text" maxlength="4000" aria-label="Question for chat" aria-describedby="tray-hint" placeholder="Ask about selected items…" autocomplete="off">
+            <button id="tray-send-chat" type="button" class="primary-btn small">Send to chat</button>
           </div>
+          <div class="tray-tools">
+            <button id="tray-clear-selected" type="button" class="tbtn hidden">Remove selected</button>
+            <button id="tray-clear" type="button" class="pill-x" title="Clear all materials" aria-label="Clear all materials">×</button>
+          </div>
+          <span id="tray-hint" class="sr-only">Answer in chat only. No annotation is created.</span>
         </section>
 
         <!-- ===== top sub-pills directly below topbar (clear of bottom Ask pill) ===== -->
@@ -151,13 +152,8 @@
             <button id="pen-close" type="button" class="pill-x" title="Exit pen (Esc)" aria-label="Exit pen">×</button>
           </div>
 
-          <!-- slim pinned context chip -->
-          <div id="ctx-chip" class="top-pill ctx-chip hidden" role="status" aria-live="polite">
-            <span class="ctx-pin" aria-hidden="true"><svg class="ico ico-xs" viewBox="0 0 24 24"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg></span>
-            <span id="ctx-chip-text" class="ctx-chip-text"></span>
-            <button id="ctx-preview-btn" type="button" class="pill-act">Preview</button>
-            <button id="ctx-clear-btn" type="button" class="pill-x" title="Clear pinned context" aria-label="Clear context">×</button>
-          </div>
+          <span id="legacy-annotation-status" class="top-pill legacy-annotation-status" role="status" hidden></span>
+          <span id="annotation-navigation-warning" class="top-pill legacy-annotation-status" role="status" hidden></span>
 
           <!-- AI annotation breathing status pill -->
           <div id="ai-status-pill" class="top-pill ai-pill hidden" role="status" aria-live="polite">
@@ -168,17 +164,6 @@
             <button id="ai-status-retry" type="button" class="pill-act hidden">Retry</button>
             <button id="ai-status-cancel" type="button" class="pill-x" title="Cancel AI task" aria-label="Cancel AI task">×</button>
           </div>
-        </div>
-
-        <!-- ===== pinned context preview popover ===== -->
-        <div id="ctx-preview" class="floating ctx-preview hidden" role="dialog" aria-label="Pinned context preview">
-          <div class="ctx-preview-head">
-            <span id="ctx-preview-title" class="ctx-preview-title"></span>
-            <button id="ctx-preview-close" type="button" class="pill-x" aria-label="Close">×</button>
-          </div>
-          <img id="ctx-preview-img" class="ctx-preview-img hidden" alt="Pinned area capture">
-          <div id="ctx-preview-quote" class="ctx-preview-quote hidden"></div>
-          <div class="ctx-preview-tip" id="ctx-preview-tip">Ask naturally in the main chat — the agent reads this pinned context automatically.</div>
         </div>
 
         <!-- ===== find bar ===== -->
@@ -196,7 +181,7 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
             </div>
             <h2 id="empty-title">Read PDFs with Live Context</h2>
-            <p id="empty-desc">Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.</p>
+            <p id="empty-desc">Select text or Option-drag a figure. Ask for an annotation beside it, or collect items to ask in chat.</p>
             <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
             <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.</p>
             <div id="empty-recent" class="empty-recent"></div>
@@ -216,8 +201,8 @@
             </div>
             <span class="sep"></span>
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
-            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin" title="Single quick ask: pin this selection and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
-            <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect multiple items across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
+            <button type="button" class="tbtn strong" data-act="annotate" id="sel-annotate" title="Answer as an annotation at this selection"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Ask &amp; annotate</span></button>
+            <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect this selection for a chat question">＋ Add to chat</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
           </div>
           <div id="sel-followup-row" class="sel-row hidden">
@@ -237,8 +222,8 @@
             <button type="button" class="swatch sw-blue" data-area-color="blue" title="Save area note: Question"></button>
           </div>
           <span class="sep"></span>
-          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin" title="Single quick ask: pin this crop and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
-          <button type="button" class="tbtn" data-area-act="tray" id="area-tray" title="Collect multiple crops/texts across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
+          <button type="button" class="tbtn strong" data-area-act="annotate" id="area-annotate" title="Answer as an annotation beside this crop"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Ask &amp; annotate</span></button>
+          <button type="button" class="tbtn" data-area-act="tray" id="area-tray" title="Collect this selection for a chat question">＋ Add to chat</button>
           <button type="button" class="tbtn" data-area-act="copy" id="area-copy">Copy Image</button>
           <button type="button" class="pill-x" data-area-act="cancel" id="area-cancel" title="Cancel (Esc)" aria-label="Cancel">×</button>
         </div>
@@ -253,7 +238,8 @@
               <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
             </div>
             <span id="pop-badge" class="pop-kind-badge hidden"></span>
-            <button id="pop-pin" type="button" class="tbtn strong" title="Single quick ask: pin this annotation and ask directly in chat"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Quick Ask</span></button>
+            <button id="pop-annotate" type="button" class="tbtn strong" title="Answer as an annotation at this selection"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Ask &amp; annotate</span></button>
+            <button id="pop-tray" type="button" class="tbtn" title="Collect this selection for a chat question">＋ Add to chat</button>
             <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text or image">Copy</button>
             <button id="pop-delete" type="button" class="icon-btn danger" title="Delete note" aria-label="Delete">
               <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>
@@ -324,12 +310,12 @@
 
         <div id="tray-preview-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="tray-preview-title">
           <div class="modal-card tray-preview-card">
-            <div class="ctx-preview-head">
+            <div class="tray-preview-head">
               <span id="tray-preview-title" class="modal-title"></span>
               <button id="tray-preview-close" type="button" class="pill-x" aria-label="Close">×</button>
             </div>
             <img id="tray-preview-img" class="tray-preview-img hidden" alt="Capture preview">
-            <div id="tray-preview-quote" class="ctx-preview-quote hidden"></div>
+            <div id="tray-preview-quote" class="tray-preview-quote hidden"></div>
           </div>
         </div>
 
@@ -364,10 +350,46 @@
           </div>
         </form>
       </dialog>
-      <dialog id="handoff-review" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
+      <dialog id="annotation-question" class="question-dialog" aria-labelledby="annotation-question-title" aria-describedby="annotation-question-help">
+        <form id="annotation-question-form" class="question-form">
+          <header class="question-head">
+            <span class="question-icon" aria-hidden="true">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M5 4h10l4 4v7a4 4 0 0 1-4 4H8l-4 2V6a2 2 0 0 1 1-2Z"/><path d="m11 8 1.05 2.95L15 12l-2.95 1.05L11 16l-1.05-2.95L7 12l2.95-1.05Z"/></svg>
+            </span>
+            <div>
+              <h2 id="annotation-question-title">Ask &amp; annotate</h2>
+              <p id="annotation-question-help">The answer stays beside this selection. Your original PDF won’t change.</p>
+            </div>
+          </header>
+          <div class="question-source">
+            <div id="annotation-question-page" class="question-source-label"></div>
+            <blockquote id="annotation-question-quote" class="question-quote" dir="auto" hidden></blockquote>
+            <img id="annotation-question-image" class="question-image" alt="Selected crop" hidden>
+          </div>
+          <label for="annotation-question-prompt" id="annotation-question-label">Question</label>
+          <input id="annotation-question-prompt" type="text" maxlength="4000" autocomplete="off" autofocus dir="auto">
+          <label id="annotation-provider-row" class="question-provider" hidden>
+            <span id="annotation-provider-label">AI provider</span>
+            <select id="annotation-provider">
+              <option value="mcp">Connected chat</option>
+              <option value="direct"></option>
+            </select>
+          </label>
+          <div id="annotation-destination" class="question-destination">
+            <strong id="annotation-destination-label"></strong>
+            <p id="annotation-destination-info"></p>
+          </div>
+          <p id="annotation-question-error" class="question-error" role="alert" hidden></p>
+          <footer class="question-actions">
+            <button id="annotation-question-cancel" type="button" class="ghost-btn small">Cancel</button>
+            <button id="annotation-question-submit" type="button" class="primary-btn small">Ask &amp; annotate</button>
+          </footer>
+        </form>
+      </dialog>
+      <dialog id="handoff-review" class="question-dialog handoff-dialog" aria-labelledby="handoff-title" aria-describedby="handoff-warning">
         <h2 id="handoff-title"></h2>
-        <p id="handoff-target"></p>
-        <p id="handoff-warning"></p>
+        <p id="handoff-target" class="handoff-target"></p>
+        <p id="handoff-warning" class="handoff-warning"></p>
         <form method="dialog">
           <button id="handoff-cancel" class="tbtn" value="cancel" autofocus>Cancel</button>
           <button id="handoff-confirm" class="primary-btn small" value="confirm">Send</button>

@@ -24,7 +24,9 @@ All files read or created by the plugin remain strictly on your local filesystem
 
 ## 3. Interaction with Your AI Host
 
-**Send to current chat** sends the typed question and a local snapshot ID to the connected Antigravity conversation. **Copy question** only prepares clipboard text. The host can request selected screenshots and excerpts by ID for 24 hours. Removing a tray item does not revoke a submitted snapshot. Expiry limits access and does not guarantee immediate deletion.
+**Add to chat** collects materials locally. After confirmation, **Send to chat** shares a question and read-only snapshot reference with the reviewed conversation. **Copy question** prepares clipboard text instead. **Ask & annotate** creates a separate, one-selection task, with server-side limits on where that task can write. When sending isn't supported, the reader lets you copy that annotation instruction. A configured direct provider receives the document name, question, and single selection only after you choose and confirm it. The reader does not modify the source PDF.
+
+A connected host can request the confirmed material using its reference for up to 24 hours. Unsubmitted tray materials and new annotation task IDs are not included in live MCP context. Removing a collected item does not revoke an already submitted chat snapshot. Expiration limits access and does not guarantee immediate deletion.
 
 When you invoke an MCP tool (such as `pdf_read`, `pdf_search`, `pdf_outline`, `pdf_page_image`, or `pdf_notes`) or submit a question from the PDF Reader UI, the requested text snippet, metadata, or rendered page image is returned over local `stdio` to the MCP client you are actively using (e.g., Antigravity, Claude Desktop, or DeepSeek Harness). From that point onward, handling of conversation context is governed by the privacy policy of your chosen AI host and model provider.
 
