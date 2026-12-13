@@ -9,7 +9,7 @@ import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './st
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
-import { openKnowledge, closeKnowledge, isKnowledgeOpen } from './knowledge.js';
+import { openKnowledge, closeKnowledge, cancelKnowledgeInteraction, focusKnowledgeSearch, isKnowledgeOpen } from './knowledge.js';
 import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll, prepareAnnotationDocumentChange } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
@@ -75,6 +75,8 @@ export function initM1() {
     openNotesSplit,
     openKnowledge,
     closeKnowledge,
+    cancelKnowledgeInteraction,
+    focusKnowledgeSearch,
     isKnowledgeOpen,
     relayoutSidebars() {
       emit('layout:sidebars');

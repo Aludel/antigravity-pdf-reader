@@ -2,10 +2,11 @@ import { aiApi, apiPost } from './api.js';
 import { edgeTitle, relationSentence } from './knowledge-links.js';
 import { tr } from './state.js';
 
-export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setGraph, el, button }) {
+export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setGraph, el, button, onSettingsOpen, onSettingsClose }) {
   let grant = null;
   let options = null;
   let settings = null;
+  let consentTimer = null;
   let output = null;
   let selected = '';
   let remainingBudget = null;
@@ -52,6 +53,8 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
   function revoke() {
     const token = grant;
     grant = null;
+    clearTimeout(consentTimer);
+    consentTimer = null;
     options = null;
     batches.clear();
     label.setAttribute('aria-pressed', 'false');
@@ -65,6 +68,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
 
   async function openSettings() {
     if (settings?.open) return;
+    onSettingsOpen?.();
     const modal = el('dialog', 'kg-graph-confirm kg-link-ai-dialog');
     settings = modal;
     modal.setAttribute('aria-label', tr('AI connections', 'AI 连线设置'));
@@ -76,7 +80,11 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     const contents = el('div', 'kg-link-ai-fields');
     const dismiss = button(tr('Close', '关闭'), () => modal.close(), 'kg-ghost-btn');
     modal.append(heading, status, allowance, contents, dismiss);
-    modal.addEventListener('close', () => { modal.remove(); if (settings === modal) settings = null; }, { once: true });
+    modal.addEventListener('close', () => {
+      modal.remove();
+      if (settings === modal) settings = null;
+      if (current()) onSettingsClose?.();
+    }, { once: true });
     document.body.append(modal);
     modal.showModal();
     if (grant && options?.expires <= Date.now()) void revoke().catch(() => {});
@@ -149,6 +157,11 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
           remainingBudget = res.budget;
           options = { first, last, mode: choice, destination, model: cfg.model, expires: res.expires };
           label.setAttribute('aria-pressed', 'true');
+          // The map's visible consent badge must not outlive the grant it represents.
+          clearTimeout(consentTimer);
+          consentTimer = setTimeout(() => {
+            if (grant === res.grant) void revoke().catch(() => {});
+          }, Math.max(0, res.expires - Date.now()));
           modal.close();
         } catch (err) {
           status.textContent = err.message;

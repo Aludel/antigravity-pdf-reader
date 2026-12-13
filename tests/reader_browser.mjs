@@ -913,31 +913,55 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
     await page.click('#btn-knowledge');
     await page.waitForSelector('#knowledge-map[open]');
   };
+  const mapNode = name => page.locator('.kg-node').filter({ hasText: new RegExp('^' + name + '$') });
+  const mapView = async selector => {
+    await page.click('.kg-view-tools > summary');
+    await page.click(selector);
+  };
+  const mapMore = async (selector, name) => {
+    await page.click('.kg-more-tools > summary');
+    await page.click(selector);
+    await mapNode(name).click();
+  };
+  const showEvidence = async () => {
+    const evidence = page.locator('.kg-card-evidence');
+    await evidence.waitFor();
+    if (await evidence.getAttribute('open') === null) await evidence.locator('summary').click();
+  };
   await openMap();
   await page.click('.kg-add');
   await page.fill('.kg-form [name=name]', 'Alpha');
+  await page.click('.kg-edit-options summary');
   await page.fill('.kg-form [name=summary]', 'Energy $E=mc^2$');
   await page.click('.kg-save');
+  await showEvidence();
   await page.waitForSelector('.kg-summary .katex');
-  await page.click('.kg-progress');
+  await page.click('.kg-action-learn');
+  await mapNode('Alpha').click();
   await page.waitForSelector('.kg-node[data-stage="1"]');
-  await page.click('.kg-progress');
+  await page.click('.kg-action-review');
+  await mapNode('Alpha').click();
   await page.waitForSelector('.kg-node[data-stage="2"]');
-  await page.click('.kg-progress');
+  await mapMore('.kg-action-mention', 'Alpha');
   await page.locator('.kg-details p').filter({ hasText: /Mentions 1|再次提及 1/ }).waitFor();
   await page.click('.kg-add');
   await page.fill('.kg-form [name=name]', 'Prerequisite');
+  await page.click('.kg-edit-options summary');
   await page.selectOption('.kg-form [name=origin]', 'supplement');
   await page.fill('.kg-form [name=summary]', 'Background from another book');
   await page.click('.kg-save');
+  await page.click('.kg-action-link');
+  await page.click('.kg-relation-pick[data-relation=requires]');
+  await mapNode('Prerequisite').click();
+  await mapNode('Alpha').click();
   await page.click('.kg-link');
   await page.waitForSelector('.kg-connection');
-  await page.click('.kg-focus');
+  await mapView('.kg-focus');
   await page.click('.kg-neighbor');
   assert.equal(await page.innerText('.kg-hub strong'), 'Alpha');
   await page.click('.kg-follow');
   assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
-  await page.click('.kg-focus');
+  await mapView('.kg-focus');
   // Verify default left-sidebar dock, no PDF-init clutter inside map bar, resizer width adjustment, and Obsidian-style spring dragging.
   assert.equal(await page.locator('#knowledge-map .kg-scan').count(), 0);
   assert.equal(await page.locator('#knowledge-map .kg-ai-trigger').count(), 0);
@@ -1016,7 +1040,8 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
   await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
   // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle.
-  await page.locator('.kg-secondary-btn').click();
+  await page.click('.kg-action-edit');
+  await mapNode('Alpha').click();
   await page.waitForSelector('.kg-edit-form');
   const editFit = await page.evaluate(() => {
     const dlg = document.getElementById('knowledge-map').getBoundingClientRect();
@@ -1045,18 +1070,20 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.locator('.kg-edit-form .kg-ghost-btn').last().click();
 
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
-  await page.click('.kg-mode');
+  await mapView('.kg-mode');
   assert.ok(await page.locator('.kg-node').count() === 2);
-  await page.click('.kg-isolated');
+  await mapView('.kg-isolated');
   assert.equal(await page.locator('.kg-node').count(), 0);
   await page.keyboard.press('Escape');
   await page.reload();
   await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   await openMap();
   await page.waitForSelector('.kg-node[data-stage="2"]');
+  assert.equal(await page.locator('.kg-node[aria-pressed=true]').count(), 0);
+  await mapNode('Alpha').click();
   assert.equal(await page.locator('.kg-connection').count(), 1);
   // In left-sidebar docked mode, jumping navigates the PDF while keeping the sidebar open.
-  await page.click('.kg-jump');
+  await mapMore('.kg-action-jump', 'Alpha');
   assert.equal(await page.isVisible('#knowledge-map'), true);
   // Expanding to modal mode closes on jump so the PDF is unobstructed.
   await page.click('.kg-dock-toggle');
@@ -1067,7 +1094,7 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await wideHandle.press('ArrowDown');
   assert.ok((await page.locator('.kg-details').boundingBox()).height < wideHeight - 30);
   await wideHandle.press('Home');
-  await page.click('.kg-jump');
+  await mapMore('.kg-action-jump', 'Alpha');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await page.click('#btn-more');
   await page.click('#mi-initialize');
@@ -1107,9 +1134,10 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
     await route.fulfill({ response, json });
   };
   await page.route('**/api/book-index', initialRegion);
-  await page.click('.kg-lookup');
+  await mapMore('.kg-lookup', 'Gradient descent');
   await page.click('.kg-pin');
   await page.unroute('**/api/book-index', initialRegion);
+  await showEvidence();
   await page.waitForSelector('.kg-source');
   assert.match(await page.innerText('.kg-source'), /定义|Definition/);
   execFileSync(python, ['-c', `
@@ -1121,10 +1149,11 @@ text = "Gradient descent is defined as an optimization method."
 pdf_store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
     1: {"text": text, "blocks": [{"text": text, "bbox": [0.3, 0.1, 0.4, 0.1]}]}})
 `, docId], { env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
-  await page.click('.kg-lookup');
+  await mapMore('.kg-lookup', 'Gradient descent');
   await page.click('.kg-evidence-review .kg-update-region');
+  await showEvidence();
   await page.waitForSelector('.kg-source');
-  await page.click('.kg-lookup');
+  await mapMore('.kg-lookup', 'Gradient descent');
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
   assert.equal(await page.locator('.kg-evidence-review').count(), 0);
   const changedText = async route => {
@@ -1274,9 +1303,10 @@ with pymupdf.open() as doc:
     if (term !== '学习率') await initialize();
   }
   async function connect(source, target, relation) {
-    await page.locator('.kg-node').filter({ hasText: new RegExp('^' + source + '$') }).click();
-    await page.selectOption('.kg-form [name=target]', { label: target });
-    await page.selectOption('.kg-form [name=relation]', relation);
+    await page.click('.kg-action-link');
+    await page.click(`.kg-relation-pick[data-relation="${relation}"]`);
+    await mapNode(source).click();
+    await page.selectOption('.kg-link-preview [name=target]', { label: target });
     const saved = page.waitForResponse(r => r.url().endsWith('/api/knowledge'));
     await page.click('.kg-link');
     await saved;
@@ -1285,12 +1315,13 @@ with pymupdf.open() as doc:
   await connect('导数', '梯度', 'requires');
   await connect('梯度', '梯度下降', 'requires');
   await connect('梯度', '学习率', 'related');
-  await page.click('.kg-focus');
+  await mapNode('梯度').click();
+  await mapView('.kg-focus');
   assert.equal(await page.locator('.kg-neighbor').count(), 3);
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '导数' }).innerText(), /先修/);
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
   if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
-  await page.click('.kg-focus');
+  await mapView('.kg-focus');
   await initialize();
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
@@ -1412,6 +1443,8 @@ assert batch["phase"] == "done", batch
   rmSync(root, { recursive: true, force: true });
 }
 
-// Keep the optional assessment on the same serial acceptance path used by CI.
+// Keep focused scenarios on the same serial acceptance path used by CI.
+execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });

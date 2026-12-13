@@ -4031,16 +4031,29 @@ window.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
-  const inField = Boolean(e.target?.closest?.('input, textarea, [contenteditable]'));
+  const inField = Boolean(e.target?.closest?.('input, select, textarea, [contenteditable]'));
   const stop = () => {
     e.preventDefault();
     e.stopPropagation();
   };
   const openModals = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal'));
   const otherModal = openModals.some((d) => d.id !== 'knowledge-map');
+  const inKnowledge = Boolean(e.target?.closest?.('#knowledge-map, #kg-resizer'));
+  if (e.key === 'Escape' && !otherModal) {
+    if (inKnowledge && e.target?.tagName === 'SELECT' && CSS.supports('selector(:open)') && e.target.matches(':open')) return;
+    if (window.__pdfReaderM1?.cancelKnowledgeInteraction?.()) {
+      stop();
+      return;
+    }
+  }
   if (!otherModal && !inField && !mod && !e.altKey && key === 'k' && window.__pdfReaderM1?.isKnowledgeOpen?.()) {
     stop();
-    window.__pdfReaderM1.closeKnowledge();
+    if (!window.__pdfReaderM1.cancelKnowledgeInteraction?.()) window.__pdfReaderM1.closeKnowledge();
+    return;
+  }
+  if (!otherModal && inKnowledge && mod && !e.altKey && !e.shiftKey && key === 'f'
+      && window.__pdfReaderM1?.focusKnowledgeSearch?.()) {
+    stop();
     return;
   }
   if (openModals.length) return;
@@ -4049,17 +4062,7 @@ window.addEventListener('keydown', (e) => {
     if (closeTopmost()) stop();
     return;
   }
-  const inKnowledge = Boolean(e.target?.closest?.('#knowledge-map, #kg-resizer'));
-  if (inKnowledge) {
-    if (mod && !e.altKey && !e.shiftKey && key === 'f') {
-      const kgSearch = document.querySelector('#knowledge-map .kg-search');
-      if (kgSearch) {
-        stop();
-        kgSearch.focus();
-      }
-    }
-    return;
-  }
+  if (inKnowledge) return;
   if (mod && !e.altKey && !e.shiftKey && key === '[') {
     stop();
     navBack();
