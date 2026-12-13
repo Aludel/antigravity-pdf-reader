@@ -130,7 +130,7 @@ SIDECAR_LINK = "sidecar://pdf-reader/reader/"
 READER_ENTRY = READER_DIR / "main.mjs"
 # Keep in sync with sidecars/reader/main.mjs and loader.js. The release number
 # can stay unchanged between source builds whose gateway contracts differ.
-READER_PROTOCOL = 2
+READER_PROTOCOL = 3
 STANDALONE_FILE = RUN_DIR / f"standalone-v{READER_PROTOCOL}.json"
 STANDALONE_OPEN_REQUEST_FILE = RUN_DIR / f"open_request-standalone-v{READER_PROTOCOL}.json"
 STANDALONE_NAV_REQUEST_FILE = RUN_DIR / f"nav_request-standalone-v{READER_PROTOCOL}.json"

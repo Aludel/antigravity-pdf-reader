@@ -5,12 +5,11 @@
  */
 
 import { emit } from './bus.js';
-import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './state.js';
+import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks, tr } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
-import { pdfPageGroups } from './book-index.js';
-import { openKnowledge, closeKnowledge, cancelKnowledgeInteraction, focusKnowledgeSearch, isKnowledgeOpen } from './knowledge.js';
+import { pdfPageGroups } from './page-groups.js';
 import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
@@ -23,6 +22,30 @@ import {
   onItemsChanged,
   onMdSigChanged,
 } from './notes-split.js';
+
+let knowledge;
+let openRequest = 0;
+const cancelKnowledgeOpen = () => { openRequest++; };
+
+async function openKnowledge(initialize = false) {
+  const bridge = window.__pdfReaderBridge;
+  const otherwiseBusy = () => document.querySelector('dialog:modal, .modal:not(.hidden)');
+  if (bridge?.knowledgeEnabled === false || bridge?.settingsOpen || otherwiseBusy()) return;
+  const doc = bridge?.doc;
+  if (!doc?.fp) return bridge?.toast(tr('Open a PDF first', '请先打开 PDF'));
+  if (knowledge) return knowledge.openKnowledge(initialize);
+
+  const turn = ++openRequest;
+  try {
+    knowledge = await window.__pdfReaderLoadKnowledge();
+  } catch (error) {
+    if (turn !== openRequest) return;
+    globalThis.__pdfReaderReport?.('error', 'knowledge: ' + error.message, error.stack);
+    return bridge.toast(tr('Could not load the knowledge map. Try opening it again.', '无法加载知识导图，请重新打开。'));
+  }
+  if (turn === openRequest && bridge.knowledgeEnabled && !bridge.settingsOpen && !otherwiseBusy()
+      && bridge.doc?.id === doc.id && bridge.doc?.fp === doc.fp) return knowledge.openKnowledge(initialize);
+}
 
 function handlePollUpdate(payload, mirrorChanged = false) {
   if (!payload || typeof payload !== 'object') return;
@@ -75,10 +98,12 @@ export function initM1() {
     openNotesSplit,
     openKnowledge,
     pdfPageGroups,
-    closeKnowledge,
-    cancelKnowledgeInteraction,
-    focusKnowledgeSearch,
-    isKnowledgeOpen,
+    closeKnowledge() { cancelKnowledgeOpen(); knowledge?.closeKnowledge(); },
+    cancelKnowledgeOpen,
+    cancelKnowledgeInteraction: () => knowledge?.cancelKnowledgeInteraction() || false,
+    focusKnowledgeSearch: () => knowledge?.focusKnowledgeSearch() || false,
+    isKnowledgeOpen: () => knowledge?.isKnowledgeOpen() || false,
+    knowledgeInUse: () => Boolean(knowledge?.isKnowledgeOpen() || knowledge?.isBookIndexRunning()),
     relayoutSidebars() {
       emit('layout:sidebars');
     },

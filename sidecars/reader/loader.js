@@ -5,9 +5,9 @@
  * gateway. The gateway authenticates with a cookie or the pane token, and the proxy
  * drops the cookie for requests that carry an Origin header, which module-script
  * requests always do: `<script type="module">` / `import()` of our files get 401 and
- * the pane stays blank. So fetch all ES module sources with the pane token, rewrite
- * relative `./xxx.js` imports in strict topological DAG order to blob: URLs, and
- * import them from blob: URLs so zero native ESM network requests ever happen.
+ * the pane stays blank. So fetch ES module sources with the pane token, rewrite
+ * relative `./xxx.js` imports in topological order to blob: URLs, and import
+ * them from blob: URLs. The optional graph pack uses the same path on demand.
  */
 (function () {
   'use strict';
@@ -18,7 +18,7 @@
   } catch (e) {}
 
   // Keep in sync with main.mjs and server/mcp_server.py.
-  var READER_PROTOCOL = 2;
+  var READER_PROTOCOL = 3;
 
   var MODULE_ORDER = [
     'bus.js',
@@ -31,12 +31,16 @@
     'ai-annot.js',
     'question.js',
     'notes-split.js',
-    'knowledge-links.js', 'graph-ai.js',
-    'knowledge-mastery.js', 'knowledge-link-ai.js',
-    'book-index.js', 'knowledge.js',
+    'page-groups.js',
     'pdf-export.js',
     'main.js',
   ];
+  var GRAPH_MODULE_ORDER = [
+    'knowledge-links.js', 'graph-ai.js',
+    'knowledge-mastery.js', 'knowledge-link-ai.js',
+    'book-index.js', 'knowledge.js',
+  ];
+  var GRAPH_LOAD_TIMEOUT_MS = 12000;
 
   function fetchFn() {
     return window.sidecar && window.sidecar.fetch
@@ -44,8 +48,11 @@
       : window.fetch.bind(window);
   }
 
-  function get(path) {
-    return fetchFn()(path, { method: 'GET' }).then(function (res) {
+  function get(path, signal, assertCurrent) {
+    var opts = { method: 'GET' };
+    if (signal) opts.signal = signal;
+    return fetchFn()(path, opts).then(function (res) {
+      if (assertCurrent) assertCurrent();
       if (!res.ok) throw new Error(path + ' → HTTP ' + res.status);
       return res.text();
     });
@@ -72,6 +79,92 @@
       s.onload = function () { URL.revokeObjectURL(u); resolve(); };
       s.onerror = function (err) { URL.revokeObjectURL(u); reject(err); };
       document.head.appendChild(s);
+    });
+  }
+
+  function loadStyle(href) {
+    var style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.media = 'not all'; // Load, but don't paint until the same attempt succeeds.
+    style.href = href;
+    var cancel;
+    var ready = new Promise(function (resolve, reject) {
+      cancel = function (err) {
+        style.onload = style.onerror = null;
+        style.remove();
+        reject(err);
+      };
+      style.onload = function () {
+        style.onload = style.onerror = null;
+        resolve(style);
+      };
+      style.onerror = function () {
+        cancel(new Error('Could not load ' + href));
+      };
+      document.head.appendChild(style);
+    });
+    return { ready: ready, cancel: cancel };
+  }
+
+  function loadGraphPack(blobMap, query) {
+    // The local preload forwards RequestInit to browser fetch. Don't pass a
+    // native AbortSignal to an embedded bridge that may serialize options.
+    var nativeFetch = window.__PDF_READER_STANDALONE__ || !(window.sidecar && window.sidecar.fetch);
+    var controller = nativeFetch && typeof AbortController === 'function' ? new AbortController() : null;
+    var graphBlobs = new Map(blobMap);
+    var timeout = new Error('Loading the knowledge map timed out.');
+    var until = performance.now() + GRAPH_LOAD_TIMEOUT_MS;
+    var timer, failure, stylesheet;
+
+    function assertCurrent() {
+      if (failure) throw failure;
+      if (performance.now() >= until) throw timeout;
+    }
+
+    // Some host bridges ignore AbortSignal or never deliver a CSS load/error.
+    // The deadline settles the attempt independently of those promises.
+    var deadline = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        failure = timeout;
+        reject(timeout);
+      }, GRAPH_LOAD_TIMEOUT_MS);
+    });
+    var loading = Promise.resolve().then(function () {
+      assertCurrent();
+      stylesheet = loadStyle('/knowledge.css' + query);
+      var modules = GRAPH_MODULE_ORDER.map(function (name) {
+        return Promise.resolve().then(function () {
+          assertCurrent();
+          return get('/modules/' + name + query, controller && controller.signal, assertCurrent);
+        });
+      });
+      return Promise.all([stylesheet.ready, Promise.all(modules)]);
+    }).then(function (assets) {
+      assertCurrent();
+      for (var i = 0; i < GRAPH_MODULE_ORDER.length; i++) {
+        graphBlobs.set(GRAPH_MODULE_ORDER[i], blobUrl(rewriteImports(assets[1][i], graphBlobs)));
+      }
+      return import(graphBlobs.get('knowledge.js')).then(function (module) {
+        return { module: module, sheet: assets[0] };
+      });
+    });
+    return Promise.race([loading, deadline]).then(function (result) {
+      assertCurrent();
+      result.sheet.media = 'all';
+      return result.module;
+    }).catch(function (err) {
+      failure = err;
+      if (controller) controller.abort();
+      if (stylesheet) stylesheet.cancel(err);
+      stylesheet = null;
+      throw err;
+    }).finally(function () {
+      clearTimeout(timer);
+      // The loaded module instances don't need the source blobs after import.
+      for (var name of GRAPH_MODULE_ORDER) {
+        if (graphBlobs.has(name)) URL.revokeObjectURL(graphBlobs.get(name));
+      }
+      graphBlobs.clear();
     });
   }
 
@@ -179,6 +272,20 @@
         var rewritten = rewriteImports(modSources[i], blobMap);
         blobMap.set(name, blobUrl(rewritten));
       }
+
+      var graphReady, graphAttempt = 0;
+      window.__pdfReaderLoadKnowledge = function () {
+        if (!graphReady) {
+          // A removed link can still have an HTTP request in progress. A
+          // fresh URL lets an explicit retry bypass that hung connection.
+          var query = ++graphAttempt === 1 ? q : q + (q ? '&' : '?') + 'graph_attempt=' + graphAttempt;
+          graphReady = loadGraphPack(blobMap, query).catch(function (err) {
+            graphReady = null;
+            throw err;
+          });
+        }
+        return graphReady;
+      };
 
       return import(blobUrl(pdfLibSrc)).then(function (lib) {
         globalThis.pdfjsLib = lib;

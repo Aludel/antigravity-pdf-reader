@@ -37,7 +37,7 @@ const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', '
 const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
 const CAPTURES_DIR = join(DATA_DIR, 'captures');
 // Shared with server/mcp_server.py and loader.js; not the release version.
-const READER_PROTOCOL = 2;
+const READER_PROTOCOL = 3;
 const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
 // Only adopt the shared runtime directory when the spawning MCP launcher
 // has the same protocol. Old entry points use the private bootstrap path.
@@ -105,7 +105,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
@@ -530,7 +530,6 @@ app.page('/', () => {
   const v = encodeURIComponent(uiVersion());
   let html = readFileSync(join(__dirname, 'index.html'), 'utf-8')
     .replace('href="/styles.css"', `href="/styles.css?v=${v}"`)
-    .replace('href="/knowledge.css"', `href="/knowledge.css?v=${v}"`)
     .replace('src="/loader.js"', `src="/loader.js?v=${v}"`);
   if (existsSync(join(__dirname, 'vendor', 'katex', 'katex.min.css'))) {
     html = html.replace('</head>', `  <link rel="stylesheet" href="/vendor/katex/katex.min.css?v=${v}" />\n</head>`);
