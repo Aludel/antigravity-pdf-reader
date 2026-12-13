@@ -869,7 +869,9 @@ function applyI18n() {
 
 function post(path, payload = {}, options = {}) {
   const init = { method: 'POST', body: JSON.stringify(payload) };
-  if (options.signal) init.signal = options.signal;
+  // Only browser fetch and the standalone preload accept AbortSignal.
+  // Embedded hosts may serialize it to {}; callers still reject stale results.
+  if (options.signal && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.signal = options.signal;
   if (window.sidecar?.fetch) return window.sidecar.fetch(path, init);
   return fetch(path, { ...init, headers: { 'Content-Type': 'application/json' } });
 }

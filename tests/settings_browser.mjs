@@ -203,12 +203,24 @@ book.save(sys.argv[1])
     await nativeHeld;
     try { await route.continue(); } catch { /* canceled while disabled */ }
   };
+  await page.evaluate(() => {
+    const localFetch = window.sidecar.fetch.bind(window.sidecar);
+    window.sidecar.fetch = (path, init) => {
+      if (path === '/api/doc/native-annots') {
+        window.heldNativeSignal = init.signal;
+        window.sidecar.fetch = localFetch;
+      }
+      return localFetch(path, init);
+    };
+  });
   await page.route('**/api/doc/native-annots', holdNative);
   try {
     await open();
     await settings.locator('#settings-native').check();
     await gotNative;
     await settings.locator('#settings-native').uncheck();
+    assert.ok(await page.evaluate(() => window.heldNativeSignal instanceof AbortSignal && window.heldNativeSignal.aborted),
+      'disabling native extraction aborts the standalone fetch');
     await close();
   } finally {
     releaseNative();
@@ -232,6 +244,40 @@ book.save(sys.argv[1])
   assert.equal(await page.locator('#fchip-native').isVisible(), false);
   assert.doesNotMatch(await page.locator('#drawer-body').innerText(), /Existing annotation/);
   assert.equal(native.length, 2);
+
+  // Embedded hosts may JSON-serialize RequestInit. Such a bridge cannot
+  // cancel the first request, so deliver its empty result after a newer one.
+  await page.evaluate(() => {
+    const localFetch = window.sidecar.fetch.bind(window.sidecar);
+    window.__PDF_READER_STANDALONE__ = false;
+    window.bridgeSignals = [];
+    window.sidecar.fetch = async (path, init) => {
+      if (path !== '/api/doc/native-annots') return localFetch(path, init);
+      const wire = JSON.parse(JSON.stringify(init));
+      const first = window.bridgeSignals.push('signal' in wire) === 1;
+      const response = await localFetch(path, wire);
+      if (!first) return response;
+      await response.json();
+      await new Promise(resolve => { window.releaseOldNative = resolve; });
+      return { ok: true, json: async () => ({ items: [] }) };
+    };
+  });
+  await open();
+  await settings.locator('#settings-native').check();
+  assert.deepEqual(await page.evaluate(() => window.bridgeSignals), [false], 'no AbortSignal on a serialized bridge');
+  await page.waitForFunction(() => !!window.releaseOldNative);
+  await settings.locator('#settings-native').uncheck();
+  await settings.locator('#settings-native').check();
+  await close();
+  await page.locator('#fchip-native').waitFor();
+  await page.locator('#fchip-native').click();
+  await page.evaluate(async () => {
+    window.releaseOldNative();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  assert.deepEqual(await page.evaluate(() => window.bridgeSignals), [false, false]);
+  assert.match(await page.locator('#drawer-body').innerText(), /Existing annotation/,
+    'late results from a disabled request do not replace the current extraction');
 
   const phone = await browser.newPage({
     viewport: { width: 390, height: 720 }, isMobile: true, hasTouch: true, locale: 'zh-CN', colorScheme: 'dark',
