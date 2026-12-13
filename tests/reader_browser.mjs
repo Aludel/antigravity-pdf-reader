@@ -471,12 +471,54 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.equal(await page.inputValue('.kg-form [name=name]'), 'Gradient descent');
   await page.click('.kg-save');
   await page.locator('.kg-details h2').filter({ hasText: 'Gradient descent' }).waitFor();
+  // Initially only the OCR block contains the excerpt. Native text wins the next lookup.
+  const initialRegion = async route => {
+    if (route.request().postDataJSON().op !== 'pages') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    const first = json.pages[0];
+    first.ocr = { text: first.text, blocks: [{ text: first.text, bbox: [0.1, 0.1, 0.4, 0.1] }] };
+    first.text = '';
+    await route.fulfill({ response, json });
+  };
+  await page.route('**/api/book-index', initialRegion);
   await page.click('.kg-lookup');
   await page.click('.kg-pin');
+  await page.unroute('**/api/book-index', initialRegion);
   await page.waitForSelector('.kg-source');
   assert.match(await page.innerText('.kg-source'), /定义|Definition/);
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import pdf_store
+doc = pdf_store._require_doc(sys.argv[1])
+text = "Gradient descent is defined as an optimization method."
+pdf_store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
+    1: {"text": text, "blocks": [{"text": text, "bbox": [0.3, 0.1, 0.4, 0.1]}]}})
+`, docId], { env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
+  await page.click('.kg-lookup');
+  await page.click('.kg-evidence-review .kg-update-region');
+  await page.waitForSelector('.kg-source');
   await page.click('.kg-lookup');
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
+  assert.equal(await page.locator('.kg-evidence-review').count(), 0);
+  const changedText = async route => {
+    if (route.request().postDataJSON().op !== 'pages') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.pages[0].text = 'Unrelated replacement';
+    json.pages[0].ocr = { text: '', blocks: [] };
+    await route.fulfill({ response, json });
+  };
+  await page.route('**/api/book-index', changedText);
+  await page.click('.kg-refresh');
+  await page.waitForSelector('.kg-evidence-review');
+  assert.match(await page.innerText('.kg-evidence-review'), /Gradient descent/);
+  await page.unroute('**/api/book-index', changedText);
+  await page.click('.kg-refresh');
+  await page.waitForSelector('.kg-hit');
+  assert.equal(await page.locator('.kg-evidence-review').count(), 0);
+  assert.equal(await page.locator('.kg-pin').count(), 0);
   await page.evaluate(() => window.__pdfReaderBridge.goToPage(2));
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 2);
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).click();
