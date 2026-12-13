@@ -328,11 +328,76 @@ with pymupdf.open(sys.argv[1]) as doc:
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('denied'); } } });
     document.execCommand = () => false;
   });
-  await page.click('#tray-ai-note');
+  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'false');
+  // An in-flight enabled state must not overwrite a newer opt-out.
+  await page.evaluate(() => {
+    const fetch = window.sidecar.fetch.bind(window.sidecar);
+    window.stateRequests = [];
+    window.sidecar.fetch = async (path, options) => {
+      if (path === '/api/state') {
+        const enabled = JSON.parse(options.body).auto_annotate;
+        if (enabled || window.releaseEnabled) {
+          window.stateRequests.push(enabled);
+          if (enabled) await new Promise(resolve => { window.releaseEnabled = resolve; });
+          else window.sidecar.fetch = fetch;
+        }
+      }
+      return fetch(path, options);
+    };
+  });
+  await page.click('#btn-auto-annotate');
+  await page.waitForFunction(() => window.releaseEnabled);
+  await page.click('#btn-auto-annotate');
+  assert.deepEqual(await page.evaluate(() => window.stateRequests), [true]);
+  const disabled = page.waitForResponse(r => r.url().endsWith('/api/state') && !r.request().postDataJSON().auto_annotate);
+  await page.evaluate(() => window.releaseEnabled());
+  await disabled;
+  assert.equal(JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8')).annotation_fp, '');
+  const enabled = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().auto_annotate);
+  await page.click('#btn-auto-annotate');
+  await enabled;
+  assert.equal(JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8')).annotation_fp,
+    await page.evaluate(() => window.__pdfReaderM1.state.doc.fp));
+  await page.click('#tray-copy-chat');
+  await page.click('#handoff-confirm');
   await page.waitForSelector('#prompt-copy:visible');
   const manual = await page.inputValue('#prompt-copy-text');
   await page.keyboard.press('Escape');
   await page.waitForSelector('#prompt-copy', { state: 'hidden' });
+  await page.waitForSelector('#ai-status-copy:visible');
+  assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
+  assert.equal(await page.isVisible('#ai-status-dot'), false);
+  assert.match(manual, /begin_generation=true/);
+  const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
+  await page.click('#tray-clear-selected');
+  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
+  assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
+  assert.ok(manual.includes(`pdf_current(task_id="${taskId}")`));
+  assert.ok(manual.includes(`source_task_id="${taskId}"`));
+  // Reload must adopt the same queued task without creating or copying a new one.
+  await page.addInitScript(() => {
+    window.copied = [];
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied.push(text) } });
+  });
+  await page.reload();
+  await page.waitForSelector('#ai-status-copy:visible');
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id), taskId);
+  assert.deepEqual(await page.evaluate(() => window.copied), []);
+  await page.click('#ai-status-copy');
+  assert.deepEqual(await page.evaluate(() => window.copied), [manual]);
+  assert.equal(submissions, 1);
+  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
+  assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
+  await page.click('#btn-auto-annotate');
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import mcp_server
+assert mcp_server.pdf_add_note(source_task_id=sys.argv[1], begin_generation=True)['ok']
+`, taskId], {
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') },
+  });
   await page.waitForSelector('.pr-task-anchor .agent-beacon.breathing svg');
   const taskAnchor = page.locator('.pr-task-anchor');
   await taskAnchor.hover({ timeout: 5000 });
@@ -357,25 +422,7 @@ with pymupdf.open(sys.argv[1]) as doc:
   });
   assert.equal(bounds.page, bounds.expectedPage);
   bounds.actual.forEach((v, i) => assert.ok(Math.abs(v - bounds.expected[i]) <= 1, JSON.stringify(bounds)));
-  const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
-  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
-  await page.click('#tray-clear-selected');
-  await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
-  assert.equal(await page.locator('.tray-thumb-text').innerText(), 'Excluded');
-  assert.ok(manual.includes(`pdf_current(task_id="${taskId}")`));
-  assert.ok(manual.includes(`source_task_id="${taskId}"`));
-  // Reload must adopt the same queued task without creating or copying a new one.
-  await page.addInitScript(() => {
-    window.copied = [];
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => window.copied.push(text) } });
-  });
-  await page.reload();
-  await page.waitForSelector('#ai-status-copy:visible');
-  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id), taskId);
-  assert.deepEqual(await page.evaluate(() => window.copied), []);
-  await page.click('#ai-status-copy');
-  assert.deepEqual(await page.evaluate(() => window.copied), [manual]);
-  assert.equal(submissions, 1);
+
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -429,17 +476,23 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.click('#tray-direct');
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(await page.isVisible('#ai-status-copy'), false);
+  assert.equal(await page.isVisible('#ai-status-dot.breathing'), true);
   assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
   assert.equal(requests[0].stream, true);
   assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-preview', { state: 'hidden' });
+  assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
   assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
   await page.click('#tray-direct');
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(requests.length, 2);
   pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
   await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
+  // Item polling can beat the terminal task response. Let the completion toast
+  // and generation beacon settle before testing a separate tray error.
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
   assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.equal(readFileSync(md, 'utf8'), merged);
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
@@ -481,6 +534,34 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.fill('#tray-prompt', 'Compare A and C');
   const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
   assert.equal(selected.length, 2);
+  await page.click('#btn-auto-annotate');
+  // A task may be created after consent changes, but its instructions must not be delivered.
+  const beforeCopy = await page.evaluate(() => window.copied);
+  await page.route('**/api/ai/annotate', async route => {
+    const response = await route.fetch();
+    await page.evaluate(() => document.getElementById('btn-auto-annotate').click());
+    await route.fulfill({ response });
+  }, { times: 1 });
+  await page.click('#tray-copy-chat');
+  await page.click('#handoff-confirm');
+  await page.waitForSelector('#ai-status-copy:visible');
+  assert.deepEqual(await page.evaluate(() => window.copied), beforeCopy);
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+
+  await page.click('#btn-auto-annotate');
+  await page.press('#tray-prompt', 'Enter');
+  assert.match(await page.innerText('#handoff-warning'), /write|写入/i);
+  await page.click('#handoff-confirm');
+  await page.waitForFunction(() => window.hostMessages.length === 1);
+  const forced = await page.evaluate(() => window.hostMessages.pop());
+  assert.equal(forced.id, 'test-conversation');
+  assert.match(forced.text, /begin_generation=true/);
+  assert.doesNotMatch(forced.text, /handoff_id/);
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  await page.click('#btn-auto-annotate');
   let handoffCount = 0;
   page.on('request', req => { if (req.url().endsWith('/api/tray/handoff')) handoffCount++; });
   await page.click('#tray-send-chat');

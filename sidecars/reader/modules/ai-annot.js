@@ -112,18 +112,32 @@ function closeRecoveryModal() {
 }
 
 function isQueuedMcp(task) {
-  return task?.execution_mode === 'mcp' && task.status === 'queued'
-    && task.doc_id === M1State.doc?.id && task.id === M1State.activeTask?.id;
+  return task?.execution_mode === 'mcp' && task.target_mode === 'pdf_annotation' && task.status === 'queued'
+    && task.doc_id === M1State.doc?.id && task.source_fp === M1State.doc?.fp
+    && task.id === M1State.activeTask?.id && task.expires_at * 1000 > Date.now();
 }
 
-function copyTaskInstructions(task) {
-  if (!isQueuedMcp(task)) return;
-  const hint = tr(
-    `Please read the pending PDF annotation with pdf_current(task_id="${task.id}") and write the answer with pdf_add_note(comment=..., source_task_id="${task.id}").`,
-    `请调用 pdf_current(task_id="${task.id}") 读取待处理的 PDF 批注任务，并用 pdf_add_note(comment=..., source_task_id="${task.id}") 写回批注。`,
+function taskInstructions(task) {
+  const id = JSON.stringify(task.id);
+  return tr(
+    'Read pdf_current(task_id=' + id + '). Before drafting call pdf_add_note(source_task_id=' + id + ', begin_generation=true). Save the full answer with pdf_add_note(comment=..., source_task_id=' + id + '). Confirm only after saving.',
+    '请调用 pdf_current(task_id=' + id + ') 读取问题。开始生成前调用 pdf_add_note(source_task_id=' + id + ', begin_generation=true)。必须用 pdf_add_note(comment=..., source_task_id=' + id + ') 将完整回答写入 PDF 批注，成功后再确认。',
   );
-  return copyChatPrompt(hint, () => isQueuedMcp(M1State.activeTask) && M1State.activeTask.id === task.id,
+}
+
+async function copyTaskInstructions(task, current = () => true) {
+  if (!isQueuedMcp(task)) return;
+  const hint = taskInstructions(task);
+  return copyChatPrompt(hint, () => current() && isQueuedMcp(M1State.activeTask) && M1State.activeTask.id === task.id,
     tr('Instructions copied. Paste into a connected ChatGPT or agent chat.', '指令已复制，请粘贴到已连接的 ChatGPT 或宿主对话中。'));
+}
+
+export function isGeneratingAnnotation(task, doc, now = Date.now()) {
+  if (!doc?.fp || task?.target_mode !== 'pdf_annotation' || task.status !== 'streaming'
+      || task.stalled || task.doc_id !== doc.id || task.source_fp !== doc.fp) return false;
+  if (task.execution_mode === 'direct') return task.lease_expires_at * 1000 > now;
+  return task.execution_mode === 'mcp' && task.expires_at * 1000 > now
+    && now - Date.parse(task.updated_at) < 90000;
 }
 
 export function renderAiPill() {
@@ -154,7 +168,12 @@ export function renderAiPill() {
     }
   }
   const brand = resolveAgentBrand(task, M1State.aiConfig);
-  getBridge()?.showTaskAnchor?.(task && !TERMINAL_STATUSES.has(task.status) ? task : null, stageLabel(task), brand);
+  const generating = isGeneratingAnnotation(task, M1State.doc);
+  getBridge()?.showTaskAnchor?.(generating ? task : null, stageLabel(task), brand);
+  if (dot) {
+    dot.classList.toggle('hidden', !generating);
+    if (!generating) dot.classList.remove('breathing');
+  }
   if (!task || task.status === 'done' || task.status === 'cancelled') {
     pill.classList.add('hidden');
     delete pill.dataset.agent;
@@ -165,7 +184,7 @@ export function renderAiPill() {
   const isError = task.stalled || task.status === 'error' || task.status === 'expired' || isDocumentChangedTask(task);
   pill.classList.toggle('is-error', isError);
   pill.dataset.agent = brand.id;
-  if (dot) {
+  if (dot && generating) {
     if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
       mountAgentBeacon(dot, brand, { breathing: !isError, error: isError, size: 15 });
     } else {
@@ -230,10 +249,11 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
       if (!task) return setActiveTask(null);
       if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
       const previous = M1State.activeTask;
-      const progressed = previous.lease_expires_at !== task.lease_expires_at
+      const progressed = errCount > 0 || previous.lease_expires_at !== task.lease_expires_at
         || previous.status !== task.status || (previous.partial_text || '') !== partial_text;
       if (progressed) lastProgress = Date.now();
-      const stalled = Date.now() - lastProgress >= 90000;
+      const stalled = Date.now() - lastProgress >= 90000
+        || (task.status === 'streaming' && !isGeneratingAnnotation(task, M1State.doc));
       if (progressed || Boolean(previous.stalled) !== stalled) {
         setActiveTask({
           provider: previous.provider,
@@ -247,7 +267,7 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
       schedulePoll(docId, taskId, stalled ? 3000 : POLL_MS);
     } catch {
       if (!current()) return;
-      if (errCount === 4) setActiveTask({ ...M1State.activeTask, stalled: true });
+      if (errCount === 0) setActiveTask({ ...M1State.activeTask, stalled: true });
       schedulePoll(docId, taskId, Math.min(10000, 1500 * (2 ** errCount)), errCount + 1);
     }
   }, delayMs);
@@ -281,7 +301,7 @@ export async function startAiAnnotationTask(payload) {
     if (uncertain.size > 64) uncertain.delete(uncertain.keys().next().value);
     const res = await aiApi.annotate(docId, { ...request, idempotency_key: key });
     if (res.task?.id) uncertain.delete(identity);
-    if (!M1State.doc || M1State.doc.id !== docId) return;
+    if (!M1State.doc || M1State.doc.id !== docId || M1State.doc.fp !== request.fp) return;
     const task = res.task ? {
       ...res.task,
       ...(res.provider ? { provider: res.provider } : {}),
@@ -289,14 +309,26 @@ export async function startAiAnnotationTask(payload) {
       ...(payload.recipient ? { recipient: payload.recipient } : {}),
     } : null;
     if (!task) throw new Error('Failed to create AI task');
-    lastLaunchPayload = { ...payload, taskId: task.id };
+    lastLaunchPayload = { ...payload, delivery: null, taskId: task.id };
     lastProgress = Date.now();
     // A replay may already have completed while the first response was lost.
     if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
     setActiveTask(task);
     schedulePoll(docId, task.id);
     // Clipboard permission prompts must not block the tray or cancellation.
-    if (isQueuedMcp(task)) void copyTaskInstructions(task).catch(err => toast(err.message));
+    if (!isQueuedMcp(task)) return;
+    const delivery = payload.delivery;
+    if (delivery && !delivery.current()) {
+      toast(tr('Chat, selection or mode changed. Instructions not shared.', '对话、选择或模式已变化，未分享批注指令。'));
+    } else if (!delivery?.conversation) {
+      void copyTaskInstructions(task, delivery?.current).catch(err => toast(err.message));
+    } else {
+      try {
+        await window.sidecar.agent.sendMessage(taskInstructions(task), delivery.conversation);
+      } catch {
+        toast(tr('Delivery unconfirmed. Check chat before copying instructions.', '未确认送达，请检查对话后再复制批注指令。'));
+      }
+    }
   } catch (err) {
     toast(err.message || String(err));
   } finally {
@@ -338,8 +370,12 @@ export function syncActiveTasksFromPoll(tasks) {
   if (!Array.isArray(tasks) || !tasks.length || !M1State.doc) return;
   const docId = M1State.doc.id;
   const current = M1State.activeTask;
-  if (!launching && (!current || TERMINAL_STATUSES.has(current.status))) {
-    const first = tasks.find((t) => t && t.id && t.doc_id === docId && !TERMINAL_STATUSES.has(t.status));
+  if (!launching && (!current || TERMINAL_STATUSES.has(current.status) || current.status === 'queued' || current.stalled)) {
+    const available = tasks.filter(t => t?.id && t.doc_id === docId && t.source_fp === M1State.doc.fp
+      && t.target_mode === 'pdf_annotation' && !TERMINAL_STATUSES.has(t.status));
+    const first = available.find(t => isGeneratingAnnotation(t, M1State.doc)) || available[0];
+    if (current && !TERMINAL_STATUSES.has(current.status)
+        && (first?.id === current.id || !isGeneratingAnnotation(first, M1State.doc))) return;
     if (first) {
       setActiveTask(first);
       lastProgress = Date.now();

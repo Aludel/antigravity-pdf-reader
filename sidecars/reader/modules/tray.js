@@ -230,6 +230,7 @@ export function renderTray() {
     if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
   }
 
+  const auto = getBridge()?.autoAnnotate;
   const copy = document.getElementById('tray-copy-chat');
   if (copy) {
     copy.disabled = launching || busy || !selectedCount;
@@ -262,6 +263,13 @@ export function renderTray() {
     );
   }
 
+  if (auto) {
+    if (copy) {
+      copy.textContent = tr('Copy annotation request', '复制批注指令');
+      copy.title = tr('Ask the connected AI to write its answer to the PDF', '让已连接的 AI 把完整回答写入 PDF 批注');
+    }
+    if (btnChat) btnChat.textContent = tr('Send & annotate', '发送并批注');
+  }
   if (clearSelected) {
     clearSelected.classList.toggle('hidden', !selectedCount || selectedCount === items.length);
     clearSelected.disabled = launching || busy;
@@ -334,6 +342,14 @@ function confirmHandoff(conversation, count) {
     'Anyone with this token and access to your PDF Reader MCP can read the selected material for 24 hours.',
     '持有此令牌且能访问本机 PDF Reader MCP 的人，可在 24 小时内读取所选材料。',
   );
+  if (getBridge()?.autoAnnotate) {
+    document.getElementById('handoff-title').textContent = tr(
+      label + ' a request to annotate ' + count + ' selections?', '确认' + label + '批注指令（已选 ' + count + ' 项）？');
+    document.getElementById('handoff-warning').textContent = tr(
+      'Anyone with the task ID and access to your PDF Reader MCP can read the selection and write an annotation while the task is pending (up to 24 hours).',
+      '持有此任务编号且能访问本机 PDF Reader MCP 的人，可在任务待处理期间（最长 24 小时）读取所选材料并写入批注。',
+    );
+  }
   document.getElementById('handoff-cancel').textContent = tr('Cancel', '取消');
   document.getElementById('handoff-confirm').textContent = label;
   dialog.returnValue = '';
@@ -365,12 +381,17 @@ async function handleSendToChat(sendNow) {
     const docId = M1State.doc.id;
     const fp = M1State.doc.fp;
     const sig = M1State.traySig;
+    const auto = getBridge()?.autoAnnotate;
     const current = () => M1State.doc?.id === docId && M1State.doc.fp === fp &&
-      M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
+      getBridge()?.autoAnnotate === auto && M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
       (!sendNow || currentChat() === conversation);
     const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
     if (!await confirmHandoff(sendNow ? conversation : '', selected.length)) return;
     if (!current()) return changed();
+    if (auto) {
+      submitAnnotation(selected, 'mcp', { conversation: sendNow ? conversation : '', current });
+      return;
+    }
     const ids = selected.map(it => it.id);
     const identity = JSON.stringify([docId, fp, prompt, ids, sendNow, conversation]);
     if (pendingHandoff?.identity !== identity) {
@@ -429,7 +450,12 @@ function handleWriteAiNote(mode = 'mcp') {
     ));
     return;
   }
+  submitAnnotation(selected, mode);
+}
+
+function submitAnnotation(selected, mode, delivery = null) {
   emit('ai:start-task', {
+    delivery,
     executionMode: mode,
     recipient: mode === 'direct' ? M1State.aiConfig.recipient : undefined,
     docId: M1State.doc.id,
@@ -480,7 +506,11 @@ export function initTray() {
       getBridge()?.reportState?.();
     });
     promptInput.addEventListener('keydown', (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      if (e.isComposing || e.repeat) return;
+      if (getBridge()?.autoAnnotate && e.key === 'Enter' && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        handleSendToChat(Boolean(currentChat()));
+      } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         handleWriteAiNote();
       }

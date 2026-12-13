@@ -931,6 +931,7 @@ api('/api/state', async (d) => {
     visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
     selection: sel,
     active_context: activeContext,
+    annotation_fp: d.auto_annotate === true && doc?.fp && doc.fp === d.annotation_fp ? doc.fp : '',
     tray_prompt: trayPrompt,
   };
   writeJsonAtomic(STATE_FILE, state);
@@ -1432,6 +1433,9 @@ function runDirectAiJob(task, cfg) {
 
   (async () => {
     try {
+      const promptText = buildDirectAiPrompt(task);
+      const images = await loadTaskImagesBase64(task);
+      controller.signal.throwIfAborted();
       await worker.call('ai_task_update', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1440,8 +1444,6 @@ function runDirectAiJob(task, cfg) {
         lease_seconds: 90,
       });
       currentStage = 'streaming';
-      const promptText = buildDirectAiPrompt(task);
-      const images = loadTaskImagesBase64(task);
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();

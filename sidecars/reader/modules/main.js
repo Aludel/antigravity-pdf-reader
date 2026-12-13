@@ -10,7 +10,7 @@ import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.j
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { openKnowledge, closeKnowledge, isKnowledgeOpen } from './knowledge.js';
-import { initTray, refreshTray, addToTray } from './tray.js';
+import { initTray, refreshTray, addToTray, renderTray } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import {
   initNotesSplit,
@@ -64,6 +64,7 @@ export function initM1() {
     createAgentBeacon,
     resolveAgentBrand,
     addToTray,
+    renderTray,
     openNotesSplit,
     openKnowledge,
     closeKnowledge,

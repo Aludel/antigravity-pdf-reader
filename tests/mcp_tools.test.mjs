@@ -757,3 +757,25 @@ test('focus groups direct neighbors with one card per concept and preserves dire
   assert.deepEqual(['a', 'c', 'd'].map(id => groups.get(id).side), [-1, 1, 0]);
   assert.equal(groups.get('a').links.length, 2);
 });
+
+test('only live annotation generation lights the beacon', async () => {
+  const { isGeneratingAnnotation } = await import('../sidecars/reader/modules/ai-annot.js');
+  const now = Date.now();
+  const book = { id: 'book', fp: 'edition' };
+  const task = {
+    target_mode: 'pdf_annotation', execution_mode: 'mcp', status: 'streaming',
+    doc_id: book.id, source_fp: book.fp, expires_at: now / 1000 + 3600,
+    updated_at: new Date(now).toISOString(),
+  };
+  const lit = patch => isGeneratingAnnotation({ ...task, ...patch }, book, now);
+  assert.equal(lit({}), true);
+  for (const status of ['queued', 'thinking', 'anchoring', 'writing', 'done', 'error', 'expired', 'cancelled', 'document_changed']) {
+    assert.equal(lit({ status }), false, status);
+  }
+  for (const patch of [{ stalled: true }, { target_mode: 'chat_handoff' }, { doc_id: 'other' },
+    { source_fp: 'other' }, { updated_at: new Date(now - 90000).toISOString() }, { expires_at: 1 }]) {
+    assert.equal(lit(patch), false);
+  }
+  assert.equal(lit({ execution_mode: 'direct', lease_expires_at: now / 1000 + 5 }), true);
+  assert.equal(lit({ execution_mode: 'direct', lease_expires_at: 1 }), false);
+});

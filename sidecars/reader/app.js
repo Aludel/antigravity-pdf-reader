@@ -367,6 +367,7 @@ const S = {
   unanchorable: new Set(),
   ocrChecked: new Set(),
   night: false,
+  autoAnnotate: false,
   autoHideBar: false, // Fixed top bar by default (opt-in Auto-hide in More menu)
   backStack: [],
   forwardStack: [],
@@ -498,6 +499,7 @@ function loadPrefs() {
       }
     }
     S.night = Boolean(p.night);
+    S.autoAnnotate = p.autoAnnotate === true;
     S.autoHideBar = Boolean(p.autoHideBar);
     S.showNativeAnnots = Boolean(p.showNativeAnnots);
     if (p.lang === 'zh' || p.lang === 'en') S.lang = p.lang;
@@ -511,6 +513,7 @@ function savePrefs() {
       defaultZoom: S.defaultZoom,
       docZoom: S.docZoom,
       night: S.night,
+      autoAnnotate: S.autoAnnotate,
       autoHideBar: S.autoHideBar,
       showNativeAnnots: S.showNativeAnnots,
       lang: S.lang,
@@ -648,6 +651,7 @@ function applyI18n() {
     $('btn-knowledge').setAttribute('aria-label', kLabel);
   }
   $('mi-night').textContent = t.darkPages;
+  renderAutoAnnotate();
   $('mi-autohide').textContent = t.autoHideBar;
   $('mi-native').textContent = t.showNativeAnnots;
   $('mi-lang').textContent = t.langToggle;
@@ -1648,6 +1652,34 @@ function toggleContextPreview() {
   box.classList.remove('hidden');
 }
 
+function renderAutoAnnotate() {
+  const btn = $('btn-auto-annotate');
+  const zh = S.lang === 'zh';
+  const label = zh ? 'AI 回答自动写入批注' : 'Always annotate AI answers';
+  $('auto-annotate-label').textContent = zh ? '自动批注' : 'Auto-note';
+  btn.classList.toggle('active', S.autoAnnotate);
+  btn.setAttribute('aria-pressed', String(S.autoAnnotate));
+  btn.setAttribute('aria-label', label);
+  btn.title = label + (S.autoAnnotate ? (zh ? ' · 已开启' : ' · On') : (zh ? ' · 已关闭' : ' · Off'));
+}
+
+$('btn-auto-annotate').addEventListener('click', async () => {
+  S.autoAnnotate = !S.autoAnnotate;
+  savePrefs();
+  renderAutoAnnotate();
+  window.__pdfReaderM1?.renderTray();
+  const enabled = S.autoAnnotate;
+  const synced = await reportState({ immediate: true });
+  if (enabled !== S.autoAnnotate) return;
+  if (!synced) {
+    toast(S.lang === 'zh' ? '未能同步自动批注设置，请检查阅读器连接。' : 'Auto-note setting not synced. Check the reader connection.');
+    return;
+  }
+  toast(S.autoAnnotate
+    ? (S.lang === 'zh' ? '已开启自动批注。宿主对话需支持 MCP 写回。' : 'Auto-annotation on. Host chat requires MCP writeback.')
+    : (S.lang === 'zh' ? '已关闭自动批注' : 'Auto-annotation off'));
+});
+
 async function setActiveContext(ctx) {
   if (!ctx || !S.doc) {
     S.activeContext = null;
@@ -1674,7 +1706,10 @@ async function setActiveContext(ctx) {
   // In standalone mode, also put a concise hint on clipboard so user can paste or just ask
   if (window.__PDF_READER_STANDALONE__) {
     const ref = `[PDF: ${cleanTitle(S.doc.name)}, ${T().shortPage(page, bp)}]${ctx.quote ? ` "${ctx.quote.slice(0, 140)}"` : ' [Area capture pinned]'}`;
-    copyText(ref, true).catch(() => {});
+    const instruction = S.autoAnnotate ? (S.lang === 'zh'
+      ? '请先调用 pdf_current()，按 annotation_request 将本次完整回答写回 PDF 批注。'
+      : 'Call pdf_current() and follow annotation_request to save the full answer as a PDF annotation.') : '';
+    copyText(ref + (instruction ? '\n' + instruction : ''), true).catch(() => {});
     toast(T().ctxPinnedStandalone, 3200);
   } else {
     toast(T().ctxPinnedToast, 2600);
@@ -4218,6 +4253,7 @@ stage.addEventListener('drop', async (e) => {
 // ---------------------------------------------------------------------------
 
 let stateTimer = 0;
+let stateWrite = Promise.resolve();
 let lastSelection = null;
 
 async function sendStateNow({ sendActiveContext = false, includeImageUpload = false } = {}) {
@@ -4240,6 +4276,8 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
 
   const payload = {
     cid: S.cid,
+    auto_annotate: S.autoAnnotate,
+    annotation_fp: S.loadedFp,
     doc: S.doc?.id || '',
     page: S.page,
     book_page: bookPageFor(S.page),
@@ -4267,7 +4305,9 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
       };
     }
   }
-  await api('/api/state', payload).catch(() => {});
+  // A slow upload must not arrive after a later opt-out and turn writeback on again.
+  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(() => true, () => false);
+  return stateWrite;
 }
 
 function reportState({ immediate = false, sendActiveContext = false, includeImageUpload = false } = {}) {
@@ -4404,6 +4444,7 @@ async function boot() {
     get doc() { return S.doc; },
     get page() { return S.page; },
     get lang() { return S.lang; },
+    get autoAnnotate() { return S.autoAnnotate; },
     get items() { return S.items; },
     set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
