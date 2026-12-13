@@ -465,6 +465,12 @@ export async function openKnowledge(initialize = false) {
   const graph = el('div', 'kg-graph');
   const canvasBar = el('div', 'kg-canvas-bar');
   const hud = el('div', 'kg-hud');
+  const sheetResizer = el('div', 'kg-sheet-resizer');
+  sheetResizer.setAttribute('role', 'separator');
+  sheetResizer.setAttribute('aria-orientation', 'horizontal');
+  sheetResizer.setAttribute('aria-label', tr('Drag up or down to resize details panel', '上下拖动调整详情面板高度'));
+  sheetResizer.title = tr('Drag up/down to resize (double-click to reset)', '上下拖动调整高度（双击重置）');
+  sheetResizer.tabIndex = 0;
   const details = el('section', 'kg-details');
   const stats = el('span', 'kg-stats');
   const error = el('div', 'kg-error');
@@ -472,7 +478,7 @@ export async function openKnowledge(initialize = false) {
   viewport.append(graph);
   frame.append(viewport);
   stageWrap.append(frame, canvasBar, hud);
-  body.append(stageWrap, details);
+  body.append(stageWrap, sheetResizer, details);
   dialog.append(createStarDefs(), bar, error, body);
   if (stageEl) stageEl.prepend(dialog, resizer);
   else document.body.append(dialog);
@@ -530,7 +536,7 @@ export async function openKnowledge(initialize = false) {
     dialog.remove();
     if (activePanel?.dialog === dialog) {
       stageEl?.classList.remove('kg-dock-open');
-      document.body.classList.remove('kg-resizing');
+      document.body.classList.remove('kg-resizing', 'kg-sheet-resizing');
       document.getElementById('btn-knowledge')?.classList.remove('active');
       activePanel = null;
     }
@@ -550,9 +556,14 @@ export async function openKnowledge(initialize = false) {
   const savedPositions = new Map();
   let suppressClickId = null;
 
+  function resetSheetHeight() {
+    body.style.removeProperty('--kg-sheet-height');
+  }
+
   function setDetailsOpen(open) {
     detailsOpen = Boolean(open);
     dialog.classList.toggle('kg-details-collapsed', !detailsOpen);
+    if (!detailsOpen) resetSheetHeight();
     requestAnimationFrame(() => {
       if (current() && !focused && !userMoved && canvasSize.width) fitView();
     });
@@ -699,6 +710,53 @@ export async function openKnowledge(initialize = false) {
     }
   });
 
+  // Vertical sheet pull-handle for stacked/docked details & edit form (drag up to expand, drag down to shrink/collapse)
+  let sheetDrag = null;
+  const applySheetHeight = px => {
+    const bh = body.clientHeight || 0;
+    const stacked = getComputedStyle(body).display === 'flex';
+    const reserve = stacked ? Math.min(110, bh * 0.3) : 0;
+    const maxH = Math.max(0, bh - sheetResizer.offsetHeight - reserve);
+    const minH = Math.min(84, maxH * 0.65);
+    const clamped = Math.max(minH, Math.min(maxH, Math.round(px)));
+    body.style.setProperty('--kg-sheet-height', `${clamped}px`);
+  };
+  sheetResizer.addEventListener('pointerdown', e => {
+    if (sheetDrag || e.button !== 0 || !detailsOpen) return;
+    e.preventDefault();
+    const curH = details.getBoundingClientRect().height;
+    sheetDrag = { id: e.pointerId, startY: e.clientY, startH: curH, lastH: curH };
+    document.body.classList.add('kg-sheet-resizing');
+    try { sheetResizer.setPointerCapture(e.pointerId); } catch {}
+  });
+  sheetResizer.addEventListener('pointermove', e => {
+    if (!sheetDrag || e.pointerId !== sheetDrag.id) return;
+    const nextH = sheetDrag.startH + (sheetDrag.startY - e.clientY);
+    sheetDrag.lastH = nextH;
+    applySheetHeight(nextH);
+  });
+  const endSheetDrag = e => {
+    if (!sheetDrag || (e && e.pointerId !== undefined && e.pointerId !== sheetDrag.id)) return;
+    const finalH = sheetDrag.lastH;
+    sheetDrag = null;
+    document.body.classList.remove('kg-sheet-resizing');
+    try { if (e?.pointerId !== undefined) sheetResizer.releasePointerCapture(e.pointerId); } catch {}
+    if (e.type === 'pointerup' && finalH < 64 && !details.querySelector('.kg-edit-form, .kg-results')) {
+      setDetailsOpen(false);
+    }
+  };
+  sheetResizer.addEventListener('pointerup', endSheetDrag);
+  sheetResizer.addEventListener('pointercancel', endSheetDrag);
+  sheetResizer.addEventListener('lostpointercapture', endSheetDrag);
+  sheetResizer.addEventListener('dblclick', () => resetSheetHeight());
+  sheetResizer.addEventListener('keydown', e => {
+    if (!detailsOpen) return;
+    const cur = details.getBoundingClientRect().height;
+    if (e.key === 'ArrowUp') { e.preventDefault(); applySheetHeight(cur + 36); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); applySheetHeight(cur - 36); }
+    else if (e.key === 'Home') { e.preventDefault(); resetSheetHeight(); }
+  });
+
   setDocked(docked);
   document.getElementById('btn-knowledge')?.classList.add('active');
   activePanel = {
@@ -727,7 +785,7 @@ export async function openKnowledge(initialize = false) {
       return;
     }
     hud.classList.remove('hidden');
-    viewport.style.transform = `translate(${Math.round(view.x)}px, ${Math.round(view.y)}px) scale(${view.scale.toFixed(3)})`;
+    viewport.style.transform = `translate(${view.x.toFixed(1)}px, ${view.y.toFixed(1)}px) scale(${view.scale.toFixed(3)})`;
     zoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
   }
 
@@ -775,7 +833,7 @@ export async function openKnowledge(initialize = false) {
     applyTransform();
   }
 
-  // Drag-to-pan on empty canvas space + tap empty space to tuck details + wheel zoom + double-click fit
+  // Drag-to-pan on empty canvas space + tap empty space to tuck details + two-finger pan (zoom strictly via bottom HUD)
   let drag = null;
   frame.addEventListener('pointerdown', e => {
     if (focused || e.button !== 0 || e.target.closest('.kg-node, button, input, select')) return;
@@ -804,15 +862,25 @@ export async function openKnowledge(initialize = false) {
   };
   frame.addEventListener('pointerup', endDrag);
   frame.addEventListener('pointercancel', endDrag);
-  frame.addEventListener('dblclick', e => {
-    if (!focused && !e.target.closest('.kg-node')) fitView();
-  });
   frame.addEventListener('wheel', e => {
     if (focused || !canvasSize.width) return;
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-    zoomAt(view.scale * factor, e.clientX, e.clientY);
+    e.stopPropagation();
+    // Zooming is intentionally restricted to the bottom HUD buttons (− / + / Fit).
+    // Ignore trackpad pinch (ctrlKey/metaKey) while using two-finger scroll for smooth 2D panning.
+    if (e.ctrlKey || e.metaKey) return;
+    const modeScale = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? 240 : 1;
+    view.x -= e.deltaX * modeScale;
+    view.y -= e.deltaY * modeScale;
+    userMoved = true;
+    applyTransform();
   }, { passive: false });
+  const blockGestureZoom = e => {
+    if (focused || !canvasSize.width) return;
+    e.preventDefault();
+  };
+  frame.addEventListener('gesturestart', blockGestureZoom, { passive: false });
+  frame.addEventListener('gesturechange', blockGestureZoom, { passive: false });
   if (typeof ResizeObserver !== 'undefined') {
     frameResize = new ResizeObserver(() => {
       if (!focused && !userMoved && canvasSize.width) fitView();
@@ -1339,22 +1407,31 @@ export async function openKnowledge(initialize = false) {
   }
 
   function edit(node = {}, seed = {}) {
+    resetSheetHeight();
     setDetailsOpen(true);
     details.replaceChildren();
     const form = el('form', 'kg-form kg-edit-form');
     details.scrollTop = 0;
     const sample = node.id ? node : seed;
-    form.append(el('h3', 'kg-sec-title', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
+    const cancelEdit = seed.candidate ? () => inspect() : showCard;
+    const formHead = el('div', 'kg-form-head');
+    formHead.append(el('h3', 'kg-sec-title', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
+    if (seed.candidate) {
+      formHead.append(button(tr('Back to results', '返回结果'), cancelEdit, 'kg-ghost-btn'));
+    }
+    form.append(formHead);
     const name = field(form, tr('Name', '名称'), 'name', sample.name);
     name.required = true;
     name.maxLength = 100;
-    const type = field(form, tr('Type', '类型'), 'origin', sample.origin || 'concept', types);
-    field(form, tr('Aliases, separated by commas', '别名（逗号分隔）'), 'aliases', sample.aliases);
-    const summary = field(form, tr('Explanation or external source', '解释或书外来源'), 'summary', sample.summary);
-    const page = field(form, tr('PDF page', 'PDF 页码'), 'page', sample.page || bridge.page);
+    const metaRow = el('div', 'kg-form-grid');
+    const type = field(metaRow, tr('Type', '类型'), 'origin', sample.origin || 'concept', types);
+    const page = field(metaRow, tr('PDF page', 'PDF 页码'), 'page', sample.page || bridge.page);
     page.type = 'number';
     page.min = 1;
     page.max = bridge.pageCount;
+    form.append(metaRow);
+    field(form, tr('Aliases, separated by commas', '别名（逗号分隔）'), 'aliases', sample.aliases);
+    const summary = field(form, tr('Explanation or external source', '解释或书外来源'), 'summary', sample.summary);
     const quote = field(form, tr('Evidence from this page', '本页原文依据'), 'quote', sample.quote);
     let bbox = sample.bbox || null;
     const tray = M1State.trayItems.find(t => t.selected !== false);
@@ -1378,7 +1455,7 @@ export async function openKnowledge(initialize = false) {
     const save = el('button', 'kg-save', tr('Save concept', '保存知识点'));
     save.type = 'submit';
     const actions = el('div', 'kg-form-actions');
-    actions.append(button(tr('Cancel', '取消'), seed.candidate ? () => inspect() : showCard, 'kg-ghost-btn'), save);
+    actions.append(button(tr('Cancel', '取消'), cancelEdit, 'kg-ghost-btn'), save);
     form.append(use, anchor, actions);
     form.onsubmit = e => {
       e.preventDefault();
@@ -1399,6 +1476,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function inspect(node = null, autoOpenAi = false) {
+    resetSheetHeight();
     setDetailsOpen(true);
     inspectBook({ doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
   }
@@ -1409,7 +1487,25 @@ export async function openKnowledge(initialize = false) {
     bridge.locateEvidence(n);
   }
 
+  function cardIcon(kind) {
+    const ico = svg('svg', { class: 'kg-card-ico', viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    if (kind === 'chevron') {
+      ico.append(svg('path', { d: 'm6 9 6 6 6-6' }));
+    } else if (kind === 'search') {
+      ico.append(svg('circle', { cx: '11', cy: '11', r: '7' }), svg('path', { d: 'm20 20-3.5-3.5' }));
+    } else if (kind === 'edit') {
+      ico.append(
+        svg('path', { d: 'M12 20h9' }),
+        svg('path', { d: 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z' }),
+      );
+    } else if (kind === 'jump') {
+      ico.append(svg('path', { d: 'M7 17 17 7' }), svg('path', { d: 'M9 7h8v8' }));
+    }
+    return ico;
+  }
+
   function showCard() {
+    resetSheetHeight();
     details.replaceChildren();
     details.scrollTop = 0;
     const n = selected;
@@ -1424,26 +1520,45 @@ export async function openKnowledge(initialize = false) {
     const titleGroup = el('div', 'kg-card-title-group');
     const badge = el('span', 'kg-origin-pill', types[n.origin] || n.origin);
     badge.dataset.origin = n.origin;
-    titleGroup.append(badge, el('h2', '', n.name));
-    const tuckBtn = button('⌄', () => setDetailsOpen(false), 'kg-tuck-details');
+    titleGroup.append(el('h2', '', n.name), badge);
+
+    const headRight = el('div', 'kg-card-head-right');
+    if (n.page && !n.quote) {
+      const jumpBtn = button('', () => jump(n), 'kg-jump kg-jump-inline');
+      jumpBtn.append(el('span', '', tr(`p.${n.page}`, `第 ${n.page} 页`)), cardIcon('jump'));
+      jumpBtn.title = tr(`Open page ${n.page}`, `回到第 ${n.page} 页`);
+      headRight.append(jumpBtn);
+    }
+    const tuckBtn = button('', () => setDetailsOpen(false), 'kg-tuck-details');
+    tuckBtn.append(cardIcon('chevron'));
     tuckBtn.title = tr('Collapse details', '收起详情以全屏浏览星图');
     tuckBtn.setAttribute('aria-label', tuckBtn.title);
-    headRow.append(titleGroup, tuckBtn);
+    headRight.append(tuckBtn);
+    headRow.append(titleGroup, headRight);
+
+    const stageRow = el('div', 'kg-stage-row');
+    const dots = el('div', 'kg-stage-dots');
+    dots.dataset.stage = n.stage;
+    dots.setAttribute('aria-hidden', 'true');
+    dots.append(el('span'), el('span'), el('span'));
     const stageMeta = el('p', 'kg-stage-meta', stages[n.stage] + ' · ' + tr('Mentions ', '再次提及 ') + n.mentions);
-    const barTrack = el('div', 'kg-stage-bar');
-    barTrack.dataset.stage = n.stage;
-    barTrack.append(el('span'), el('span'), el('span'));
-    head.append(headRow, stageMeta, barTrack);
+    stageRow.append(dots, stageMeta);
+
+    head.append(headRow, stageRow);
     details.append(head);
 
     const actionRow = el('div', 'kg-card-actions');
+    const lookupBtn = button('', () => inspect(n), 'kg-lookup');
+    lookupBtn.append(cardIcon('search'), el('span', '', tr('Find in book', '反查')));
+    const editBtn = button('', () => edit(n), 'kg-secondary-btn');
+    editBtn.append(cardIcon('edit'), el('span', '', tr('Edit', '编辑')));
     actionRow.append(
       button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '＋ 提及')][n.stage],
         () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'),
-      button(tr('Find in book', '反查'), () => inspect(n), 'kg-lookup'),
-      button(tr('Edit', '编辑'), () => edit(n), 'kg-secondary-btn'),
+      lookupBtn,
+      editBtn,
       button(tr('Remove', '移除'), e => {
-        e.target.replaceWith(button(tr('Confirm removal', '确认移除'),
+        e.currentTarget.replaceWith(button(tr('Confirm removal', '确认移除'),
           () => change('remove', { id: n.id }), 'kg-danger-btn'));
       }, 'kg-danger-ghost'),
     );
@@ -1453,19 +1568,17 @@ export async function openKnowledge(initialize = false) {
       const summary = el('div', 'kg-summary');
       renderMdMathInto(summary, n.summary);
       details.append(summary);
-    } else {
-      details.append(el('div', 'kg-summary'));
     }
 
     if (n.quote) {
       const sourceCard = el('div', 'kg-quote-card');
       sourceCard.append(el('blockquote', '', n.quote));
-      if (n.page) sourceCard.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+      if (n.page) {
+        const jumpBtn = button('', () => jump(n), 'kg-jump');
+        jumpBtn.append(el('span', '', tr(`Open page ${n.page}`, `第 ${n.page} 页`)), cardIcon('jump'));
+        sourceCard.append(jumpBtn);
+      }
       details.append(sourceCard);
-    } else if (n.page) {
-      const pageRow = el('div', 'kg-page-row');
-      pageRow.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
-      details.append(pageRow);
     }
 
     if (n.evidence?.length) {

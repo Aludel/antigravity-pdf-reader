@@ -603,6 +603,57 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.ok(prereqMove > 6, `expected connected star to follow via spring physics, got ${prereqMove}`);
   assert.notEqual(edgeAfter, edgeBefore, 'expected SVG edge path to track dragged stars');
 
+  // Verify two-finger trackpad scroll pans smoothly without zooming, pinch wheel does not zoom,
+  // and zooming only responds to the bottom HUD buttons (− / +).
+  const beforePan = await page.evaluate(() => ({
+    scale: document.querySelector('.kg-hud-scale')?.textContent,
+    tf: new DOMMatrix(document.querySelector('.kg-viewport').style.transform).toJSON(),
+  }));
+  await page.locator('.kg-frame').evaluate(el => {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaX: 48, deltaY: 32, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  const afterPan = await page.evaluate(() => ({
+    scale: document.querySelector('.kg-hud-scale')?.textContent,
+    tf: new DOMMatrix(document.querySelector('.kg-viewport').style.transform).toJSON(),
+  }));
+  assert.equal(afterPan.scale, beforePan.scale, 'Wheel scroll & pinch must never change Knowledge Map zoom');
+  // Chromium rounds DOMMatrix translations to single precision.
+  assert.ok(Math.abs(afterPan.tf.e - beforePan.tf.e + 48) < 0.01, 'Pan left by 48 CSS pixels');
+  assert.ok(Math.abs(afterPan.tf.f - beforePan.tf.f + 32) < 0.01, 'Pan up by 32 CSS pixels');
+  await page.locator('.kg-hud-btn').filter({ hasText: '+' }).click();
+  const afterZoomIn = await page.innerText('.kg-hud-scale');
+  assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
+  await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
+  // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle.
+  await page.locator('.kg-secondary-btn').click();
+  await page.waitForSelector('.kg-edit-form');
+  const editFit = await page.evaluate(() => {
+    const dlg = document.getElementById('knowledge-map').getBoundingClientRect();
+    const det = document.querySelector('.kg-details').getBoundingClientRect();
+    const save = document.querySelector('.kg-save').getBoundingClientRect();
+    return { detInside: det.bottom <= dlg.bottom + 1, saveVisible: save.bottom <= dlg.bottom + 1, h: det.height };
+  });
+  assert.ok(editFit.detInside && editFit.saveVisible, `Edit form should stay inside dialog without clipping: ${JSON.stringify(editFit)}`);
+  const sheetHandle = await page.locator('.kg-sheet-resizer').boundingBox();
+  assert.ok(sheetHandle && sheetHandle.height > 0, 'Docked editor should have a visible resize handle');
+  {
+    await page.fill('.kg-edit-form [name="name"]', 'Unsaved name');
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + editFit.h - 24, { steps: 6 });
+    await page.mouse.up();
+    assert.equal(await page.inputValue('.kg-edit-form [name="name"]'), 'Unsaved name');
+    await page.locator('.kg-sheet-resizer').press('Home');
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + 110, { steps: 6 });
+    await page.mouse.up();
+    const hPulled = (await page.locator('.kg-details').boundingBox()).height;
+    assert.ok(hPulled < editFit.h - 40, `Pulling sheet handle down should shrink panel: ${editFit.h} -> ${hPulled}`);
+  }
+  await page.locator('.kg-edit-form .kg-ghost-btn').last().click();
+
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode');
   assert.ok(await page.locator('.kg-node').count() === 2);
@@ -620,6 +671,12 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   // Expanding to modal mode closes on jump so the PDF is unobstructed.
   await page.click('.kg-dock-toggle');
   assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
+  const wideHandle = page.locator('.kg-sheet-resizer');
+  assert.ok(await wideHandle.isVisible());
+  const wideHeight = (await page.locator('.kg-details').boundingBox()).height;
+  await wideHandle.press('ArrowDown');
+  assert.ok((await page.locator('.kg-details').boundingBox()).height < wideHeight - 30);
+  await wideHandle.press('Home');
   await page.click('.kg-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await page.click('#btn-more');
