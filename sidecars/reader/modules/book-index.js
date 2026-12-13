@@ -1,5 +1,6 @@
 import { apiPost } from './api.js';
-import { tr } from './state.js';
+import { graphPanel } from './graph-ai.js';
+import { M1State, tr } from './state.js';
 import { on } from './bus.js';
 
 function statements(text) {
@@ -260,14 +261,16 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
   async function readResults(turn) {
     const cached = state;
     const valid = () => active() && turn === seq;
-    const report = await collectIndex(cached, node, async first => {
+    const read = async first => {
       const res = await request(doc, 'pages', { ...cursor(cached.job), signature: cached.signature, first, last: cached.total });
       return res.pages;
-    }, valid);
+    };
+    const report = await collectIndex(cached, node, read, valid);
     if (!valid() || !report) return;
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
+    if (!node) results.append(graphPanel({ doc, state: cached, data, read, active: valid, change, el, button, config: M1State.aiConfig }));
     function ocrButton(getPage) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();
