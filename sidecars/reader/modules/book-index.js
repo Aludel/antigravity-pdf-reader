@@ -185,7 +185,7 @@ export async function collectIndex(state, node, fetchPages, active) {
   return { results, empty, failed, count, reviews };
 }
 
-export async function inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button }) {
+export async function inspectBook({ doc, node, data, sync, details, current, error, edit, jump, change, showCard, el, button }) {
   const section = el('section', 'kg-results');
   details.replaceChildren(section);
   details.scrollTop = 0;
@@ -197,7 +197,7 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
   status.setAttribute('role', 'status');
   const actions = el('div', 'kg-actions');
   const results = el('div', 'kg-index-results');
-  const refresh = () => inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button });
+  const refresh = () => inspectBook({ doc, node, data, sync, details, current, error, edit, jump, change, showCard, el, button });
   section.append(title, progress, status, actions, results, button(tr('Back', '返回'), showCard));
   let state, seq = 0;
   function fail(err) {
@@ -309,7 +309,7 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
-    if (!node) results.append(graphPanel({ doc, state: cached, data, active: valid, change, el, button, config: M1State.aiConfig }));
+    if (!node) results.append(graphPanel({ doc, state: cached, data, sync, active: valid, change, el, button, config: M1State.aiConfig }));
     function ocrButton(getPage) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();

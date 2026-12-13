@@ -33,6 +33,11 @@ def _key(name):
     return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
+def _proposal_digest(proposal):
+    canonical = json.dumps(proposal, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _edge(a, b, kind):
     if kind in ("related", "contrasts") and a > b:
         a, b = b, a
@@ -155,6 +160,11 @@ def reader(doc, params):
                 return {"phase": "idle"}
             info = {k: job[k] for k in ("phase", "mode", "step", "skipped", "rejected", "total")}
             info.update(run=row["run"], page=min(job["cursor"][0], job["total"]))
+            try:
+                _check(conn, scope, job)
+            except PdfError as exc:
+                info.update(stale=True, stale_reason=str(exc))
+                return info
             if job["phase"] == "done":
                 info.update(nodes=job["nodes"], edges=job["edges"])
             return info
@@ -205,11 +215,19 @@ def batch(token, step=None, proposal=None, *, mode="host"):
         if proposal is not None:
             if type(step) is not int or step < 0 or step > job["step"]:
                 raise PdfError("Invalid graph step.")
-            if step == job["step"] and job["phase"] != "done":
+            p_digest = _proposal_digest(proposal)
+            digests = job.setdefault("step_digests", {})
+            if step < job["step"]:
+                if digests.get(str(step)) != p_digest:
+                    raise PdfError("Graph step already advanced with a different proposal. Fetch the latest batch.")
+            elif job["phase"] == "done":
+                raise PdfError("Graph task already completed. Review it in the reader.")
+            else:
                 parts, advance = _packet(conn, scope, job)
                 existing = (r[0] for r in conn.execute(
                     "SELECT name FROM knowledge_nodes WHERE doc_id=? AND fp=?", scope))
                 _merge(job, parts, proposal, existing)
+                digests[str(step)] = p_digest
                 job.update(advance)
                 job["step"] += 1
                 if job["phase"] == "extract" and job["cursor"][0] > job["total"]:

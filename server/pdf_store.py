@@ -667,6 +667,10 @@ def forget_doc(doc_id: str) -> bool:
             )
             conn.execute("DELETE FROM index_pages WHERE doc_id = ?", (did,))
             conn.execute("DELETE FROM index_jobs WHERE doc_id = ?", (did,))
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_runs'"
+            ).fetchone():
+                conn.execute("DELETE FROM graph_runs WHERE doc_id = ?", (did,))
             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")

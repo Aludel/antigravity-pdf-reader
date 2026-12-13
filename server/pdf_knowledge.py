@@ -3,9 +3,14 @@
 import json
 import secrets
 import sqlite3
+import unicodedata
 
 import pdf_db
 from pdf_db import PdfError
+
+
+def _norm_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
 def _text(data: dict, key: str, limit: int) -> str:
@@ -22,7 +27,7 @@ def _accept_graph(conn, scope, data):
     nodes, edges = data.get("nodes"), data.get("edges")
     if not isinstance(nodes, list) or not isinstance(edges, list) or not 0 < len(nodes) + len(edges) <= 3000:
         raise PdfError("Invalid graph batch (1–3000 entries).")
-    ids = {r["name"]: r["id"] for r in conn.execute(
+    ids = {_norm_key(r["name"]): r["id"] for r in conn.execute(
         "SELECT id,name FROM knowledge_nodes WHERE doc_id=? AND fp=?", scope)}
     selected = None
 
@@ -43,21 +48,33 @@ def _accept_graph(conn, scope, data):
         page, quote = evidence(item)
         name = _text(item, "name", 100)
         origin = item.get("origin", "concept")
-        if origin not in ("concept", "method", "author") or name in ids:
-            raise PdfError("Invalid or duplicate concept.")
-        ids[name] = _mutate(conn, scope, dict(op="add", name=name, origin=origin, page=page, quote=quote,
-                                              summary=_text(item, "summary", 1000), aliases=_text(item, "aliases", 500)))
-        selected = selected or ids[name]
+        if not name or origin not in ("concept", "method", "author"):
+            raise PdfError("Invalid concept.")
+        nk = _norm_key(name)
+        if nk in ids:
+            selected = selected or ids[nk]
+            continue
+        ids[nk] = _mutate(conn, scope, dict(op="add", name=name, origin=origin, page=page, quote=quote,
+                                            summary=_text(item, "summary", 1000), aliases=_text(item, "aliases", 500)))
+        selected = selected or ids[nk]
     for edge in edges:
         page, quote = evidence(edge)
-        src = ids.get(_text(edge, "source", 100))
-        dst = ids.get(_text(edge, "target", 100))
+        src = ids.get(_norm_key(_text(edge, "source", 100)))
+        dst = ids.get(_norm_key(_text(edge, "target", 100)))
         relation = _text(edge, "relation", 16)
         reason = _text(edge, "reason", 200)
-        if not src or not dst or not reason or conn.execute(
+        if not src or not dst or src == dst or not reason:
+            raise PdfError("Unknown endpoint or invalid relationship.")
+        exists = conn.execute(
             "SELECT 1 FROM knowledge_links WHERE doc_id=? AND fp=? AND source=? AND target=? AND relation=?",
-            (*scope, src, dst, relation)).fetchone():
-            raise PdfError("Unknown endpoint or duplicate relationship.")
+            (*scope, src, dst, relation)).fetchone()
+        if not exists and relation in ("related", "contrasts"):
+            exists = conn.execute(
+                "SELECT 1 FROM knowledge_links WHERE doc_id=? AND fp=? AND source=? AND target=? AND relation=?",
+                (*scope, dst, src, relation)).fetchone()
+        if exists:
+            selected = selected or src
+            continue
         _mutate(conn, scope, dict(op="link", source=src, target=dst, relation=relation,
                                   weight=edge.get("weight"), reason=f"{reason} · p.{page} “{quote}”"))
         selected = selected or src

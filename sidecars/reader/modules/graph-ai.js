@@ -27,7 +27,7 @@ export function reconcile(data, job) {
   return { nodes, edges };
 }
 
-function review(job, container, { data, change, active, el, button }, discard) {
+function review(job, container, { data, sync, change, active, el, button }, discard) {
   const { nodes, edges } = reconcile(data, job);
   container.append(el('p', '', tr(
     `${nodes.length} new concepts · ${edges.length} links · ${job.skipped} unreadable pages · ${job.rejected} rejected`,
@@ -48,12 +48,25 @@ function review(job, container, { data, change, active, el, button }, discard) {
     container.append(label);
   }
   if (!checked.size) { container.append(discard); return; }
-  const save = button(tr('Save selection', '保存所选图谱'), () => {
+  const save = button(tr('Save selection', '保存所选图谱'), async () => {
     if (!active()) return;
     const picked = item => checked.get(item).checked && !checked.get(item).disabled;
     const selected = nodes.filter(picked), chosen = edges.filter(picked);
-    if (selected.length || chosen.length) {
-      change('accept_graph', { run: job.run, nodes: selected, edges: chosen });
+    if (!selected.length && !chosen.length) return;
+    save.disabled = true;
+    try {
+      if (sync) {
+        const latest = await sync();
+        if (!active()) return;
+        const fresh = reconcile(latest, { nodes: selected, edges: chosen });
+        const payloadNodes = fresh.nodes.length || fresh.edges.length ? fresh.nodes : selected;
+        const payloadEdges = fresh.nodes.length || fresh.edges.length ? fresh.edges : chosen;
+        await change('accept_graph', { run: job.run, nodes: payloadNodes, edges: payloadEdges });
+      } else {
+        await change('accept_graph', { run: job.run, nodes: selected, edges: chosen });
+      }
+    } finally {
+      if (save.isConnected) save.disabled = false;
     }
   }, 'kg-accept-graph');
   container.onchange = () => {
@@ -79,7 +92,7 @@ export function graphPanel(ctx) {
   panel.append(el('summary', '', tr('Generate a map with AI', 'AI 生成全书图谱')), status, controls, preview);
   const current = () => active() && panel.isConnected;
   const call = (op, fields = {}) => apiPost('/api/graph/run', { doc: doc.id, fp: doc.fp, op, ...fields });
-  let busy = false, stop = false;
+  let busy = false, stop = false, needsRefresh = false;
   function action(title, fn, cls) {
     return button(title, async () => {
       if (busy || !current()) return;
@@ -118,22 +131,34 @@ export function graphPanel(ctx) {
   }
   const refresh = action(tr('Check progress', '刷新进度'), load, 'kg-progress');
   async function load() {
+    needsRefresh = false;
     const job = await call('status');
     if (!current()) return;
     controls.replaceChildren();
     preview.replaceChildren();
     preview.onchange = null;
     const idle = job.phase === 'idle';
-    status.textContent = idle ? tr('Choose who reads this book.', '选择处理全书的 AI。') :
-      job.phase === 'done' ? tr('Ready for review', '生成完成，请核对原文与关系') :
-      (job.phase === 'review' ? tr('Cross-section review', '跨章节复核') :
-        tr('Next page ', '下一页 ') + job.page + '/' + job.total) + tr(' · Batches saved: ', ' · 已保存批次 ') + job.step;
     const discard = action(tr('Discard task', '丢弃任务'), async () => {
       if (!await confirmAction(tr('Discard this preview and revoke access?', '确认清除本次建议并撤销任务令牌？'))) return;
       await call('discard', { run: job.run });
       await load();
     }, 'kg-discard');
-    if (job.phase === 'done') review(job, preview, ctx, discard);
+    if (job.stale) {
+      status.textContent = job.stale_reason || tr(
+        'PDF, index or OCR changed. Discard this preview and regenerate.',
+        'PDF、索引或 OCR 已变更，请丢弃旧预览并重新生成。');
+      controls.append(refresh, discard);
+      return;
+    }
+    status.textContent = idle ? tr('Choose who reads this book.', '选择处理全书的 AI。') :
+      job.phase === 'done' ? tr('Ready for review', '生成完成，请核对原文与关系') :
+      (job.phase === 'review' ? tr('Cross-section review', '跨章节复核') :
+        tr('Next page ', '下一页 ') + job.page + '/' + job.total) + tr(' · Batches saved: ', ' · 已保存批次 ') + job.step;
+    if (job.phase === 'done') {
+      const latest = ctx.sync ? await ctx.sync() : ctx.data;
+      if (!current()) return;
+      review(job, preview, { ...ctx, data: latest }, discard);
+    }
     else if (state.indexed !== state.total || state.job.status !== 'done') {
       status.textContent = tr('Finish indexing the whole book first.', '请先完成全书索引。');
     } else {
@@ -173,21 +198,26 @@ export function graphPanel(ctx) {
           const pause = button(tr('Pause after batch', '本批后暂停'), () => { stop = true; pause.disabled = true; }, 'kg-ai-pause');
           preview.replaceChildren(pause);
           try {
-            while (current() && !stop) {
+            while (current() && panel.open && !stop) {
               const next = await apiPost('/api/ai/graph', { token, recipient, provider, model });
               if (next.phase === 'done') break;
               status.textContent = next.phase === 'review' ? tr('Cross-section review', '跨章节复核') :
                 tr('Reading ', '正在分析 ') + next.page + '/' + state.total;
             }
           } finally { pause.remove(); }
-          if (current()) await load();
+          if (current() && panel.open) await load();
+          else needsRefresh = true;
         }, 'kg-generate'));
       }
     }
     if (!idle && job.phase !== 'done') controls.append(refresh, discard);
   }
   panel.ontoggle = () => {
-    if (panel.open && !controls.childElementCount) {
+    if (!panel.open) {
+      stop = true;
+      return;
+    }
+    if (!busy && (!controls.childElementCount || needsRefresh)) {
       controls.append(refresh);
       refresh.click();
     }

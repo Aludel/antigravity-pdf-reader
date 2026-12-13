@@ -1341,7 +1341,7 @@ function buildDirectAiPrompt(task) {
   return parts.join('\n\n');
 }
 
-async function callDirectAiProvider(cfg, promptText, images, signal, onProgress) {
+async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
   if (cfg.provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
@@ -1369,7 +1369,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress)
         'x-api-key': cfg.apiKey,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: 2048, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: opts.maxTokens || 2048, messages: [{ role: 'user', content }] }),
     });
     return readAnswer(res, cfg.provider, onProgress);
   }
@@ -1482,14 +1482,14 @@ api('/api/ai/graph', async d => {
     throw new Error('AI recipient changed. Refresh.');
   }
   const batch = await worker.call('graph_batch', { token: d.token });
-  if (batch.phase === 'done') return { phase: 'done' };
+  if (batch.phase === 'done') return { phase: 'done', step: batch.step, total: batch.total };
   const { phase, names, pages, step, instructions } = batch;
   let proposal = { nodes: [], edges: [] };
   if (pages.length) {
     const prompt = ['PDF_GRAPH: Return JSON only.', instructions,
       JSON.stringify({ phase, earlierNames: names, pages })].join('\n');
-    const answer = await callDirectAiProvider(cfg, prompt, [], AbortSignal.timeout(85000), () => {});
-    try { proposal = JSON.parse(answer.replace(/^```(?:json)?\s*|\s*```$/gi, '')); }
+    const answer = await callDirectAiProvider(cfg, prompt, [], AbortSignal.timeout(85000), () => {}, { maxTokens: 8192 });
+    try { proposal = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')); }
     catch { throw new Error('AI returned invalid graph JSON.'); }
     if (!proposal || typeof proposal !== 'object') throw new Error('Missing graph suggestions.');
   }

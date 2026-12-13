@@ -19,7 +19,8 @@ const requests = [];
 const provider = createServer(async (req, res) => {
   let source = '';
   for await (const chunk of req) source += chunk;
-  const prompt = JSON.parse(source).messages?.[0]?.content?.[0]?.text;
+  const rawContent = JSON.parse(source).messages?.[0]?.content;
+  const prompt = typeof rawContent === 'string' ? rawContent : rawContent?.[0]?.text;
   if (prompt?.startsWith('PDF_GRAPH:')) {
     const { pages } = JSON.parse(prompt.split('\n').at(-1));
     const graph = pages[0].page === 1 ? {
@@ -686,11 +687,14 @@ with pymupdf.open() as doc:
   await page.click('.kg-ai summary');
   // Pause after a committed model batch, then resume without paying for it twice.
   const batches = [];
+  let finalPhase = '';
   let releaseGraph;
   const firstGraph = new Promise(resolve => { releaseGraph = resolve; });
   await page.route('**/api/ai/graph', async route => {
     const response = await route.fetch();
-    batches.push((await response.json()).step);
+    const body = await response.json();
+    finalPhase = body.phase;
+    if (body.step !== undefined) batches.push(body.step);
     if (batches.length === 1) releaseGraph(() => route.fulfill({ response }));
     else await route.fulfill({ response });
   });
@@ -703,6 +707,7 @@ with pymupdf.open() as doc:
   await page.click('.kg-generate');
   await page.waitForSelector('.kg-accept-graph');
   assert.deepEqual(batches, [1, 2, 3]);
+  assert.equal(finalPhase, 'done');
   if (process.env.READER_GRAPH_SCREENSHOT) await page.screenshot({ path: process.env.READER_GRAPH_SCREENSHOT });
   assert.equal(await page.locator('.kg-ai label').count(), 2);
   await page.locator('.kg-ai label input').first().uncheck();

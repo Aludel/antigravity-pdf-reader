@@ -2695,7 +2695,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         b = dict(name="Beta", page=1, quote="Beta uses Alpha", origin="method")
         second = batch(token, 0, dict(nodes=[a, b], edges=[]))
         self.assertEqual(second["rejected"], 1)
-        self.assertEqual(batch(token, 0, dict(nodes=[], edges=[])), second)
+        self.assertEqual(batch(token, 0, dict(nodes=[a, b], edges=[])), second)
+        with self.assertRaisesRegex(self.db.PdfError, "already advanced"):
+            batch(token, 0, dict(nodes=[], edges=[]))
         status = run("status")
         self.assertNotIn("token", status)
         resumed = run("start", mode="host", run=status["run"])["token"]
@@ -2721,9 +2723,20 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             with self.assertRaisesRegex(self.db.PdfError, "expired"):
                 batch(token)
         self.store.save_ocr_pages(params["doc"], params["fp"], "en-US", {1: {"text": "changed"}})
+        stale = run("status")
+        self.assertTrue(stale.get("stale"))
+        self.assertNotIn("nodes", stale)
         with self.assertRaisesRegex(self.db.PdfError, "OCR changed"):
             batch(token)
-        self.assertEqual(run("discard", run=run("status")["run"])["phase"], "idle")
+        self.assertEqual(run("discard", run=stale["run"])["phase"], "idle")
+        # Forgetting a book clears any active graph_runs entry so re-registering starts clean.
+        token_forget = run("start", mode="host")["token"]
+        self.assertEqual(batch(token_forget)["step"], 0)
+        self.assertTrue(self.store.forget_doc(params["doc"]))
+        with self.assertRaises(self.db.PdfError):
+            batch(token_forget)
+        self.store.register_doc(self.doc_a["path"])
+        self.assertEqual(run("status")["phase"], "idle")
 
     def test_ai_graph_rejects_unverified_quotes_and_rolls_back_prerequisite_cycles(self):
         import pdf_index
@@ -2744,6 +2757,11 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         result = rpc("knowledge", dict(batch, edges=[edge]))
         self.assertEqual((len(result["nodes"]), len(result["edges"]), result["revision"]), (2, 1, 1))
         self.assertTrue(all(n["stage"] == 0 for n in result["nodes"]))
+        # Already-existing nodes/links from concurrent edits are tolerated instead of rolling back new items.
+        extra = [{"name": "A", "page": 1, "quote": "A before B"}, {"name": "C", "page": 1, "quote": "A before B"}]
+        extra_edges = [edge, dict(edge, source="B", target="C", reason="B precedes C")]
+        merged = rpc("knowledge", dict(**params, op="accept_graph", revision=1, nodes=extra, edges=extra_edges))
+        self.assertEqual((len(merged["nodes"]), len(merged["edges"]), merged["revision"]), (3, 2, 2))
 
     def test_index_reviews_and_evidence_preserve_progress(self):
         doc = self.doc_a
