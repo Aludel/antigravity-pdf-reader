@@ -204,4 +204,4 @@ case "${TARGET}" in
     ;;
 esac
 
-echo "Done! Ensure Python dependencies are installed: pip install -r requirements.txt"
+printf 'Done! Ensure Python dependencies are installed: pip install -r %q\n' "${PLUGIN_SRC}/requirements.txt"

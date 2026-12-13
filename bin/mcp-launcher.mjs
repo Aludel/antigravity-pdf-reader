@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = join(__dirname, '..');
 const SERVER = join(PLUGIN_ROOT, 'server', 'mcp_server.py');
+const REQUIREMENTS = join(PLUGIN_ROOT, 'requirements.txt');
 const HOME = homedir();
 const IS_WIN = process.platform === 'win32';
 
@@ -68,10 +69,10 @@ for (const py of candidates) {
 
 const extraArgs = process.argv.slice(2);
 
-function launch(cmd, args) {
+function launch(cmd, args, engine = 'pymupdf') {
   const child = spawn(cmd, args, {
     stdio: 'inherit',
-    env: { ...env, PDF_READER_NODE: process.execPath },
+    env: { ...env, PDF_READER_NODE: process.execPath, PDF_READER_ENGINE: engine },
   });
   child.on('exit', (code, signal) => {
     if (signal) process.kill(process.pid, signal);
@@ -84,14 +85,16 @@ function launch(cmd, args) {
 }
 
 if (chosen || fallback) {
-  launch(chosen || fallback, [SERVER, ...extraArgs]);
+  launch(chosen || fallback, [SERVER, ...extraArgs], chosen ? 'pymupdf' : 'pypdf');
 } else {
   const uv = which('uv') || (!IS_WIN && existsSync(join(HOME, '.local', 'bin', 'uv')) ? join(HOME, '.local', 'bin', 'uv') : '');
   if (uv) {
-    launch(uv, ['run', '--no-project', '--python', '>=3.10', '--with-requirements', join(PLUGIN_ROOT, 'requirements.txt'), 'python3', SERVER, ...extraArgs]);
+    launch(uv, ['run', '--no-project', '--python', '>=3.10', '--with-requirements', REQUIREMENTS, 'python3', SERVER, ...extraArgs]);
   } else {
+    // The host's current directory need not be the plugin directory.
+    const file = IS_WIN ? `"${REQUIREMENTS}"` : `'${REQUIREMENTS.replaceAll("'", "'\\''")}'`;
     process.stderr.write(
-      "pdf-reader: Could not find Python 3 with 'mcp' and 'pymupdf' (or 'uv'). Run: pip install -r requirements.txt\n",
+      `pdf-reader: No compatible Python 3.10+ environment or uv found. Run: pip install -r ${file}\n`,
     );
     process.exit(1);
   }
