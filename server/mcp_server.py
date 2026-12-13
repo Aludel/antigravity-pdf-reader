@@ -510,6 +510,7 @@ def resolve_doc_readonly(ref: str = "") -> dict:
             "pdf_offset": 0,
             "md_name": f"{sanitize_file_stem(stem_of(name))}.md",
             "counts": {"highlights": 0, "areas": 0, "notes": 0, "questions": 0},
+            "_unregistered": True,
         }
     low = ref.lower()
     hits = [d for d in docs.values() if low in str(d.get("name", "")).lower() or low in str(d.get("title", "")).lower()]
@@ -1914,6 +1915,7 @@ def pdf_memory_write(
     page: Annotated[int, Field(description="Optional 1-based page anchor (0 = book-level)")] = 0,
     use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
     concepts: Annotated[list[str] | str | None, Field(description="Optional related concept names from the knowledge map")] = None,
+    idempotency_key: Annotated[str, Field(description="Optional unique key (1..128 chars from [A-Za-z0-9._:/-]) so retrying a lost response replays the prior result instead of appending duplicates")] = "",
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
 ):
     """Non-destructively initialize a PDF's book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`)
@@ -1935,6 +1937,7 @@ def pdf_memory_write(
             category=category,
             page=resolved_page,
             concepts=concepts,
+            idempotency_key=idempotency_key,
         )
     except PdfError:
         raise
