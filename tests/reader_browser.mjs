@@ -287,6 +287,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   // Three real crops, only A and C selected. No host messages leave this page.
   await page.evaluate(() => {
     window.hostMessages = [];
+    window.__pdfReaderM1.state.aiConfig.nativeDraft = true;
     window.sidecar.conversationId = 'test-conversation';
     window.sidecar.agent = { sendMessage: async (text, id) => window.hostMessages.push({ text, id }) };
   });
@@ -304,6 +305,37 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.fill('#tray-prompt', 'Compare A and C');
   const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
   assert.equal(selected.length, 2);
+  const nativeCalls = [];
+  const refusal = await page.evaluate(async () => {
+    const r = await window.sidecar.fetch('/api/tray/native-draft', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    return r.json();
+  });
+  assert.equal(refusal.ok, false);
+  await page.route('**/api/tray/native-draft', async route => {
+    nativeCalls.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, attempted: 2 } });
+  });
+  await page.click('#tray-native');
+  assert.ok(await page.isDisabled('#handoff-confirm'));
+  await page.click('#handoff-cancel');
+  await page.click('#tray-native');
+  await page.check('#native-opt-in input');
+  await page.evaluate(() => { window.sidecar.conversationId = 'changed'; });
+  await page.click('#handoff-confirm');
+  await page.waitForSelector('#tray-native:enabled');
+  assert.equal(nativeCalls.length, 0);
+  await page.evaluate(() => { window.sidecar.conversationId = 'test-conversation'; });
+  await page.click('#tray-native');
+  assert.ok(await page.isDisabled('#handoff-confirm'));
+  await page.check('#native-opt-in input');
+  await page.click('#handoff-confirm');
+  await page.waitForSelector('#tray-native:enabled');
+  assert.equal(nativeCalls.length, 1);
+  assert.deepEqual(nativeCalls[0].ids, selected);
+  assert.equal(nativeCalls[0].prompt, undefined);
+  assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
   let handoffCount = 0;
   page.on('request', req => { if (req.url().endsWith('/api/tray/handoff')) handoffCount++; });
   await page.click('#tray-send-chat');
