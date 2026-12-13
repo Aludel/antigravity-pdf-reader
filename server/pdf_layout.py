@@ -9,6 +9,9 @@ AST static-safety verification. See pdf_export for writing PDF copies.
 from __future__ import annotations
 
 import bisect
+import sys
+import threading
+from collections import OrderedDict
 import math
 import os
 import re
@@ -95,9 +98,11 @@ def open_fitz(path: str):
 # ---------------------------------------------------------------------------
 
 
-def compact_with_map(text: str) -> tuple[str, list[int]]:
+def _compact(text: str, offsets: list[int] | None = None) -> str:
+    """Use the same per-character NFKC rules with or without source offsets."""
+    if offsets is None and text.isascii():
+        return "".join(text.lower().replace("-", "").split())
     chars: list[str] = []
-    idx: list[int] = []
     for i, ch in enumerate(text):
         if ch.isspace() or ch in SKIP_CHARS:
             continue
@@ -105,12 +110,18 @@ def compact_with_map(text: str) -> tuple[str, list[int]]:
             if c.isspace() or c in SKIP_CHARS:
                 continue
             chars.append(c)
-            idx.append(i)
-    return "".join(chars), idx
+            if offsets is not None:
+                offsets.append(i)
+    return "".join(chars)
+
+
+def compact_with_map(text: str) -> tuple[str, list[int]]:
+    offsets: list[int] = []
+    return _compact(text, offsets), offsets
 
 
 def compact(text: str) -> str:
-    return compact_with_map(text)[0]
+    return _compact(text)
 
 
 def additional_ocr_text(native: str, ocr: str) -> str:
@@ -556,6 +567,57 @@ def _make_token_snippet(text: str, query_tokens: list[str], window: int = 70) ->
     return f"…{left}[[{mid}]]{right}…"
 
 
+class ByteCache:
+    """Small process-local LRU. A single large book can bypass the cache."""
+
+    def __init__(self, budget: int):
+        self.budget = budget
+        self.used = 0
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            if key in self.entries:
+                self.entries.move_to_end(key)
+                return self.entries[key][0]
+        return None
+
+    def put(self, key, value, size):
+        size += 256  # entry and ordering overhead
+        if size > self.budget:
+            return
+        with self.lock:
+            self.used -= self.entries.pop(key, (None, 0))[1]
+            while self.used + size > self.budget:
+                self.used -= self.entries.popitem(last=False)[1][1]
+            self.entries[key] = value, size
+            self.used += size
+
+
+_search_cache = ByteCache(32 * 1024 * 1024)
+
+
+def _search_layer(text):
+    cached = _search_cache.get(text)
+    if cached is not None:
+        return cached
+    counts = Counter(tokenize_bm25(text))
+    normalized = compact(text)
+    layer = counts, normalized
+    # Counter's shallow size excludes both the distinct token strings and their frequencies.
+    size = sum(map(sys.getsizeof, (text, layer, counts, normalized)))
+    size += sum(map(sys.getsizeof, counts.keys())) + sum(map(sys.getsizeof, counts.values()))
+    _search_cache.put(text, layer, size)
+    return layer
+
+
+def _normalized_for_fallback(text: str) -> str:
+    # An evicted or oversized layer needs neither fresh BM25 counts nor an offset map.
+    cached = _search_cache.get(text)
+    return cached[1] if cached is not None else compact(text)
+
+
 def search_documents(
     docs: list[dict],
     query: str,
@@ -587,17 +649,21 @@ def search_documents(
             outline = read_outline(d["path"], d)
             toc_index = build_toc_index(outline.get("toc") or [])
         except Exception:
-            pass
+            toc_index = ([], [])  # a broken outline does not prevent full-text search
 
         ocr = get_ocr_texts_fn(d) if get_ocr_texts_fn else {}
         for pno, raw_text in enumerate(texts, start=1):
             # Mixed scans may have a native header and only an image body.
             # Count overlapping terms once, and never match across layers.
             layers = [raw_text or ""]
-            tf = Counter(tokenize_bm25(layers[0]))
+            tf, normalized = _search_layer(layers[0])
+            exact = normalized.count(q_compact) if q_compact else 0
             if ocr.get(pno):
                 layers.append(ocr[pno])
-                tf |= Counter(tokenize_bm25(ocr[pno]))
+                other, normalized = _search_layer(ocr[pno])
+                tf = tf | other
+                if q_compact:
+                    exact = max(exact, normalized.count(q_compact))
             dl = sum(tf.values())
             total_dl += dl
             for t in unique_q_tokens:
@@ -608,7 +674,8 @@ def search_documents(
                     "doc": d,
                     "page": pno,
                     "layers": layers,
-                    "tf": tf,
+                    "exact": exact,
+                    "tf": {t: tf[t] for t in unique_q_tokens if t in tf},
                     "dl": dl,
                     "toc_index": toc_index,
                 }
@@ -640,28 +707,11 @@ def search_documents(
             denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
             bm25 += idf[t] * ((freq * (k1 + 1.0)) / denom)
 
-        exact_count = 0
-        exact_snippet = ""
-        for text in layers if q_compact else ():
-            layer_count = 0
-            comp, idx_map = compact_with_map(text)
-            start = comp.find(q_compact)
-            while start >= 0:
-                layer_count += 1
-                if layer_count == 1 and not exact_snippet:
-                    a = idx_map[start]
-                    b_pos = idx_map[start + len(q_compact) - 1] + 1
-                    left = pdf_store.one_line(text[max(0, a - 70) : a])
-                    right = pdf_store.one_line(text[b_pos : b_pos + 70])
-                    exact_snippet = f"…{left}[[{pdf_store.one_line(text[a:b_pos])}]]{right}…"
-                start = comp.find(q_compact, start + len(q_compact))
-            exact_count = max(exact_count, layer_count)
-
+        exact_count = entry["exact"]
         if exact_count == 0 and bm25 <= 0.0:
             continue
 
         score = bm25 + (10.0 + 2.0 * math.log1p(exact_count) if exact_count > 0 else 0.0)
-        snippet = exact_snippet or _make_token_snippet("\n".join(layers), unique_q_tokens)
         d = entry["doc"]
         pno = entry["page"]
         scored.append(
@@ -674,13 +724,28 @@ def search_documents(
                 "score": round(score, 4),
                 "exact_match": exact_count > 0,
                 "exact_hits": exact_count,
-                "snippet": snippet,
+                "_layers": layers,
             }
         )
 
     scored.sort(key=lambda h: (-h["score"], str(h["doc_id"]), h["page"]))
     total_hits = len(scored)
     top_hits = scored[:max_results]
+    for hit in top_hits:
+        layers = hit.pop("_layers")
+        if not hit["exact_match"]:
+            hit["snippet"] = _make_token_snippet("\n".join(layers), unique_q_tokens)
+            continue
+        for text in layers:
+            comp, idx_map = compact_with_map(text)
+            start = comp.find(q_compact)
+            if start >= 0:
+                a = idx_map[start]
+                end = idx_map[start + len(q_compact) - 1] + 1
+                left = pdf_store.one_line(text[max(0, a - 70):a])
+                right = pdf_store.one_line(text[end:end + 70])
+                hit["snippet"] = f"…{left}[[{pdf_store.one_line(text[a:end])}]]{right}…"
+                break
 
     result: dict[str, Any] = {
         "query": query,
@@ -694,17 +759,19 @@ def search_documents(
         result["searched_docs"] = len(docs)
 
     if total_hits == 0:
-        words = [compact(w) for w in re.split(r"\s+", query.strip()) if compact(w)]
+        words = list(filter(None, map(compact, query.split())))
         if len(words) > 1:
             matched_pages: list[Any] = []
             for entry in corpus:
                 # Words may occur in either layer, but a word must not span layers.
-                layers = [compact(text) for text in entry["layers"]]
+                layers = [_normalized_for_fallback(text) for text in entry["layers"]]
                 if all(any(w in layer for layer in layers) for w in words):
                     matched_pages.append(
                         entry["page"] if len(docs) == 1 else {"doc_id": entry["doc"]["id"], "page": entry["page"]}
                     )
-            result["pages_with_all_words"] = matched_pages[:50]
+                    if len(matched_pages) == 50:
+                        break
+            result["pages_with_all_words"] = matched_pages
         result["hint"] = (
             "No matching text found; try shorter keywords, run pdf_ocr on scanned pages, "
             "or use pdf_page_image if searching inside figures/equations."
