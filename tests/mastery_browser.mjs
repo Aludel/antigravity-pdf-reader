@@ -107,6 +107,14 @@ try {
   assert.match(await page.locator('.kg-stage-meta').innerText(), /Unstudied|未学/);
   await page.click('.kg-mastery-apply');
   await page.waitForFunction(() => /Learned|已学/.test(document.querySelector('.kg-stage-meta').textContent));
+  await page.locator('.kg-mastery-practice-only').waitFor();
+  assert.match(await page.locator('.kg-mastery-practice-only').innerText(), /UTC/);
+  await page.fill('.kg-mastery-answer', answer);
+  await page.locator('.kg-mastery-own').check();
+  assert.equal(await page.locator('.kg-mastery-submit').isDisabled(), true);
+  await page.locator('.kg-mastery-practice').check();
+  assert.equal(await page.locator('.kg-mastery-submit').isDisabled(), false);
+  assert.equal(requests.length, 1);
   await page.locator('.kg-mastery-undo').waitFor();
   await page.click('.kg-mastery-undo');
   await page.waitForFunction(() => /Unstudied|未学/.test(document.querySelector('.kg-stage-meta').textContent));

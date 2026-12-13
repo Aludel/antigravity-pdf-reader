@@ -15,7 +15,7 @@
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
 
-import { readAnswer } from './direct-stream.mjs';
+import { callDirectAiProvider } from './direct-stream.mjs';
 import { knowledgeLinkRoutes } from './knowledge-link-routes.mjs';
 import { MAX_AI_IMAGES_BYTES, MAX_PNG_BYTES, PdfUploads, readTaskCapture, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
@@ -1460,55 +1460,6 @@ function buildDirectAiPrompt(task) {
   return parts.join('\n\n');
 }
 
-async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
-  if (cfg.provider === 'gemini') {
-    const parts = [{ text: promptText }];
-    for (const img of images) {
-      parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
-    }
-    const res = await fetch(cfg.endpoint, {
-      method: 'POST', redirect: 'error',
-      signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
-      body: JSON.stringify({ contents: [{ role: 'user', parts }],
-        ...(opts.assessmentTokens ? { generationConfig: { maxOutputTokens: opts.assessmentTokens } } : {}) }),
-    });
-    return readAnswer(res, cfg.provider, onProgress);
-  }
-  if (cfg.provider === 'anthropic') {
-    const content = [{ type: 'text', text: promptText }];
-    for (const img of images) {
-      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
-    }
-    const res = await fetch(cfg.endpoint, {
-      method: 'POST', redirect: 'error',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': cfg.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: opts.assessmentTokens || opts.maxTokens || 2048, messages: [{ role: 'user', content }] }),
-    });
-    return readAnswer(res, cfg.provider, onProgress);
-  }
-  const content = [{ type: 'text', text: promptText }];
-  for (const img of images) {
-    content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
-  }
-  const res = await fetch(cfg.endpoint, {
-    method: 'POST', redirect: 'error',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey}`,
-    },
-    body: JSON.stringify({ model: cfg.model, stream: true, messages: [{ role: 'user', content }],
-      ...(opts.assessmentTokens ? { [cfg.provider === 'deepseek' ? 'max_tokens' : 'max_completion_tokens']: opts.assessmentTokens } : {}) }),
-  });
-  return readAnswer(res, cfg.provider, onProgress);
-}
-
 function runDirectAiJob(task, cfg) {
   const taskId = task.id;
   if (activeAiJobs.has(taskId)) return;
@@ -1672,7 +1623,7 @@ api('/api/ai/knowledge-mastery', async d => {
   }
   const fields = {
     doc: d.doc, fp: d.fp, node_id: d.node_id, attempt: d.attempt, context: d.context,
-    lang: d.lang, answer: d.answer, own_answer: d.own_answer, destination: directDestination(cfg),
+    lang: d.lang, answer: d.answer, own_answer: d.own_answer, practice: d.practice === true, destination: directDestination(cfg),
   };
   const ready = await worker.call('knowledge_mastery', { ...fields, op: 'start' });
   if (!ready.send) return ready;

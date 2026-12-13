@@ -3151,7 +3151,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
                     conn, *scope, {**p, "op": "commit_link_suggestions"}, suggestions=True)
             import pdf_project
 
-            pdf_project.refresh_status_best_effort_by_id(scope[0], expected_fp=scope[1], ensure=True)
+            if not result.get("link_replayed"):
+                pdf_project.refresh_status_best_effort_by_id(scope[0], expected_fp=scope[1], ensure=True)
             return result
         raise PdfError("Unknown connection suggestion action.")
 

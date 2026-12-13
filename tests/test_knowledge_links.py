@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import secrets
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -117,7 +119,8 @@ class TestKnowledgeLinks(unittest.TestCase):
         self.index()
         fields = {**self.scope, "first": 1, "last": 1, "node": node, "revision": self.revision}
         def rpc(op, **extra):
-            return pdf_store._dispatch_rpc("knowledge_links", {**fields, "op": op, **extra})
+            receipt = {"commit_id": secrets.token_hex(32)} if op == "commit" else {}
+            return pdf_store._dispatch_rpc("knowledge_links", {**fields, "op": op, **receipt, **extra})
 
         packet = rpc("prepare")
         self.assertEqual({x["id"] for x in packet["candidates"]}, {a, b, c})
@@ -155,6 +158,50 @@ class TestKnowledgeLinks(unittest.TestCase):
         with self.assertRaisesRegex(pdf_db.PdfError, "changed"):
             rpc("commit", edges=[proposed_edges[2]], auto=False)
         self.assertEqual(self.graph("undo_link", token=saved["link_undo"])["edges"], [])
+
+    def test_lost_commit_reply_keeps_durable_result_and_undo(self):
+        import pdf_project
+        import pdf_relations
+
+        a = self.add("Addition")
+        node = self.add("Matrix multiplication")
+        self.index()
+        edge = dict(id="1", source=node, target=a, relation="contrasts", weight=2,
+                    quote=self.first_quote, origin="PDF", page=1, reason="Evidence", explicit=True)
+        params = {**self.scope, "node": node, "first": 1, "last": 1, "revision": self.revision,
+                  "op": "commit", "edges": [edge], "auto": True, "commit_id": secrets.token_hex(32)}
+        with patch.object(pdf_relations, "remember_commit", side_effect=sqlite3.OperationalError("Receipt write failed")):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "Receipt write failed"):
+                pdf_store._dispatch_rpc("knowledge_links", params)
+        # No edge or version advance may survive a failed receipt write.
+        self.assertFalse(self.graph("read")["edges"])
+        self.assertEqual(self.revision, params["revision"])
+        with patch.object(pdf_project, "ensure_book_project",
+                          side_effect=sqlite3.OperationalError("Project status is locked")) as refresh:
+            first = pdf_store._dispatch_rpc("knowledge_links", params)
+            self.assertTrue(first["ok"])
+            self.assertEqual(len(first["edges"]), 1)
+            self.assertTrue(first["link_undo"])
+            refresh.assert_called_once()
+
+            # A new SQLite connection and empty ephemeral proof store simulate
+            # retrying with the original pre-commit revision after a lost reply.
+            with patch.dict(pdf_relations._undo, clear=True):
+                replay = pdf_store._dispatch_rpc("knowledge_links", params)
+                self.assertEqual(replay, {**first, "link_replayed": True})
+                refresh.assert_called_once()
+                with self.assertRaisesRegex(pdf_db.PdfError, "already been committed"):
+                    pdf_store._dispatch_rpc("knowledge_links", {**params, "edges": [{**edge, "weight": 3}]})
+                self.revision = replay["revision"]
+                self.assertFalse(self.graph("undo_link", token=replay["link_undo"])["edges"])
+        # The original save did succeed, but replay doesn't resurrect a
+        # canceled edge or grant an undo against a later graph version.
+        recovered = pdf_store._dispatch_rpc("knowledge_links", params)
+        self.assertTrue(recovered["link_replayed"])
+        self.assertEqual(recovered["link_committed_revision"], first["revision"])
+        self.assertEqual(recovered["revision"], self.revision)
+        self.assertFalse(recovered["edges"])
+        self.assertNotIn("link_undo", recovered)
 
     def test_budget_and_pdf_replacement_are_checked_before_sending(self):
         node = self.add("Matrix multiplication")

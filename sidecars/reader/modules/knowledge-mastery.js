@@ -24,7 +24,7 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
   const body = control('div', 'kg-mastery-body');
   panel.append(body);
   const fields = () => ({ doc: doc.id, fp: doc.fp, node_id: node.id, lang: M1State.lang });
-  let state, destination, busy = false, message = '', answer = '', own = false, attempt = null;
+  let state, destination, busy = false, message = '', answer = '', own = false, practice = false, attempt = null;
   const active = () => panel.isConnected && current();
   const request = (op, extra = {}) => apiPost(endpoint, { ...fields(), op, ...extra });
 
@@ -91,7 +91,9 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     const cfg = destination;
     if (!cfg || !own || !answer.trim() || !state?.preview?.sources.length) return;
     const question = answer.trim();
-    const identity = JSON.stringify([question, state.preview.context, cfg.endpoint_id, cfg.model]);
+    const practiceOnly = Boolean(state.preview.review_window?.practice_only);
+    if (practiceOnly && !practice) return;
+    const identity = JSON.stringify([question, state.preview.context, cfg.endpoint_id, cfg.model, practiceOnly]);
     if (!attempt || attempt.identity !== identity || (state.assessment?.id === attempt.id
         && ['error', 'unknown', 'stale'].includes(state.assessment.status))) {
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
@@ -99,6 +101,7 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     }
     return run(() => apiPost(assessmentEndpoint, {
       ...fields(), attempt: attempt.id, context: state.preview.context, answer: question, own_answer: true,
+      practice: practiceOnly && practice,
       recipient: cfg.recipient, provider: cfg.provider, model: cfg.model, endpoint_id: cfg.endpoint_id,
     }));
   }
@@ -208,9 +211,29 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
       ? tr('Submit again', '重新提交评估') : tr('Submit for assessment', '提交评估'), submit, 'kg-mastery-submit');
     const attest = tick(tr('This answer is my own work', '这是我自己写的答案'),
       'kg-mastery-own', own, checked => { own = checked; updateButton(); });
+    const review = preview.review_window;
+    if (review?.practice_only) {
+      if (review.not_before) {
+        const date = new Intl.DateTimeFormat(M1State.lang === 'zh' ? 'zh-CN' : 'en', {
+          dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC',
+        }).format(new Date(review.not_before * 1000));
+        body.append(control('p', 'kg-mastery-practice-only', tr(
+          `New answers can count as a review from ${date} UTC. Submitting now is practice only.`,
+          `从 ${date}（UTC）起新提交的答案才可计入复习。现在提交只做练习。`,
+        )));
+      } else {
+        body.append(control('p', 'kg-mastery-practice-only', tr(
+          "This check won't update review progress. Manual controls remain available.",
+          '这次自测不会更新复习进度，仍可手动记录。',
+        )));
+      }
+      body.append(tick(tr('Use an attempt for practice', '使用一次额度做练习'), 'kg-mastery-practice',
+        practice, checked => { practice = checked; updateButton(); }));
+    }
     function updateButton() {
       // A pending attempt is checked separately; don't issue a second request automatically.
-      send.disabled = busy || !answer.trim() || !own || !budget.remaining || assessment?.status === 'pending';
+      send.disabled = busy || !answer.trim() || !own || !budget.remaining
+        || (review?.practice_only && !practice) || assessment?.status === 'pending';
     }
     input.addEventListener('input', () => { answer = input.value; updateButton(); });
     updateButton();

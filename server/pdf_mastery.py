@@ -7,6 +7,9 @@ import re
 import sqlite3
 import time
 import unicodedata
+from difflib import SequenceMatcher
+from functools import lru_cache
+from itertools import chain
 
 import pdf_db
 import pdf_index
@@ -15,17 +18,39 @@ from pdf_db import PdfError
 
 ANSWER_LIMIT = 1200
 SOURCE_LIMIT = 300
-RUBRIC_VERSION = 1
+RUBRIC_VERSION = 2
 PENDING_SECONDS = 75
 REVIEW_DELAY_SECONDS = 86400
 ATTEMPT_RE = re.compile(r"ma_[0-9a-f]{32}")
-ROLES = ("definition", "derivation", "application")
 CRITERIA = ("core", "application")
-_EXPLAINS = re.compile(
-    r"\b(?:means?|defined|applies?|uses?|requires?|depends?|consists?|because|if|when|by|"
-    r"follows?|reduces?|increases?|implies?|yields?|prevents?|describes?|is|are)\b"
-    r"|是指|指的是|定义|等于|由.+组成|取决于|因此|因为|由于|适用|需要|沿|用于|可用|当.+时", re.I
+_EDITORIAL = re.compile(
+    r"\b(?:(?:is|are|was|were)\s+(?:(?:briefly|also|only|often)\s+)?"
+    r"(?:mentioned|listed|introduced|discussed|noted|covered|presented|described)\b"
+    r"|(?:chapter|section|appendix|paper|book|figure|table)\s+"
+    r"(?:\w+\s+){0,2}(?:mentions?|lists?|introduces?|discusses?|describes?|covers?|surveys?)\b"
+    r"|(?:topic|heading|term|item)\s+(?:for|in)\b"
+    r"|(?:topic|heading|term|item|method|algorithm|concept|technique|formula|equation)\s+"
+    r"(?:(?:briefly|also|only)\s+)?(?:listed|covered|discussed|mentioned|introduced|named)\b"
+    r"|(?:read|refer|see)\s+(?:to\s+)?(?:chapter|section|page)\b)"
+    r"|(?:本[章节书文]|上[章节文]|下[章节文])(?:中|里)?(?:会|将|曾|已|仅|也|主要)?(?:提到|提及|讨论|介绍|列出|涉及)"
+    r"|(?:在|于)(?:第?[一二三四五六七八九十0-9]+|本|上|下)[章节](?:中|里)?"
+    r"(?:会|也|将|曾|已|被)?(?:提到|提及|讨论|列出|介绍)"
+    r"|被(?:提到|提及|列出|讨论|介绍)|(?:详|参)见(?:第|上|下|本)", re.I
 )
+_EXPLAINS = re.compile(
+    r"\b(?:means?|defined\s+as|refers?\s+to|equals?|consists?\s+of|depends?\s+on|occurs?\s+when|"
+    r"computes?|follows?|reduces?|increases?|implies?|yields?|prevents?|converges?|"
+    r"requires?|must\s+(?:be|have|use|consume|produce)|uses?\s+\w+.+?\s+(?:to|for)\s+\w+)\b"
+    r"|\b(?:is|are)\s+(?:an?\s+|the\s+)?"
+    r"(?:[\w-]+\s+){0,4}(?:algorithm|method|process|function|operation|property|quantity|ratio|"
+    r"measure|value|relation|mapping|structure|operator|matrix|vector|condition|constraint|probability)\b"
+    r"|是指|指的是|定义为|意为|等于|由.{2,}组成|取决于|适用于|可用于|用于|"
+    r"沿.{2,}(?:下降|迭代|更新)|条件是|通过.{2,}(?:计算|求得|实现|减少)|当.{2,}时.{2,}"
+    r"|是(?:一种|一类|一个)?.{1,12}(?:算法|方法|过程|函数|比率|度量|关系|约束|性质|分布|矩阵|向量)",
+    re.I
+)
+_EQUATION = re.compile(r"\b[a-zA-Z][a-zA-Z\d_]*(?:\([^()]{1,30}\))?\s*[=＝≥≤≈]\s*[^\s=＝<>]{2,}")
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 
 _TABLE = """
 CREATE TABLE IF NOT EXISTS mastery_assessments (
@@ -64,6 +89,13 @@ def _has_events(conn):
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastery_assessments'").fetchone() is not None
 
 
+def purge_card_assessments(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str) -> None:
+    """Drop this edition's card history in the caller's card-removal transaction."""
+    if _has_events(conn):
+        conn.execute("DELETE FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?",
+                     (doc_id, fp, node_id))
+
+
 def _scope(doc, node_id):
     if not isinstance(node_id, str) or not 1 <= len(node_id) <= 64:
         raise PdfError("Choose a knowledge card first.")
@@ -80,27 +112,38 @@ def _current(conn, scope):
     return row
 
 
+def _substantive_quote(quote: str) -> bool:
+    # A term being listed or discussed is not evidence about its meaning.
+    # Look for a definition, mechanism, explicit condition or formula in a
+    # non-editorial clause. This intentionally errs toward manual review.
+    for clause in re.split(r"[;；。！？]|[.!?](?=\s|$)", quote):
+        if clause and not _EDITORIAL.search(clause) and (_EXPLAINS.search(clause) or _EQUATION.search(clause)):
+            return True
+    return False
+
+
 def _evidence(conn, scope, node):
     if node["origin"] == "supplement":
         return []
-    # A card's untyped main quote may only name the concept. Confirmed
-    # definition/derivation/application pins have a separately assigned role.
-    rows = [(node["page"], node["quote"])] if _EXPLAINS.search(node["quote"]) else []
-    rows += [(r["page"], r["quote"]) for r in conn.execute("""SELECT page,quote FROM knowledge_evidence
+    pins = conn.execute("""SELECT page,quote FROM knowledge_evidence
         WHERE doc_id=? AND fp=? AND node_id=? AND role IN ('definition','derivation','application')
-        ORDER BY CASE role WHEN 'definition' THEN 0 WHEN 'derivation' THEN 1 ELSE 2 END,page,rowid LIMIT 12""", scope)]
-    out, seen, by_page = [], set(), {}
-    for page, quote in rows:
+        ORDER BY CASE role WHEN 'definition' THEN 0 WHEN 'derivation' THEN 1 ELSE 2 END,page,rowid""", scope)
+
+    @lru_cache(maxsize=4)
+    def native_text(page):
+        row = conn.execute("""SELECT text FROM index_pages
+            WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
+                           (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
+        return _canon(row["text"]) if row else ""
+
+    out, seen = [], set()
+    # A limit before verification can hide usable pins behind stale rows.
+    for page, quote in chain(((node["page"], node["quote"]),), pins):
         quote = _line(quote)[:SOURCE_LIMIT]
         norm = _canon(quote)
-        if not page or len(norm) < 12 or norm in seen:
+        if not page or len(norm) < 12 or norm in seen or not _substantive_quote(quote):
             continue
-        if page not in by_page:
-            r = conn.execute("""SELECT text FROM index_pages
-                WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
-                             (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
-            by_page[page] = _canon(r["text"]) if r else ""
-        if norm in by_page[page]:
+        if norm in native_text(page):
             seen.add(norm)
             out.append({"id": "source_" + str(len(out) + 1), "page": page, "text": quote})
             if len(out) == 2:
@@ -145,6 +188,47 @@ def _get(conn, scope, aid):
                         (*scope, aid)).fetchone()
 
 
+def _copy_form(text: str) -> str:
+    # Whitespace, quotation marks and incidental punctuation don't make an
+    # excerpt original. Retain letters, digits, and math symbols.
+    return "".join(c for c in _canon(text) if not unicodedata.category(c).startswith("P"))
+
+
+def _substantial_fragment(text: str) -> bool:
+    return len(text) >= 24 or len(_CJK.findall(text)) >= 8
+
+
+def _matching_copies(text: str, source: str):
+    for block in SequenceMatcher(None, text, source, autojunk=False).get_matching_blocks():
+        if _substantial_fragment(text[block.a:block.a + block.size]):
+            yield block
+
+
+def _copied(answer: str, sources: list[dict], answer_spans: list[str]) -> bool:
+    source_text = [_copy_form(source["text"]) for source in sources]
+    answer_text = _copy_form(answer)
+    if not answer_text:
+        return False
+    if any(answer_text in text for text in source_text):
+        return True
+    # Each required check needs some original explanation. Surrounding a
+    # copied answer quote with unrelated filler does not meet this criterion.
+    for span in map(_copy_form, answer_spans):
+        for text in source_text:
+            matches = list(_matching_copies(span, text))
+            if sum(block.size for block in matches) * 2 >= len(span) > 0:
+                return True
+            if any(block.size * 3 >= len(text) * 2 for block in matches):
+                return True
+    # Even if the model cites other wording, count substantial matching
+    # spans across the bounded sources once, not once per repeated citation.
+    copied = bytearray(len(answer_text))
+    for text in source_text:
+        for block in _matching_copies(answer_text, text):
+            copied[block.a:block.a + block.size] = b"\\x01" * block.size
+    return sum(copied) * 2 >= len(answer_text)
+
+
 def _evaluate(raw, answer, sources):
     if not isinstance(raw, str) or len(raw) > 6000:
         raise ValueError("invalid assessment output")
@@ -152,7 +236,7 @@ def _evaluate(raw, answer, sources):
     if not isinstance(parsed, dict) or set(parsed) != set(CRITERIA):
         raise ValueError("invalid assessment rubric")
     source_by_id = {e["id"]: e for e in sources}
-    output, answer_spans, citations = {}, [], []
+    output, answer_spans = {}, []
     for name in CRITERIA:
         verdict = parsed[name]
         if not isinstance(verdict, dict) or verdict.get("status") not in ("covered", "missing", "incorrect", "unknown"):
@@ -170,11 +254,10 @@ def _evaluate(raw, answer, sources):
             else:
                 criterion["page"] = e["page"]
                 answer_spans.append(_canon(answer_part))
-                citations.append(_canon(e["text"]))
         output[name] = criterion
     statuses = {item["status"] for item in output.values()}
     norm_answer = _canon(answer)
-    copied = any(norm_answer in p for p in citations)
+    copied = _copied(answer, sources, answer_spans) if statuses == {"covered"} else False
     independent = len(answer_spans) == 2 and not any(
         a in b for a, b in (answer_spans, answer_spans[::-1]))
     if statuses == {"covered"} and not copied and independent and len(norm_answer) >= 20:
@@ -188,6 +271,13 @@ def _prior_learn(conn, scope):
     return conn.execute("""SELECT answer_hash,applied_at FROM mastery_assessments
         WHERE doc_id=? AND fp=? AND node_id=? AND applied_stage=1 AND undone_at IS NULL
         ORDER BY applied_at DESC,rowid DESC LIMIT 1""", scope).fetchone()
+
+
+def _review_window(stage: int, prior, now: int) -> dict | None:
+    if stage == 0:
+        return None
+    not_before = prior["applied_at"] + REVIEW_DELAY_SECONDS if prior else None
+    return {"not_before": not_before, "practice_only": stage != 1 or not_before is None or now < not_before}
 
 
 def _advance(conn, scope, node, event, now):
@@ -227,13 +317,14 @@ def _status(conn, doc, data, now):
     scope = _scope(doc, data.get("node_id"))
     node, context = _context(conn, scope)
     latest, undo = None, None
+    prior = None
     if _has_events(conn):
+        prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
         row = (_get(conn, scope, data["attempt"]) if "attempt" in data else conn.execute(
             """SELECT * FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
             ORDER BY created_at DESC,rowid DESC LIMIT 1""", scope).fetchone())
         latest = _public(row, now)
         if latest and latest["result"] and row["status"] == "done" and row["applied_at"] is None:
-            prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
             latest["can_apply"] = bool(cfg["enabled"] and row["context_hash"] == context["context"]
                 and row["generation"] == cfg["generation"] and latest["result"]["verdict"] == "strong"
                 and (node["stage"] == 0 or (prior and row["created_at"] - prior["applied_at"] >= REVIEW_DELAY_SECONDS
@@ -244,7 +335,8 @@ def _status(conn, doc, data, now):
         if applied and applied["applied_stage"] == node["stage"] and applied["mentions"] == node["mentions"]:
             undo = applied["id"]
     return {"ok": True, "settings": cfg, "budget": budget.summary(conn, now=now),
-            "preview": {**context, "question": _question(context["name"], context["mode"], data.get("lang"))}
+            "preview": {**context, "question": _question(context["name"], context["mode"], data.get("lang")),
+                        "review_window": _review_window(node["stage"], prior, now)}
                        if cfg["enabled"] else None,
             "assessment": latest, "undo": undo}
 
@@ -286,12 +378,20 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
             if not context["sources"] or data.get("context") != context["context"]:
                 raise PdfError("No verified source is available or the preview changed. Review it again.")
             conn.execute(_TABLE)
+            prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
+            window = _review_window(node["stage"], prior, now)
+            practice = window is not None and window["practice_only"]
+            # A previously completed practice answer cannot be reused as
+            # evidence of a new submission inside the review window.
+            not_before = window["not_before"] if window and not practice else 0
             cached = conn.execute("""SELECT id FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
                 AND context_hash=? AND answer_hash=? AND destination=? AND generation=? AND status='done'
-                ORDER BY created_at DESC,rowid DESC LIMIT 1""",
-                 (*scope, context["context"], answer_hash, destination, cfg["generation"])).fetchone()
+                AND created_at>=? ORDER BY created_at DESC,rowid DESC LIMIT 1""",
+                 (*scope, context["context"], answer_hash, destination, cfg["generation"], not_before)).fetchone()
             if cached:
                 return {**_status(conn, doc, {**data, "attempt": cached["id"]}, now), "send": False}
+            if practice and data.get("practice") is not True:
+                raise PdfError("This cannot count as a review yet. Confirm a practice attempt or wait for the review window.")
             if conn.execute("SELECT 1 FROM mastery_assessments WHERE status='pending' AND created_at>? LIMIT 1",
                             (now - PENDING_SECONDS,)).fetchone():
                 raise PdfError("An AI assessment is already in progress. Wait for it to finish.")

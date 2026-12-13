@@ -39,6 +39,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -1292,7 +1293,7 @@ def refresh_status_best_effort_by_id(
             ensure_book_project(latest, refresh_status=True)
         else:
             refresh_status_md(latest, only_if_exists=True)
-    except (OSError, PdfError) as exc:
+    except (OSError, PdfError, sqlite3.Error) as exc:
         print(
             f"[pdf-reader] book project refresh failed (doc={did}, dir={pdir_label or 'unknown'}): {exc}",
             file=sys.stderr,

@@ -8,12 +8,46 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
   let settings = null;
   let output = null;
   let selected = '';
+  let remainingBudget = null;
+  let budgetEpoch = 0;
   const batches = new Map();
   const scope = { doc: doc.id, fp: doc.fp };
   const call = (op, fields = {}) => apiPost('/api/knowledge/links', { ...scope, op, ...fields });
   const label = button(tr('AI links', 'AI 连线'), openSettings, 'kg-ai-links-settings');
   label.title = tr('Optional connections on newly saved cards', '新建卡片后的可选 AI 连线');
   label.setAttribute('aria-pressed', 'false');
+
+  function paintBudget() {
+    const budget = remainingBudget;
+    const text = budget ? tr(
+      `${budget.remaining}/${budget.limit} shared knowledge AI attempts left today.`,
+      `今天共享知识 AI 剩余 ${budget.remaining}/${budget.limit} 次。`)
+      : tr('Remaining AI attempts unavailable. Reopen settings to retry.', '暂时无法查看剩余 AI 次数，可重新打开设置重试。');
+    for (const host of [settings, output]) {
+      const visible = host?.querySelector('.kg-ai-link-budget');
+      if (visible) visible.textContent = text;
+    }
+  }
+
+  async function refreshBudget() {
+    const epoch = ++budgetEpoch;
+    let budget = null;
+    try { ({ budget } = await call('budget')); } catch {}
+    if (epoch !== budgetEpoch || !current()) return;
+    remainingBudget = budget;
+    paintBudget();
+  }
+
+  async function confirmLinks(op, token, request, ids) {
+    const fields = { grant: token, request, ids };
+    try { return await call(op, fields); }
+    catch (err) {
+      if (!current() || grant !== token) throw err;
+      // Retry only the exact staged save, not generation. The worker replays a
+      // durable receipt if it committed but lost the original response.
+      return call(op, fields);
+    }
+  }
 
   function revoke() {
     const token = grant;
@@ -36,10 +70,12 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     modal.setAttribute('aria-label', tr('AI connections', 'AI 连线设置'));
     const status = el('p', 'kg-ai-link-status', tr('Checking AI settings…', '正在检查 AI 设置…'));
     status.setAttribute('role', 'status');
+    const allowance = el('p', 'kg-ai-link-budget');
+    allowance.setAttribute('role', 'status');
     const heading = el('strong', '', tr('AI for new knowledge cards', '为新建知识卡片寻找关系'));
     const contents = el('div', 'kg-link-ai-fields');
     const dismiss = button(tr('Close', '关闭'), () => modal.close(), 'kg-ghost-btn');
-    modal.append(heading, status, contents, dismiss);
+    modal.append(heading, status, allowance, contents, dismiss);
     modal.addEventListener('close', () => { modal.remove(); if (settings === modal) settings = null; }, { once: true });
     document.body.append(modal);
     modal.showModal();
@@ -48,6 +84,8 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       status.textContent = tr(
         `On for pages ${options.first}–${options.last} · ${options.destination} · ${options.model}`,
         `已开启：第 ${options.first}–${options.last} 页 · ${options.destination} · ${options.model}`);
+      paintBudget();
+      void refreshBudget();
       contents.append(button(tr('Turn off', '关闭自动连线'), async () => {
         try { await revoke(); modal.close(); }
         catch { status.textContent = tr('Turned off in this window; server acknowledgement unavailable.',
@@ -58,6 +96,8 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     try {
       const [cfg, { budget }] = await Promise.all([aiApi.config(), call('budget')]);
       if (!current() || !modal.open) return;
+      remainingBudget = budget;
+      paintBudget();
       if (!cfg.directAvailable) {
         status.textContent = tr('Configure a direct AI provider first. No information was sent to a model.',
           '请先配置直连 AI。未向模型发送任何资料。');
@@ -65,9 +105,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       }
       const destination = cfg.endpoint_label || cfg.recipient;
       const title = doc.title || doc.name;
-      status.textContent = tr(
-        `${title} · ${destination} · ${cfg.model}. ${budget.remaining}/${budget.limit} shared knowledge AI attempts left today.`,
-        `《${title}》· ${destination} · ${cfg.model}。今天共享知识 AI 剩余 ${budget.remaining}/${budget.limit} 次。`);
+      status.textContent = tr(`${title} · ${destination} · ${cfg.model}.`, `《${title}》· ${destination} · ${cfg.model}。`);
       contents.append(el('p', '', tr(
         'New card and up to 8 candidate names/types plus short text or OCR excerpts from these indexed pages are sent. No notes, summaries or images. Provider charges may apply. Consent lasts up to 30 minutes or until the map closes.',
         '仅发送新卡与最多 8 张候选卡的名称和类型，以及下列已索引页的短摘录或 OCR 文字；不发送笔记、摘要或图片。服务商可能计费。授权最多持续 30 分钟，关闭图谱即停止。')));
@@ -108,6 +146,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
             return;
           }
           grant = res.grant;
+          remainingBudget = res.budget;
           options = { first, last, mode: choice, destination, model: cfg.model, expires: res.expires };
           label.setAttribute('aria-pressed', 'true');
           modal.close();
@@ -129,7 +168,14 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     output.append(el('h3', 'kg-sec-title', tr('AI connection suggestions', 'AI 连线建议')));
     const status = el('p', 'kg-ai-link-status', batch.text);
     status.setAttribute('role', 'status');
-    output.append(status);
+    output.append(status, el('small', 'kg-ai-link-budget'));
+    paintBudget();
+    if (batch.auto?.length) {
+      const retry = button(tr('Retry the same save', '重试原保存'), () => saveAutomatic(batch, grant), 'kg-ai-links-retry');
+      retry.disabled = batch.saving;
+      output.append(retry);
+      return;
+    }
     if (!batch.edges?.length) return;
     const names = new Map(nodes().map(n => [n.id, n.name]));
     const boxes = [];
@@ -141,6 +187,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       const check = el('input');
       check.type = 'checkbox';
       check.value = edge.id;
+      check.checked = batch.reviewChoice?.includes(edge.id) ?? false;
       boxes.push(check);
       choice.append(check, el('strong', '', edgeTitle(edge.relation, a, b)));
       row.append(choice, el('p', '', relationSentence(edge.relation, a, b)),
@@ -155,7 +202,8 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       if (!current() || !activeGrant || !ids.length || batch.saving) return;
       batch.saving = accept.disabled = true;
       try {
-        const response = await call('accept', { grant: activeGrant, request: batch.request, ids });
+        batch.reviewChoice = ids;
+        const response = await confirmLinks('accept', activeGrant, batch.request, ids);
         if (!current() || grant !== activeGrant) return;
         batch.edges = [];
         batch.text = tr('Connections saved.', '关系已保存。');
@@ -173,6 +221,33 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     output.append(accept);
   }
 
+  function afterCommitted(batch, count) {
+    batch.text = batch.edges.length
+      ? tr(`${count ? count + ' saved. ' : ''}Review the remaining suggestions and their source text.`,
+        `${count ? '已自动保存 ' + count + ' 条。' : ''}请核对剩余建议和原文。`)
+      : count ? tr(`Saved ${count} explicit connections.`, `已自动保存 ${count} 条明确关系。`)
+        : tr('No supported new connections found in the authorized pages.', '授权范围内没有找到有依据的新关系。');
+  }
+
+  async function saveAutomatic(batch, token) {
+    if (!token || !current() || grant !== token || !batch.auto?.length || batch.saving) return;
+    const ids = batch.auto;
+    batch.saving = true;
+    try {
+      const { graph } = await confirmLinks('accept_auto', token, batch.request, ids);
+      if (!current() || grant !== token) return;
+      batch.edges = batch.edges.filter(e => !ids.includes(e.id));
+      batch.auto = null;
+      afterCommitted(batch, ids.length);
+      setGraph(graph);
+    } catch (err) {
+      if (current() && grant === token) batch.text = err.message;
+    } finally {
+      batch.saving = false;
+      if (current() && grant === token) render();
+    }
+  }
+
   async function afterSave(result) {
     if (!result.link_ai_request || !grant || !current()) return;
     const activeGrant = grant;
@@ -185,24 +260,26 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       const res = await apiPost('/api/ai/knowledge-links', { ...scope, grant: activeGrant, request });
       if (!active()) return;
       batch.edges = res.edges;
-      const auto = options.mode === 'auto' ? res.edges.filter(e => e.explicit).map(e => e.id) : [];
-      let saved = 0;
-      if (auto.length) {
-        const response = await call('accept_auto', { grant: activeGrant, request, ids: auto });
-        if (!active()) return;
-        batch.edges = res.edges.filter(e => !auto.includes(e.id));
-        saved = auto.length;
-        setGraph(response.graph);
+      if (res.budget) {
+        const prev = remainingBudget;
+        if (!prev || res.budget.reset_at > prev.reset_at
+            || (res.budget.reset_at === prev.reset_at && res.budget.remaining < prev.remaining)) {
+          remainingBudget = res.budget;
+          paintBudget();
+        }
       }
-      batch.text = batch.edges.length
-        ? tr(`${saved ? saved + ' saved. ' : ''}Review the remaining suggestions and their source text.`,
-          `${saved ? '已自动保存 ' + saved + ' 条。' : ''}请核对剩余建议和原文。`)
-        : saved ? tr(`Saved ${saved} explicit connections.`, `已自动保存 ${saved} 条明确关系。`)
-          : tr('No supported new connections found in the authorized pages.', '授权范围内没有找到有依据的新关系。');
+      batch.auto = options.mode === 'auto' ? res.edges.filter(e => e.explicit).map(e => e.id) : [];
+      if (batch.auto.length) await saveAutomatic(batch, activeGrant);
+      else afterCommitted(batch, 0);
     } catch (err) {
       if (active()) batch.text = err.message;
     } finally {
-      if (active()) render();
+      if (active()) {
+        render();
+        // Provider errors can consume the reservation. Also pick up another
+        // knowledge feature's use rather than guessing from this card alone.
+        void refreshBudget();
+      }
     }
   }
 

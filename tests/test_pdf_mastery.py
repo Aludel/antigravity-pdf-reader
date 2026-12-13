@@ -47,12 +47,12 @@ class TestPdfMastery(unittest.TestCase):
         self.env.stop()
         pdf_store.refresh_paths()
 
-    def book(self, name):
+    def book(self, name, text=SOURCE):
         import pymupdf
         file = self.root / (name + ".pdf")
         with pymupdf.open() as d:
             page = d.new_page()
-            page.insert_text((50, 60), SOURCE)
+            page.insert_text((50, 60), text)
             page.insert_text((50, 100), name)
             d.save(file)
         doc = pdf_store.register_doc(str(file))
@@ -60,7 +60,7 @@ class TestPdfMastery(unittest.TestCase):
         started = pdf_store._dispatch_rpc("book_index", {**base, "op": "start", "first": 1, "last": 1})
         pdf_store._dispatch_rpc("book_index", {**base, "op": "advance", "token": started["job"]["token"], "next_page": 1})
         graph = pdf_store._dispatch_rpc("knowledge", {**base, "op": "add", "revision": 0, "page": 1,
-            "name": "Gradient descent", "origin": "method", "quote": SOURCE})
+            "name": "Gradient descent", "origin": "method", "quote": text})
         return doc, graph["selected"]
 
     def req(self, op, **fields):
@@ -124,20 +124,32 @@ class TestPdfMastery(unittest.TestCase):
         result = self.req("finish", **good, response=grade())
         self.assertTrue(result["changed"])
         self.assertEqual(self.stage(), 1)
+        opens = self.clock + pdf_mastery.REVIEW_DELAY_SECONDS
+        self.clock = opens - 1
+        preview = self.req("read")["preview"]
+        self.assertEqual(preview["review_window"], {"not_before": opens, "practice_only": True})
         early = self.question("6", REVIEW)
-        self.req("start", **early)
+        used = self.req("read")["budget"]["used"]
+        with self.assertRaisesRegex(pdf_store.PdfError, "Confirm a practice attempt"):
+            self.req("start", **early)
+        self.assertEqual(self.req("read")["budget"]["used"], used)
+        self.assertTrue(self.req("start", **early, practice=True)["send"])
+        # A provider returning after the window opens does not make an
+        # answer submitted before the window a later retrieval.
+        self.clock = opens
         graded = self.req("finish", **early, response=grade(REVIEW))
+        self.assertEqual(graded["assessment"]["result"]["verdict"], "strong")
         self.assertFalse(graded["assessment"]["can_apply"])
+        self.assertEqual(graded["preview"]["review_window"], {"not_before": opens, "practice_only": False})
         self.assertEqual(self.stage(), 1)
-        self.clock += pdf_mastery.REVIEW_DELAY_SECONDS
         self.assertFalse(self.req("read", attempt=early["attempt"])["assessment"]["can_apply"])
         with self.assertRaisesRegex(pdf_store.PdfError, "can no longer advance"):
             self.req("apply", attempt=early["attempt"])
         same = self.question("7", ans)
         self.req("start", **same)
         self.assertFalse(self.req("finish", **same, response=grade())["assessment"]["can_apply"])
-        later = self.question("8", REVIEW + " Try a smaller learning rate.")
-        self.req("start", **later)
+        later = self.question("8", REVIEW)
+        self.assertTrue(self.req("start", **later)["send"])
         self.assertTrue(self.req("finish", **later, response=grade(REVIEW))["assessment"]["can_apply"])
         self.assertEqual(self.stage(), 1)
         self.req("apply", attempt=later["attempt"])
@@ -153,6 +165,92 @@ class TestPdfMastery(unittest.TestCase):
         with self.assertRaisesRegex(pdf_store.PdfError, "No verified source"):
             self.req("start", **self.question("e"))
         self.assertEqual(self.req("read")["budget"]["used"], 0)
+
+    def test_filler_does_not_turn_copied_rubric_support_into_a_strong_answer(self):
+        self.req("settings", enabled=True, auto_mark=True)
+        core = "Gradient descent reduces an objective by following the negative gradient"
+        tail = "This additional sentence comments on study habits without explaining the method. " * 4
+        answer = f"As I write it here, {core}; use a suitable step size. {tail}"
+        request = self.question("e", answer)
+        rubrics = json.dumps({
+            "core": {"status": "covered", "source_id": "source_1",
+                     "source_quote": "following the negative gradient", "answer_quote": f"As I write it here, {core}"},
+            "application": {"status": "covered", "source_id": "source_1",
+                            "source_quote": "use a suitable step size", "answer_quote": "use a suitable step size"},
+        })
+        self.assertTrue(self.req("start", **request)["send"])
+        result = self.req("finish", **request, response=rubrics)
+        self.assertEqual(result["assessment"]["result"]["verdict"], "insufficient")
+        self.assertFalse(result["changed"])
+        self.assertEqual(self.stage(), 0)
+        self.assertTrue(pdf_mastery._copied(
+            "我在这里加一句话。梯度下降通过沿负梯度方向更新来降低目标函数值。",
+            [{"text": "梯度下降通过沿负梯度方向更新来降低目标函数值。"}],
+            ["我在这里加一句话。梯度下降通过沿负梯度方向更新来降低目标函数值"]))
+        self.assertFalse(pdf_mastery._copied(ANSWER, [{"text": SOURCE}], ["Move against the slope"]))
+
+    def test_mention_only_main_quote_and_mislabeled_pin_are_not_sent(self):
+        quote = "Gradient descent is mentioned in this chapter, alongside a number of other topics."
+        book = self.book("mention-only", quote)
+        doc, node_id = book
+        self.req("settings", enabled=True, auto_mark=True, book=book)
+        self.assertFalse(self.req("read", book=book)["preview"]["sources"])
+        pdf_store._dispatch_rpc("knowledge", {"doc": doc["id"], "fp": doc["fp"], "id": node_id,
+            "op": "pin", "revision": 1, "page": 1, "quote": quote, "role": "definition"})
+        self.assertFalse(self.req("read", book=book)["preview"]["sources"])
+        with self.assertRaisesRegex(pdf_store.PdfError, "No verified source"):
+            self.req("start", **self.question("e", book=book))
+        self.assertEqual(self.req("read", book=book)["budget"]["used"], 0)
+        for excerpt in ("梯度下降是本章提到的一种优化算法。", "本节仅提及梯度下降与牛顿法。",
+                        "梯度下降是一种会在第三章介绍的方法。",
+                        "This chapter describes gradient descent in section two.",
+                        "Gradient descent is a method mentioned in Chapter 2."):
+            with self.subTest(excerpt=excerpt):
+                self.assertFalse(pdf_mastery._substantive_quote(excerpt))
+        self.assertTrue(pdf_mastery._substantive_quote("梯度下降是通过沿负梯度更新参数来降低目标函数的方法。"))
+        self.assertTrue(pdf_mastery._substantive_quote("Gradient descent is an iterative method for minimizing a differentiable objective."))
+        self.assertTrue(pdf_mastery._substantive_quote("Gradient descent is mentioned above; it reduces the objective by following the negative gradient."))
+
+    def test_verifies_pins_after_stale_first_twelve(self):
+        doc = self.doc
+        params = {"doc": doc["id"], "fp": doc["fp"], "id": self.node, "page": 1}
+        pdf_store._dispatch_rpc("knowledge", {**params, "op": "edit", "revision": 1,
+                                             "name": "Gradient descent", "quote": ""})
+        for i in range(13):
+            pdf_store._dispatch_rpc("knowledge", {**params, "op": "pin", "revision": 2 + i,
+                "quote": f"Gradient descent reduces objective number {i} by this invented condition.",
+                "role": "definition"})
+        pdf_store._dispatch_rpc("knowledge", {**params, "op": "pin", "revision": 15,
+                                             "quote": SOURCE, "role": "definition"})
+        self.req("settings", enabled=True, auto_mark=False)
+        sources = self.req("read")["preview"]["sources"]
+        self.assertEqual(sources, [{"id": "source_1", "page": 1, "text": SOURCE}])
+
+    def test_card_deletion_uses_same_transaction_and_keeps_unrelated_attempts_and_budget(self):
+        empty_doc, empty_id = self.book("no assessment storage yet")
+        pdf_store._dispatch_rpc("knowledge", {"doc": empty_doc["id"], "fp": empty_doc["fp"],
+                                              "op": "remove", "id": empty_id, "revision": 1})
+        with contextlib.closing(pdf_store._open_ro()) as conn:
+            self.assertFalse(pdf_mastery._has_events(conn))
+        second = self.book("keep unrelated assessment")
+        self.req("settings", enabled=True, auto_mark=False)
+        self.req("settings", enabled=True, auto_mark=False, book=second)
+        first = self.question("e")
+        other = self.question("f", book=second)
+        self.req("start", **first)
+        self.req("finish", **first, response=grade())
+        self.req("start", **other)
+        self.req("finish", **other, response=grade())
+        params = {"doc": self.doc["id"], "fp": self.doc["fp"], "id": self.node, "op": "remove", "revision": 1}
+        with patch.object(pdf_mastery, "purge_card_assessments", side_effect=pdf_store.PdfError("fixture rollback")):
+            with self.assertRaisesRegex(pdf_store.PdfError, "fixture rollback"):
+                pdf_store._dispatch_rpc("knowledge", params)
+        self.assertEqual(self.req("read")["assessment"]["id"], first["attempt"])
+        self.assertEqual(pdf_store._dispatch_rpc("knowledge", params)["nodes"], [])
+        with contextlib.closing(pdf_store._open_ro()) as conn:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM mastery_assessments")]
+            self.assertEqual(ids, [other["attempt"]])
+        self.assertEqual(self.req("read", book=second)["budget"]["used"], 2)
 
     def test_failed_attempts_share_budget_and_preference_revokes_pending_apply(self):
         other = self.book("second volume")

@@ -18,16 +18,22 @@ let staleResponse;
 const provider = createServer(async (req, res) => {
   let content = '';
   for await (const block of req) content += block;
-  const parts = JSON.parse(content).messages[0].content;
+  const envelope = JSON.parse(content);
+  const parts = envelope.messages[0].content;
   const message = typeof parts === 'string' ? parts : parts?.[0]?.text;
   if (!message?.startsWith('PDF_KG_LINKS:')) {
     res.writeHead(422).end();
     return;
   }
+  assert.equal(envelope.max_completion_tokens, 1000);
   const packet = JSON.parse(message.split('\n').at(-1));
   packets.push(packet);
   if (packet.node.name === 'Subtraction') {
     staleResponse = res;
+    return;
+  }
+  if (packet.node.name === 'Exponentiation') {
+    res.writeHead(503).end();
     return;
   }
   const b = packet.candidates.find(c => c.name === 'Matrix multiplication');
@@ -45,7 +51,7 @@ try {
 import pymupdf, sys
 pdf = pymupdf.open()
 page = pdf.new_page()
-for i, operator in enumerate(("Addition", "Division", "Scalar multiplication", "Subtraction")):
+for i, operator in enumerate(("Addition", "Division", "Scalar multiplication", "Subtraction", "Exponentiation")):
     page.insert_text((50, 75 + i * 30), f"Matrix multiplication differs from {operator}.", fontsize=12)
 pdf.new_page().insert_text((50, 75), "THIS PAGE WAS NOT APPROVED.")
 pdf.save(sys.argv[1])
@@ -146,6 +152,8 @@ pdf.save(sys.argv[1])
   await enable('suggest');
   await add('Scalar multiplication');
   await page.waitForSelector('.kg-ai-link-suggestion');
+  const allowance = page.locator('.kg-link-ai-review .kg-ai-link-budget');
+  await allowance.filter({ hasText: /4\/5/ }).waitFor();
   assert.match(await page.innerText('.kg-ai-link-suggestion'), /Matrix multiplication differs from Scalar multiplication\./);
   assert.equal((await read()).edges.length, 0, 'suggestion without confirmation must not write');
   const replay = await post('/api/ai/knowledge-links', lastRequest);
@@ -158,17 +166,57 @@ pdf.save(sys.argv[1])
   await page.waitForSelector('.kg-edge-contrasts');
   assert.equal(await page.getAttribute('.kg-edge-contrasts', 'marker-mid'), null);
   assert.match(await page.innerText('.kg-follow'), /—/);
+  // The other knowledge mode consumes from the same SQLite allowance.
+  execFileSync(py, ['-c', `
+import sys
+sys.path.insert(0, "server")
+import pdf_learning_budget, pdf_store
+with pdf_store._open_rw() as conn:
+    conn.execute("BEGIN IMMEDIATE")
+    pdf_learning_budget.reserve(conn)
+`], { env: { ...process.env, PDF_READER_NOTES_DIR: join(root, 'notes'), PDF_READER_RUN_DIR: join(root, 'run') } });
   await page.click('.kg-ai-links-settings');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /3\/5/ }).waitFor();
   await page.click('.kg-ai-links-off');
   await page.waitForSelector('.kg-ai-links-settings[aria-pressed=false]');
 
   await enable('auto');
+  let dropped = 0;
+  let autoRequest;
+  await page.route('**/api/knowledge/links', async route => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'accept_auto' || dropped >= 2) return route.continue();
+    // Let the real gateway and worker finish, but lose both HTTP acknowledgments.
+    autoRequest = body;
+    dropped++;
+    const response = await route.fetch();
+    assert.equal((await response.json()).ok, true);
+    await route.abort();
+  });
   await add('Division');
-  await page.waitForFunction(async ({ doc, fp }) => {
-    const res = await window.sidecar.fetch('/api/knowledge', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ doc, fp, op: 'read' }) });
-    return (await res.json()).edges?.length === 2;
-  }, scope);
+  await page.waitForSelector('.kg-ai-links-retry:enabled');
+  assert.equal(dropped, 2);
+  assert.equal((await read()).edges.length, 2);
+  await page.click('.kg-ai-links-retry');
+  await page.locator('.kg-link-ai-review .kg-ai-link-status').filter({ hasText: /Saved 1|已自动保存 1/ }).waitFor();
+  assert.equal(packets.length, 2, 'recovering an automatic commit must not regenerate');
+  await page.click('.kg-link-undo');
+  assert.equal((await read()).edges.length, 1);
+  await add('Exponentiation');
+  await allowance.filter({ hasText: /1\/5/ }).waitFor();
+  await page.click('.kg-ai-links-settings');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
+  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
+  const interruptBudget = route => route.request().postDataJSON().op === 'budget'
+    ? route.fulfill({ json: { ok: false, error: 'Temporary budget read failure' } }) : route.continue();
+  await page.route('**/api/knowledge/links', interruptBudget);
+  await page.click('.kg-ai-links-settings');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /unavailable|暂时无法/ }).waitFor();
+  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
+  await page.unroute('**/api/knowledge/links', interruptBudget);
+  await page.click('.kg-ai-links-settings');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
+  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
   await add('Subtraction');
   await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => { clearInterval(poll); reject(new Error('Expected deferred model answer')); }, 8000);
@@ -181,11 +229,12 @@ pdf.save(sys.argv[1])
   await page.click('.kg-close');
   assert.equal((await (await revoked).json()).ok, true);
   await providerClosed;
+  assert.equal((await post('/api/knowledge/links', autoRequest)).ok, false, 'revocation must block receipt recovery');
   const final = await read();
-  assert.equal(final.edges.length, 2);
+  assert.equal(final.edges.length, 1);
   assert.ok(final.nodes.some(n => n.name === 'Subtraction'), 'no lost manual card');
   assert.ok(final.nodes.every(n => n.stage === 0), 'connections must not change any learning state');
-  assert.equal(packets.length, 3);
+  assert.equal(packets.length, 4);
   assert.ok(packets.every(p => p.candidates.length <= 8 && p.excerpts.every(e => e.page === 1)));
   assert.doesNotMatch(JSON.stringify(packets), /Private synthetic summary|THIS PAGE WAS NOT APPROVED/);
   assert.deepEqual(errors, []);

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 const MAX_PAGES = 20;
 const TTL_MS = 30 * 60_000;
@@ -64,7 +64,7 @@ export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiPro
       const budget = await worker.call('knowledge_links', { ...fields, op: 'reserve' });
       const { cfg } = active(d);
       const answer = await callDirectAiProvider(cfg, PROMPT + '\n' + JSON.stringify(packet), [], controller.signal,
-        () => {}, { maxTokens: 1000 });
+        () => {}, { maxTokens: 1000, applyOutputLimit: true });
       active(d);
       let proposal;
       try { proposal = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')).edges; }
@@ -125,9 +125,12 @@ export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiPro
     if (picked.some(e => !e || (auto && !e.explicit)))
       throw new Error('A staged connection changed or needs manual review.');
     record.saving = true;
-    const result = worker.call('knowledge_links', { ...scope(grant, record), op: 'commit', auto, edges: picked })
+    const commit_id = createHash('sha256')
+      .update(JSON.stringify([grant.doc, grant.fp, d.grant, d.request, receipt])).digest('hex');
+    const result = worker.call('knowledge_links', { ...scope(grant, record), op: 'commit', commit_id, auto, edges: picked })
       .then(graph => {
-        record.revision = graph.revision;
+        active(d);
+        record.revision = graph.link_committed_revision;
         record.edges = record.edges.filter(e => !d.ids.includes(e.id));
         return { ok: true, graph };
       })
