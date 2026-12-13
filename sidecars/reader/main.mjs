@@ -16,13 +16,14 @@
  */
 
 import { readAnswer } from './direct-stream.mjs';
+import { MAX_AI_IMAGES_BYTES, MAX_PNG_BYTES, PdfUploads, readTaskCapture, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { appendFile, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -93,7 +94,7 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
-const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
+const SERVER_FILES = ['main.mjs', 'direct-stream.mjs', 'transfers.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -161,7 +162,7 @@ function decodePngDataUrl(raw) {
   const b64 = s.replace(/^data:image\/png;base64,/i, '');
   if (!b64) return null;
   const buf = Buffer.from(b64, 'base64');
-  if (buf.length < 24 || buf.length > 25 * 1024 * 1024) {
+  if (buf.length < 24 || buf.length > MAX_PNG_BYTES) {
     throw new Error('Invalid PNG capture size');
   }
   if (!buf.subarray(0, 8).equals(PNG_MAGIC)) {
@@ -984,48 +985,13 @@ api('/api/pick', async () => {
   return { ok: true, doc: publicDoc(cacheDoc(reg?.doc)) };
 });
 
-// At most one bounded import per reader. Never accept a client-supplied filesystem path.
-let upload;
-function discardUpload(job) {
-  if (upload !== job) return;
-  clearTimeout(job.timer);
-  upload = null;
-  safeUnlink(job.path);
-}
-api('/api/upload', async d => {
-  const data = String(d.data || '');
-  if (!data || data.length > 3 * 1024 * 1024) throw new Error('Invalid upload chunk');
-  const buf = Buffer.from(data, 'base64');
-  if (!buf.length) throw new Error('Empty upload chunk');
-  if (!d.uploadId) {
-    if (upload) throw new Error('Another PDF is being imported');
-    if (d.offset !== 0 || !buf.subarray(0, 1024).includes('%PDF-')) throw new Error('Invalid PDF');
-    upload = {
-      id: randomBytes(24).toString('hex'), name: String(d.name || 'document.pdf'), size: 0,
-      path: join(RUN_DIR, 'upload_' + process.pid + '_' + randomBytes(12).toString('hex') + '.pdf'),
-    };
-  } else if (!upload || upload.id !== d.uploadId) throw new Error('Upload expired');
-  const job = upload;
-  if (job.busy || d.offset !== job.size) throw new Error('Unexpected upload offset');
-  clearTimeout(job.timer);
-  job.busy = true;
-  try {
-    if (job.size + buf.length > 300 * 1024 * 1024) throw new Error('PDF exceeds 300 MiB');
-    await appendFile(job.path, buf, { flag: job.size ? 'a' : 'wx', mode: 0o600 });
-    job.size += buf.length;
-    if (!d.final) {
-      job.busy = false;
-      job.timer = setTimeout(() => discardUpload(job), 60000);
-      job.timer.unref?.();
-      return { ok: true, uploadId: job.id, offset: job.size };
-    }
-    const res = await worker.call('save_upload', { name: job.name, temp_path: job.path }, 120000);
-    const doc = cacheDoc(res?.doc);
-    return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
-  } finally {
-    if (job.busy) discardUpload(job);
-  }
+const uploads = new PdfUploads(RUN_DIR, async params => {
+  const res = await worker.call('save_upload', params, 120000);
+  const doc = cacheDoc(res?.doc);
+  return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
 });
+process.on('exit', () => uploads.discard());
+api('/api/upload', d => uploads.receive(d));
 
 api('/api/doc', async (d) => {
   const docId = String(d.doc || '').trim();
@@ -1342,13 +1308,8 @@ async function loadTaskImagesBase64(task) {
     if (!rel) continue;
     const abs = resolveCapturePath(rel);
     if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
-    const size = statSync(abs).size;
-    total += size;
-    if (size > 12 * 1024 * 1024 || total > 32 * 1024 * 1024) {
-      throw new Error('Direct AI images exceed 32 MiB total or 12 MiB per image. Select fewer or smaller crops.');
-    }
-    const bytes = await readFile(abs);
-    if (bytes.length !== size) throw new Error('Selected capture changed');
+    const bytes = await readTaskCapture(abs, MAX_AI_IMAGES_BYTES - total);
+    total += bytes.length;
     images.push({ page: it.page, book_page: it.book_page, base64: bytes.toString('base64') });
   }
   return images;
@@ -1449,6 +1410,9 @@ function runDirectAiJob(task, cfg) {
 
   (async () => {
     try {
+      const promptText = buildDirectAiPrompt(task);
+      const images = await loadTaskImagesBase64(task);
+      controller.signal.throwIfAborted();
       await worker.call('ai_task_update', {
         id: taskId,
         owner_id: GATEWAY_OWNER_ID,
@@ -1457,8 +1421,6 @@ function runDirectAiJob(task, cfg) {
         lease_seconds: 90,
       });
       currentStage = 'streaming';
-      const promptText = buildDirectAiPrompt(task);
-      const images = await loadTaskImagesBase64(task);
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();
@@ -1745,12 +1707,12 @@ function startStandaloneServer() {
           res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
           return;
         }
+        const limit = requestBodyLimit(u.pathname);
         const chunks = [];
         let total = 0;
         for await (const ch of req) {
           total += ch.length;
-          const limitMiB = u.pathname === '/api/upload' ? 4 : 20;
-          if (total > limitMiB * 1024 * 1024) {
+          if (total > limit) {
             res.writeHead(413, { 'Content-Type': MIME['.json'] });
             res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
             return;

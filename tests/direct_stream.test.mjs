@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readTaskCapture } from '../sidecars/reader/transfers.mjs';
 import { readAnswer } from '../sidecars/reader/direct-stream.mjs';
 
 function sse(...frames) {
@@ -43,4 +47,45 @@ test('rejects interrupted, truncated, malformed or failed streams before committ
 test('bounds non-streaming JSON including metadata before parsing', async () => {
   const body = new Response(new Uint8Array(4194305), { headers: { 'Content-Type': 'application/json' } });
   await assert.rejects(readAnswer(body, 'openai', () => {}), /too large/);
+});
+
+test('direct AI reads only approved bytes and rejects changed captures', async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'pdf-reader-capture-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const path = join(root, 'image.png');
+  const original = Buffer.alloc(128, 7);
+  await fs.writeFile(path, original);
+  assert.deepEqual(await readTaskCapture(path, original.length), original);
+  await assert.rejects(readTaskCapture(path, original.length - 1), /32 MiB total/);
+  await fs.truncate(path, 12 * 1024 * 1024 + 1);
+  await assert.rejects(readTaskCapture(path, 32 * 1024 * 1024), /12 MiB per image/);
+
+  // Deterministically mutate the fixture between measurement and the first read.
+  const open = fs.open;
+  let mutate, read, handle;
+  t.mock.method(fs, 'open', async (...args) => {
+    const file = handle = await open(...args);
+    const readPart = file.read.bind(file);
+    file.read = async (buffer, offset, length, position) => {
+      if (!offset) await mutate();
+      const result = await readPart(buffer, offset, Math.min(length, 32), position);
+      read += result.bytesRead;
+      return result;
+    };
+    return file;
+  });
+  for (mutate of [
+    () => fs.appendFile(path, original),
+    () => fs.truncate(path, 1),
+    async () => {
+      await fs.writeFile(path + '.new', original);
+      await fs.rename(path + '.new', path);
+    },
+  ]) {
+    await fs.writeFile(path, original);
+    read = 0;
+    await assert.rejects(readTaskCapture(path, original.length), /capture changed/);
+    assert.ok(read > 0 && read <= original.length);
+    assert.equal(handle.fd, -1);
+  }
 });

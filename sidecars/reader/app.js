@@ -4166,6 +4166,60 @@ stage.addEventListener('dragleave', () => {
   dragDepth = Math.max(0, dragDepth - 1);
   if (!dragDepth) $('drop-overlay').classList.add('hidden');
 });
+
+// Only retry an ambiguous transport failure, not an explicit server rejection.
+// Every attempt uses the same ID, offset and bytes, including the final chunk.
+async function sendUploadChunk(payload) {
+  let response, result;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      response = await post('/api/upload', payload);
+      result = await response.json();
+      if (typeof result?.ok !== 'boolean') throw new Error('Missing upload response');
+      break;
+    } catch (err) {
+      if (attempt) throw err;
+    }
+  }
+  if (!response.ok || !result.ok) throw new Error(result.error || 'Upload failed');
+  return result;
+}
+
+let pendingUploadCancel;
+async function importDroppedPdf(file) {
+  if (!file.size) throw new Error('Empty PDF');
+  if (pendingUploadCancel) {
+    await sendUploadChunk({ uploadId: pendingUploadCancel, cancel: true });
+    pendingUploadCancel = null;
+  }
+  const uploadId = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2, '0')).join('');
+  const chunkSize = 2 * 1024 * 1024;
+  try {
+    for (let offset = 0; offset < file.size; offset += chunkSize) {
+      const data = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
+        fr.onerror = () => reject(fr.error);
+        fr.onabort = () => reject(new Error('PDF read cancelled'));
+        fr.readAsDataURL(file.slice(offset, offset + chunkSize));
+      });
+      const final = offset + chunkSize >= file.size;
+      const result = await sendUploadChunk({ name: file.name, uploadId, offset, data, final });
+      if (final) {
+        if (!result.doc?.id) throw new Error('Missing imported document');
+        return result.doc;
+      }
+      if (result.uploadId !== uploadId || result.offset !== offset + chunkSize) {
+        throw new Error('Unexpected upload acknowledgement');
+      }
+    }
+  } catch (err) {
+    // FileReader failures and broken connections may never reach the handler.
+    await sendUploadChunk({ uploadId, cancel: true }).catch(() => { pendingUploadCancel = uploadId; });
+    throw err;
+  }
+}
+
 stage.addEventListener('drop', async (e) => {
   e.preventDefault();
   dragDepth = 0;
@@ -4181,21 +4235,9 @@ stage.addEventListener('drop', async (e) => {
     if (!f) return toast('Only PDF files are supported');
     if (f.size > 300 * 1024 * 1024) return toast('File too large (over 300 MB)');
     showLoading(T().importing(f.name));
-    if (!f.size) throw new Error('Empty PDF');
-    const chunkSize = 2 * 1024 * 1024;
-    let r;
-    for (let offset = 0; offset < f.size; offset += chunkSize) {
-      const data = await new Promise((resolve, reject) => {
-        const fr = new FileReader();
-        fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
-        fr.onerror = () => reject(fr.error);
-        fr.readAsDataURL(f.slice(offset, offset + chunkSize));
-      });
-      r = await api('/api/upload', { name: f.name, uploadId: r?.uploadId, offset, data,
-        final: offset + chunkSize >= f.size });
-    }
+    const doc = await importDroppedPdf(f);
     hideLoading();
-    await openDoc(r.doc);
+    await openDoc(doc);
   } catch (err) {
     hideLoading();
     toast(err.message);
