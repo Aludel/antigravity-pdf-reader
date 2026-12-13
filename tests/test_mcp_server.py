@@ -2209,6 +2209,56 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "At most 8"):
             self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Too many")
 
+    def test_chatgpt_private_stdio(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        doc = self.doc_a["id"]
+        for i in range(3):
+            item = self.store.tray_add(doc, page=1, kind="area", bbox=[0.1*i, 0.1, 0.2, 0.2],
+                                       image_base64=self.TINY_PNG_B64)["item"]
+            if i == 1:
+                self.store.tray_update(doc, item["id"], selected=False)
+        token = self.store.tray_handoff(doc, prompt="Compare")["handoff_id"]
+        task = self.store.ai_task_create(doc, execution_mode="mcp", prompt="Explain",
+                                         idempotency_key=os.urandom(16).hex())["task"]["id"]
+        self.store.tray_clear(doc)
+        self._set_active_doc(self.doc_b["id"])
+        params = StdioServerParameters(command=sys.executable, args=[str(SERVER_DIR / "chatgpt_mcp.py")],
+                                       env={k: os.environ[k] for k in self._orig_env})
+
+        async def exercise():
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tools = {t.name: t for t in (await client.list_tools()).tools}
+                self.assertEqual(set(tools), {"pdf_current", "pdf_add_note", "pdf_graph_batch"})
+                self.assertTrue(tools["pdf_current"].annotations.readOnlyHint)
+                self.assertFalse(tools["pdf_add_note"].annotations.readOnlyHint)
+                for args in ({}, {"task_id": "tk_legacy"}, {"task_id": task, "handoff_id": token},
+                             {"handoff_id": token, "image_index": 3}):
+                    err = await client.call_tool("pdf_current", args)
+                    self.assertTrue(err.isError)
+                    self.assertNotIn(token, err.content[0].text)
+                for args, count in [({}, 2), ({"include_capture": False}, 0), ({"image_index": 2}, 1)]:
+                    res = await client.call_tool("pdf_current", dict(args, handoff_id=token))
+                    self.assertFalse(res.isError, res.content[0].text)
+                    self.assertEqual([c.type for c in res.content], ["text"] + ["image"] * count)
+                    text = res.content[0].text
+                    self.assertEqual(json.loads(text)["prompt"], "Compare")
+                    self.assertEqual([x["bbox"][0] for x in json.loads(text)["capture_tray"]], [0, 0.2])
+                    for private in ("image_rel", "book_a.pdf", "source_fp", str(self.root), token):
+                        self.assertNotIn(private, text)
+                self.assertTrue((await client.call_tool("pdf_add_note", {"source_task_id": token, "comment": "no"})).isError)
+                note = await client.call_tool("pdf_current", {"task_id": task})
+                self.assertEqual(json.loads(note.content[0].text)["prompt"], "Explain")
+                for retry in (False, True):
+                    saved = await client.call_tool("pdf_add_note", {"source_task_id": task, "comment": "Answer"})
+                    self.assertEqual(json.loads(saved.content[0].text), {"ok": True, "already_done": retry, "page": 1})
+                self.assertTrue((await client.call_tool("pdf_current", {"task_id": task})).isError)
+
+        asyncio.run(exercise())
+        self.assertEqual(self.store.ai_task_get(task)["status"], "done")
+
     def test_chat_handoff_repeatable_read_after_clear_and_expiry_cleanup(self) -> None:
         doc_a = self.doc_a["id"]
         doc_b = self.doc_b["id"]
@@ -2689,6 +2739,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "channel"):
             pdf_graph.batch(token, mode="direct")
         first = batch(token)
+        import chatgpt_mcp
+        self.assertEqual(chatgpt_mcp.pdf_graph_batch(token), first)
         self.assertEqual(first["step"], 0)
         self.assertNotIn("Beta", first["pages"][0]["text"])
         a = dict(name="Alpha", page=1, quote="Alpha is a vector", origin="concept")

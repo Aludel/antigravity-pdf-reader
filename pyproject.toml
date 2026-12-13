@@ -36,6 +36,7 @@ dev = [
 
 [project.scripts]
 antigravity-pdf-reader = "mcp_server:cli_main"
+pdf-reader-chatgpt = "chatgpt_mcp:main"
 
 [project.urls]
 Homepage = "https://github.com/Aludel/antigravity-pdf-reader"
@@ -46,7 +47,7 @@ Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
 [tool.setuptools]
 package-dir = { "" = "server", antigravity_pdf_reader_assets = "sidecars/reader" }
 packages = ["antigravity_pdf_reader_assets"]
-py-modules = ["mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac"]
+py-modules = ["chatgpt_mcp", "mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac"]
 
 [tool.setuptools.package-data]
 antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "modules/*.js", "vendor/**/*"]

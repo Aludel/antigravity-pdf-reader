@@ -122,7 +122,7 @@ function copyTaskInstructions(task) {
     `请调用 pdf_current(task_id="${task.id}") 读取待处理的 PDF 批注任务，并用 pdf_add_note(comment=..., source_task_id="${task.id}") 写回批注。`,
   );
   return copyChatPrompt(hint, () => isQueuedMcp(M1State.activeTask) && M1State.activeTask.id === task.id,
-    tr('Instructions copied. Paste them into your host chat.', '指令已复制，请粘贴到宿主对话中。'));
+    tr('Instructions copied. Paste into a connected ChatGPT or agent chat.', '指令已复制，请粘贴到已连接的 ChatGPT 或宿主对话中。'));
 }
 
 export function renderAiPill() {
