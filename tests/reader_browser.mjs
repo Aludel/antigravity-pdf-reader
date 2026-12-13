@@ -1462,3 +1462,5 @@ execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: '
 execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/reader_review_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/settings_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/knowledge_loader_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/settings_persistence_browser.mjs'], { stdio: 'inherit' });

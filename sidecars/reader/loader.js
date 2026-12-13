@@ -40,6 +40,7 @@
     'knowledge-mastery.js', 'knowledge-link-ai.js',
     'book-index.js', 'knowledge.js',
   ];
+  var GRAPH_LOAD_TIMEOUT_MS = 12000;
 
   function fetchFn() {
     return window.sidecar && window.sidecar.fetch
@@ -47,8 +48,11 @@
       : window.fetch.bind(window);
   }
 
-  function get(path) {
-    return fetchFn()(path, { method: 'GET' }).then(function (res) {
+  function get(path, signal, assertCurrent) {
+    var opts = { method: 'GET' };
+    if (signal) opts.signal = signal;
+    return fetchFn()(path, opts).then(function (res) {
+      if (assertCurrent) assertCurrent();
       if (!res.ok) throw new Error(path + ' → HTTP ' + res.status);
       return res.text();
     });
@@ -79,16 +83,88 @@
   }
 
   function loadStyle(href) {
-    return new Promise(function (resolve, reject) {
-      var style = document.createElement('link');
-      style.rel = 'stylesheet';
-      style.href = href;
-      style.onload = resolve;
-      style.onerror = function () {
+    var style = document.createElement('link');
+    style.rel = 'stylesheet';
+    style.media = 'not all'; // Load, but don't paint until the same attempt succeeds.
+    style.href = href;
+    var cancel;
+    var ready = new Promise(function (resolve, reject) {
+      cancel = function (err) {
+        style.onload = style.onerror = null;
         style.remove();
-        reject(new Error('Could not load ' + href));
+        reject(err);
+      };
+      style.onload = function () {
+        style.onload = style.onerror = null;
+        resolve(style);
+      };
+      style.onerror = function () {
+        cancel(new Error('Could not load ' + href));
       };
       document.head.appendChild(style);
+    });
+    return { ready: ready, cancel: cancel };
+  }
+
+  function loadGraphPack(blobMap, query) {
+    // The local preload forwards RequestInit to browser fetch. Don't pass a
+    // native AbortSignal to an embedded bridge that may serialize options.
+    var nativeFetch = window.__PDF_READER_STANDALONE__ || !(window.sidecar && window.sidecar.fetch);
+    var controller = nativeFetch && typeof AbortController === 'function' ? new AbortController() : null;
+    var graphBlobs = new Map(blobMap);
+    var timeout = new Error('Loading the knowledge map timed out.');
+    var until = performance.now() + GRAPH_LOAD_TIMEOUT_MS;
+    var timer, failure, stylesheet;
+
+    function assertCurrent() {
+      if (failure) throw failure;
+      if (performance.now() >= until) throw timeout;
+    }
+
+    // Some host bridges ignore AbortSignal or never deliver a CSS load/error.
+    // The deadline settles the attempt independently of those promises.
+    var deadline = new Promise(function (_, reject) {
+      timer = setTimeout(function () {
+        failure = timeout;
+        reject(timeout);
+      }, GRAPH_LOAD_TIMEOUT_MS);
+    });
+    var loading = Promise.resolve().then(function () {
+      assertCurrent();
+      stylesheet = loadStyle('/knowledge.css' + query);
+      var modules = GRAPH_MODULE_ORDER.map(function (name) {
+        return Promise.resolve().then(function () {
+          assertCurrent();
+          return get('/modules/' + name + query, controller && controller.signal, assertCurrent);
+        });
+      });
+      return Promise.all([stylesheet.ready, Promise.all(modules)]);
+    }).then(function (assets) {
+      assertCurrent();
+      for (var i = 0; i < GRAPH_MODULE_ORDER.length; i++) {
+        graphBlobs.set(GRAPH_MODULE_ORDER[i], blobUrl(rewriteImports(assets[1][i], graphBlobs)));
+      }
+      return import(graphBlobs.get('knowledge.js')).then(function (module) {
+        return { module: module, sheet: assets[0] };
+      });
+    });
+    return Promise.race([loading, deadline]).then(function (result) {
+      assertCurrent();
+      result.sheet.media = 'all';
+      return result.module;
+    }).catch(function (err) {
+      failure = err;
+      if (controller) controller.abort();
+      if (stylesheet) stylesheet.cancel(err);
+      stylesheet = null;
+      throw err;
+    }).finally(function () {
+      clearTimeout(timer);
+      // The loaded module instances don't need the source blobs after import.
+      for (var name of GRAPH_MODULE_ORDER) {
+        if (graphBlobs.has(name)) URL.revokeObjectURL(graphBlobs.get(name));
+      }
+      graphBlobs.clear();
     });
   }
 
@@ -197,33 +273,15 @@
         blobMap.set(name, blobUrl(rewritten));
       }
 
-      var graphReady, graphStyle;
+      var graphReady, graphAttempt = 0;
       window.__pdfReaderLoadKnowledge = function () {
         if (!graphReady) {
-          var graphBlobs = new Map(blobMap);
-          if (!graphStyle) {
-            graphStyle = loadStyle('/knowledge.css' + q).catch(function (err) {
-              graphStyle = null;
-              throw err;
-            });
-          }
-          graphReady = Promise.all([
-            graphStyle,
-            Promise.all(GRAPH_MODULE_ORDER.map(function (name) { return get('/modules/' + name + q); })),
-          ]).then(function (assets) {
-            for (var i = 0; i < GRAPH_MODULE_ORDER.length; i++) {
-              graphBlobs.set(GRAPH_MODULE_ORDER[i], blobUrl(rewriteImports(assets[1][i], graphBlobs)));
-            }
-            return import(graphBlobs.get('knowledge.js'));
-          }).catch(function (err) {
+          // A removed link can still have an HTTP request in progress. A
+          // fresh URL lets an explicit retry bypass that hung connection.
+          var query = ++graphAttempt === 1 ? q : q + (q ? '&' : '?') + 'graph_attempt=' + graphAttempt;
+          graphReady = loadGraphPack(blobMap, query).catch(function (err) {
             graphReady = null;
             throw err;
-          }).finally(function () {
-            // Import creates module instances, so their source blobs aren't
-            // needed after loading (or on a failed load that can be retried).
-            for (var name of GRAPH_MODULE_ORDER) {
-              if (graphBlobs.has(name)) URL.revokeObjectURL(graphBlobs.get(name));
-            }
           });
         }
         return graphReady;

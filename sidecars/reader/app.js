@@ -389,9 +389,26 @@ const I18N = {
   },
 };
 
+// Older panes still write the whole legacy object. Never write to it here.
+const LEGACY_READER_PREFS = 'pdf-reader-prefs';
+const READER_PREF_PREFIX = LEGACY_READER_PREFS + ':v2:';
+const READER_PREF_IMPORT = READER_PREF_PREFIX + 'import:';
+const ZOOM_PREFS = READER_PREF_PREFIX + 'zoom:';
+const ZOOM_PRESETS = ['page-width', 'page-fit'];
+const READER_DEFAULTS = {
+  color: 'yellow',
+  defaultZoom: 'page-width',
+  lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+  night: false,
+  autoHideBar: false,
+  showNativeAnnots: false,
+  linkPreviews: true,
+  knowledgeEnabled: true,
+};
+
 const S = {
   cid: currentConversation(),
-  lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
+  ...READER_DEFAULTS,
   version: '2.0.0',
   channel: '',
   doc: null,
@@ -399,21 +416,15 @@ const S = {
   loadedFp: null,
   items: [],
   nativeAnnots: [],
-  showNativeAnnots: false,
-  linkPreviews: true,
-  knowledgeEnabled: true,
   sig: '',
   libSig: '',
   page: 1,
   pages: 0,
   pageLabels: null,
-  defaultZoom: 'page-width',
   zoomMode: 'page-width',
   customScale: 1,
-  docZoom: {},
   pen: false,
   areaMode: false,
-  color: 'yellow',
   drawerTab: 'notes',
   filter: 'all',
   activeId: null,
@@ -428,8 +439,6 @@ const S = {
   typora: false,
   unanchorable: new Set(),
   ocrChecked: new Set(),
-  night: false,
-  autoHideBar: false,
   backStack: [],
   forwardStack: [],
 };
@@ -542,50 +551,124 @@ function bookPageFor(pdfPage) {
   return String(p);
 }
 
-function loadPrefs() {
+function readLocalJson(key) {
+  try { return JSON.parse(localStorage.getItem(key)); }
+  catch { return undefined; }
+}
+
+function writeLocalJson(key, value) {
   try {
-    const p = storedReaderPrefs();
-    if (COLORS.includes(p.color)) S.color = p.color;
-    if (p.defaultZoom === 'page-width' || p.defaultZoom === 'page-fit') S.defaultZoom = p.defaultZoom;
-    else if (p.zoomMode === 'page-width' || p.zoomMode === 'page-fit') S.defaultZoom = p.zoomMode;
-    S.zoomMode = S.defaultZoom;
-    if (p.docZoom && typeof p.docZoom === 'object') {
-      for (const [k, v] of Object.entries(p.docZoom)) {
-        if (!v || typeof v !== 'object') continue;
-        if (v.mode === 'custom' && Number.isFinite(v.scale) && v.scale >= 0.1 && v.scale <= 10) {
-          S.docZoom[k] = { mode: 'custom', scale: v.scale };
-        } else if (v.mode === 'page-width' || v.mode === 'page-fit') {
-          S.docZoom[k] = { mode: v.mode };
-        }
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch { return false; }
+}
+
+function legacyReaderPrefs() {
+  const prefs = readLocalJson(LEGACY_READER_PREFS);
+  return prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : {};
+}
+
+function validReaderPref(key, value) {
+  if (key === 'color') return COLORS.includes(value);
+  if (key === 'defaultZoom') return ZOOM_PRESETS.includes(value);
+  if (key === 'lang') return value === 'en' || value === 'zh';
+  return typeof READER_DEFAULTS[key] === 'boolean' && typeof value === 'boolean';
+}
+
+function readReaderPref(key, legacy = {}) {
+  const explicit = readLocalJson(READER_PREF_PREFIX + key);
+  if (validReaderPref(key, explicit)) return explicit;
+  const imported = readLocalJson(READER_PREF_IMPORT + key);
+  if (validReaderPref(key, imported)) return imported;
+  const prior = key === 'defaultZoom' && !validReaderPref(key, legacy.defaultZoom) ? legacy.zoomMode : legacy[key];
+  if (!validReaderPref(key, prior)) return READER_DEFAULTS[key];
+  // Import into a separate fallback key. An in-flight migration from a stale
+  // tab can never overwrite an independent field explicitly saved by the user.
+  writeLocalJson(READER_PREF_IMPORT + key, prior);
+  return prior;
+}
+
+function loadPrefs() {
+  const legacy = legacyReaderPrefs();
+  for (const key of Object.keys(READER_DEFAULTS)) S[key] = readReaderPref(key, legacy);
+  S.zoomMode = S.defaultZoom;
+}
+
+function saveReaderPref(key, value) {
+  return writeLocalJson(READER_PREF_PREFIX + key, value);
+}
+
+function validDocZoom(value) {
+  if (value?.mode === 'custom' && Number.isFinite(value.scale) && value.scale >= 0.1 && value.scale <= 10) {
+    return { mode: value.mode, scale: value.scale };
+  }
+  if (ZOOM_PRESETS.includes(value?.mode)) return { mode: value.mode };
+  return null;
+}
+
+// Zoom records are immutable: cleanup can remove an old version without
+// erasing a concurrent write to that document. Retain the last 60 PDFs,
+// and use a bounded in-memory fallback in views where storage is blocked.
+const MAX_DOC_ZOOM = 60;
+const temporaryDocZoom = new Map();
+let zoomCleanup = null;
+
+function zoomEntries() {
+  const entries = new Map();
+  try {
+    for (let i = 0, size = localStorage.length; i < size; i += 1) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(ZOOM_PREFS)) continue;
+      const [id, generation] = key.slice(ZOOM_PREFS.length).split(':');
+      const version = Number(generation);
+      if (!id || !generation || !Number.isSafeInteger(version) || version < 0) continue;
+      entries.set(key, { key, id, version });
+    }
+  } catch {}
+  return [...entries.values()].sort((a, b) => b.version - a.version || b.key.localeCompare(a.key));
+}
+
+function scheduleZoomCleanup() {
+  if (zoomCleanup !== null) return;
+  zoomCleanup = setTimeout(() => {
+    zoomCleanup = null;
+    const retained = new Set();
+    for (const entry of zoomEntries()) {
+      if (retained.has(entry.id) || retained.size >= MAX_DOC_ZOOM) {
+        try { localStorage.removeItem(entry.key); } catch {}
+      } else {
+        retained.add(entry.id);
       }
     }
-    S.night = Boolean(p.night);
-    S.autoHideBar = Boolean(p.autoHideBar);
-    S.showNativeAnnots = Boolean(p.showNativeAnnots);
-    S.linkPreviews = p.linkPreviews !== false;
-    S.knowledgeEnabled = p.knowledgeEnabled !== false;
-    if (p.lang === 'zh' || p.lang === 'en') S.lang = p.lang;
-  } catch {}
+  }, 0);
 }
 
-function storedReaderPrefs() {
-  try {
-    const prefs = JSON.parse(localStorage.getItem('pdf-reader-prefs') || '{}');
-    if (prefs && typeof prefs === 'object' && !Array.isArray(prefs)) return prefs;
-  } catch {}
-  return {};
+function loadDocZoom(docId) {
+  if (temporaryDocZoom.has(docId)) return temporaryDocZoom.get(docId);
+  const id = encodeURIComponent(docId);
+  for (const entry of zoomEntries()) {
+    if (entry.id !== id) continue;
+    const zoom = validDocZoom(readLocalJson(entry.key));
+    if (zoom) return zoom;
+  }
+  const prior = validDocZoom(legacyReaderPrefs().docZoom?.[docId]);
+  // Version 0 is only an import; it cannot beat an explicit zoom change.
+  if (prior && writeLocalJson(ZOOM_PREFS + id + ':0', prior)) scheduleZoomCleanup();
+  return prior;
 }
 
-function writeReaderPrefs(changes) {
-  try {
-    // A color or zoom change in another PDF tab must not undo a feature
-    // setting using that tab's stale in-memory values.
-    localStorage.setItem('pdf-reader-prefs', JSON.stringify({ ...storedReaderPrefs(), ...changes }));
-  } catch {}
-}
-
-function savePrefs() {
-  writeReaderPrefs({ color: S.color, defaultZoom: S.defaultZoom, docZoom: S.docZoom });
+function saveDocZoom(docId, zoom) {
+  // Same-document writes may tie only if truly concurrent; the suffix
+  // keeps their records distinct and gives readers a deterministic winner.
+  const version = (zoomEntries()[0]?.version || 0) + 1;
+  const key = ZOOM_PREFS + encodeURIComponent(docId) + ':' + version + ':' + Math.random().toString(36).slice(2);
+  temporaryDocZoom.delete(docId);
+  if (writeLocalJson(key, zoom)) {
+    scheduleZoomCleanup();
+  } else {
+    temporaryDocZoom.set(docId, zoom);
+    if (temporaryDocZoom.size > MAX_DOC_ZOOM) temporaryDocZoom.delete(temporaryDocZoom.keys().next().value);
+  }
 }
 
 function cleanTitle(name) {
@@ -1000,12 +1083,6 @@ eventBus.on('scalechanging', ({ scale, presetValue }) => {
   updateZoomLabel(scale, presetValue);
   if (!presetValue && S.zoomMode === 'custom' && Number.isFinite(scale) && scale >= 0.1 && scale <= 10) {
     S.customScale = Math.round(scale * 10000) / 10000;
-    if (S.doc) {
-      S.docZoom[S.doc.id] = { mode: 'custom', scale: S.customScale };
-      const keys = Object.keys(S.docZoom);
-      if (keys.length > 60) delete S.docZoom[keys[0]];
-    }
-    savePrefs();
   }
 });
 
@@ -1046,16 +1123,24 @@ function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.curr
 
 function setZoomMode(mode) {
   S.zoomMode = mode;
-  if (mode === 'page-width' || mode === 'page-fit') S.defaultZoom = mode;
-  if (S.doc) S.docZoom[S.doc.id] = { mode };
+  if (ZOOM_PRESETS.includes(mode)) {
+    S.defaultZoom = mode;
+    saveReaderPref('defaultZoom', mode);
+  }
+  if (S.doc) saveDocZoom(S.doc.id, { mode });
   if (S.pdf) pdfViewer.currentScaleValue = mode;
-  savePrefs();
 }
 
 function zoomBy(factor, origin) {
   if (!S.pdf) return;
   S.zoomMode = 'custom';
   pdfViewer.updateScale({ scaleFactor: factor, drawingDelay: 250, ...(origin ? { origin } : {}) });
+  // Applying a saved scale on open must not persist that snapshot again.
+  // Only explicit zoom interactions update the document's setting.
+  const scale = pdfViewer.currentScale;
+  if (S.doc && Number.isFinite(scale) && scale >= 0.1 && scale <= 10) {
+    saveDocZoom(S.doc.id, { mode: 'custom', scale: Math.round(scale * 10000) / 10000 });
+  }
 }
 
 function rotatePages() {
@@ -1545,7 +1630,7 @@ async function openDoc(doc, { page = 0 } = {}) {
   }
   const old = S.pdf;
   cancelNativeAnnots();
-  const dz = S.docZoom[doc.id];
+  const dz = loadDocZoom(doc.id);
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
     S.zoomMode = 'custom';
     S.customScale = dz.scale;
@@ -2465,13 +2550,13 @@ function setAreaMode(on) {
   }
 }
 
-function setColor(c) {
+function setColor(c, { save = false } = {}) {
   if (!COLORS.includes(c)) return;
   S.color = c;
   for (const b of document.querySelectorAll('.palette .swatch')) b.classList.toggle('active', b.dataset.color === c);
   document.documentElement.style.setProperty('--pen-select', PEN_SELECT[c]);
   document.documentElement.style.setProperty('--pen-dot', SWATCH[c]);
-  savePrefs();
+  if (save) saveReaderPref('color', c);
 }
 
 function togglePen() {
@@ -2495,7 +2580,7 @@ $('btn-knowledge')?.addEventListener('click', () => window.__pdfReaderM1?.openKn
 
 for (const b of document.querySelectorAll('.palette .swatch')) {
   b.addEventListener('click', () => {
-    setColor(b.dataset.color);
+    setColor(b.dataset.color, { save: true });
     if (S.doc && !S.pen) setPen(true);
   });
 }
@@ -3299,33 +3384,32 @@ readerSettings.addEventListener('close', () => {
   if (!document.querySelector('dialog:modal')) $('btn-settings').focus({ preventScroll: true });
 });
 
-readerSettings.addEventListener('change', ({ target }) => {
-  let key;
-  switch (target.id) {
-    case 'settings-lang':
-      if (!['en', 'zh'].includes(target.value)) return;
-      S.lang = target.value;
-      writeReaderPrefs({ lang: S.lang });
+const READER_SETTING_FIELDS = {
+  'settings-lang': 'lang',
+  'settings-night': 'night',
+  'settings-autohide': 'autoHideBar',
+  'settings-previews': 'linkPreviews',
+  'settings-native': 'showNativeAnnots',
+  'settings-map': 'knowledgeEnabled',
+};
+
+function applyReaderSetting(key, value) {
+  if (S[key] === value) return;
+  S[key] = value;
+  switch (key) {
+    case 'lang':
       applyI18n();
       return;
-    case 'settings-night':
-      key = 'night';
-      S.night = target.checked;
+    case 'night':
       document.body.classList.toggle('night-pages', S.night);
       break;
-    case 'settings-autohide':
-      key = 'autoHideBar';
-      S.autoHideBar = target.checked;
+    case 'autoHideBar':
       showBar();
       break;
-    case 'settings-previews':
-      key = 'linkPreviews';
-      S.linkPreviews = target.checked;
+    case 'linkPreviews':
       if (!S.linkPreviews) releaseLinkPreview();
       break;
-    case 'settings-native':
-      key = 'showNativeAnnots';
-      S.showNativeAnnots = target.checked;
+    case 'showNativeAnnots':
       if (S.showNativeAnnots) void loadNativeAnnots();
       else {
         cancelNativeAnnots();
@@ -3335,16 +3419,37 @@ readerSettings.addEventListener('change', ({ target }) => {
         refreshNativeAnnotsView();
       }
       break;
-    case 'settings-map':
-      if (window.__pdfReaderM1?.knowledgeInUse?.()) return syncReaderSettings();
-      key = 'knowledgeEnabled';
-      S.knowledgeEnabled = target.checked;
+    case 'knowledgeEnabled':
+      // Stop a pending open, but don't dismiss a map being edited in another tab.
       if (!S.knowledgeEnabled) window.__pdfReaderM1?.cancelKnowledgeOpen?.();
       break;
-    default: return;
   }
-  writeReaderPrefs({ [key]: S[key] });
   syncReaderSettings();
+}
+
+readerSettings.addEventListener('change', ({ target }) => {
+  const key = READER_SETTING_FIELDS[target.id];
+  if (!key) return;
+  if (key === 'knowledgeEnabled' && window.__pdfReaderM1?.knowledgeInUse?.()) return syncReaderSettings();
+  const value = key === 'lang' ? target.value : target.checked;
+  if (!validReaderPref(key, value)) return;
+  saveReaderPref(key, value);
+  applyReaderSetting(key, value);
+});
+
+window.addEventListener('storage', event => {
+  if (!event.key?.startsWith(READER_PREF_PREFIX)) return;
+  try { if (event.storageArea !== localStorage) return; }
+  catch { return; }
+  const key = event.key.startsWith(READER_PREF_IMPORT)
+    ? event.key.slice(READER_PREF_IMPORT.length)
+    : event.key.slice(READER_PREF_PREFIX.length);
+  if (!Object.prototype.hasOwnProperty.call(READER_DEFAULTS, key)) return;
+  // Read the current scoped value, not an older queued storage event.
+  const value = readReaderPref(key, legacyReaderPrefs());
+  if (key === 'color') setColor(value);
+  else if (key === 'defaultZoom') S.defaultZoom = value;
+  else applyReaderSetting(key, value);
 });
 
 $('btn-pick').addEventListener('click', pickAndOpen);
