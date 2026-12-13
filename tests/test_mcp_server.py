@@ -3115,6 +3115,31 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaises(self.db.PdfError):
             self.store.save_ocr_pages(doc["id"], old["fp"], "en-US", {1: {"text": "stale"}})
 
+    def test_audit_direct_graph_uses_confirmed_range_across_resume(self):
+        import pdf_graph
+        import pdf_index
+        doc = self.store.register_doc(str(_build_sample_pdf(self.root / "direct-range.pdf")))
+        params = {"doc": doc["id"], "fp": doc["fp"]}
+        rpc = self.store._dispatch_rpc
+        tokens = []
+        for page in (1, 2):
+            previous = rpc("book_index", dict(params, op="status"))["job"]
+            job = rpc("book_index", dict(params, op="start", first=page, last=page,
+                      token=previous.get("token"), next_page=previous.get("next_page")))["job"]
+            tokens.append(job["token"])
+            with patch.object(pdf_index, "_read_page", return_value=(f"Only page {page}", "text")):
+                rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+        start = dict(params, op="start", mode="direct", first=2, last=2)
+        with self.assertRaises(self.db.PdfError):
+            rpc("graph_run", dict(start, index_token=tokens[0]))
+        token = rpc("graph_run", dict(start, index_token=tokens[1]))["token"]
+        batch = pdf_graph.batch(token, mode="direct")
+        self.assertEqual([p["text"] for p in batch["pages"]], ["Only page 2"])
+        status = rpc("graph_run", dict(params, op="status"))
+        self.assertEqual(status["ranges"], [[2, 2]])
+        resumed = rpc("graph_run", dict(params, op="start", mode="direct", run=status["run"]))
+        self.assertEqual(pdf_graph.batch(resumed["token"], mode="direct")["pages"], batch["pages"])
+
     def test_host_graph_resume_review_accept_and_revoke(self):
         import pdf_graph
         import pdf_index

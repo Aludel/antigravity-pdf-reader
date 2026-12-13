@@ -906,9 +906,15 @@ export async function openKnowledge(initialize = false) {
     body.inert = true;
     bar.inert = true;
     try {
-      const res = await apiPost('/api/knowledge', { ...fields, doc: doc.id, fp: doc.fp, revision: data.revision, op });
+      const res = await apiPost('/api/knowledge', { ...fields, doc: doc.id, fp: doc.fp, revision: data.revision, op, delta: true });
       if (!current()) return;
-      data = res;
+      if (res.changed_node) {
+        const index = data.nodes.findIndex(n => n.id === res.selected);
+        if (index < 0) data.nodes.push(res.changed_node);
+        else data.nodes[index] = res.changed_node;
+        data.revision = res.revision;
+      } else if (res.unchanged_graph) data.revision = res.revision;
+      else data = res;
       if (op === 'skip' || op === 'restore') return true;
       selected = data.nodes.find(n => n.id === res.selected) || data.nodes[0];
       if (op === 'add' || op === 'accept_graph') { isolated = focused = false; search.value = ''; userMoved = false; }

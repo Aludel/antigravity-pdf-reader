@@ -147,7 +147,7 @@ function checkEvidence(parts, pins, reviews, unreadable) {
 
 export async function collectIndex(state, node, fetchPages, active) {
   const hits = new Map();
-  const empty = [], failed = [];
+  const empty = [], failed = [], ranges = [];
   const reviews = [], pending = new Map();
   for (const pin of node?.evidence || []) {
     if (!pending.has(pin.page)) pending.set(pin.page, []);
@@ -160,6 +160,9 @@ export async function collectIndex(state, node, fetchPages, active) {
     if (!rows.length || rows[0].page < first) throw new Error(tr('Index changed. Refresh.', '索引已变化，请刷新。'));
     const sources = [];
     for (const row of rows) {
+      const last = ranges.at(-1);
+      if (last && last[1] + 1 === row.page) last[1] = row.page;
+      else ranges.push([row.page, row.page]);
       const parts = pageSources(row);
       const unreadable = row.status === 'failed' && !parts.some(part => part.text.trim());
       if (unreadable) failed.push(row.page);
@@ -182,7 +185,7 @@ export async function collectIndex(state, node, fetchPages, active) {
   for (const pins of pending.values()) {
     for (const pin of pins) reviews.push({ pin, reason: 'unindexed' });
   }
-  return { results, empty, failed, count, reviews };
+  return { results, empty, failed, count, reviews, ranges };
 }
 
 export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, details, current, error, edit, jump, change, showCard, el, button }) {
@@ -272,7 +275,7 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const unfinished = job.status && job.status !== 'done';
     progress.max = total;
     progress.value = indexed;
-    status.textContent = indexed + '/' + total + tr(' pages indexed', ' 页已索引')
+    status.textContent = indexed + '/' + total + tr(' pages processed', ' 页已处理')
       + (unfinished ? ' · ' + (busy ? tr('Processing', '处理中') : tr('Pending', '待继续'))
         + ' ' + job.next_page + '–' + job.last_page : '');
     actions.replaceChildren();
@@ -316,7 +319,7 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
-    if (!node) results.append(graphPanel({ doc, state: cached, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
+    if (!node) results.append(graphPanel({ doc, state: { ...cached, readable: count - empty.length - failed.length, ranges: report.ranges }, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
     function ocrButton(getPage) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();

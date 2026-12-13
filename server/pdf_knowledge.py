@@ -232,21 +232,25 @@ def _mutate(conn, scope, data):
     return node
 
 
-def read_graph(conn: sqlite3.Connection, doc_id: str, fp: str) -> tuple[list[dict], list[dict]]:
+def read_graph(conn: sqlite3.Connection, doc_id: str, fp: str, *, only_node=None) -> tuple[list[dict], list[dict]]:
     """Read one edition in the caller's existing transaction."""
     scope = (doc_id, fp)
+    params = (*scope, only_node) if only_node else scope
     nodes = [dict(r) for r in conn.execute("""SELECT id,name,origin,summary,aliases,page,quote,
-        bbox,stage,mentions FROM knowledge_nodes WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
+        bbox,stage,mentions FROM knowledge_nodes WHERE doc_id=? AND fp=?"""
+        + (" AND id=?" if only_node else "") + " ORDER BY rowid", params)]
     for node in nodes:
         node["bbox"] = json.loads(node["bbox"])
     if pdf_db.has_index_schema_ro(conn):
         by_id = {node["id"]: node for node in nodes}
         for row in conn.execute("""SELECT node_id,page,quote,bbox,role FROM knowledge_evidence
-                WHERE doc_id=? AND fp=? ORDER BY page,rowid""", scope):
+                WHERE doc_id=? AND fp=?""" + (" AND node_id=?" if only_node else "") + " ORDER BY page,rowid", params):
             entry = dict(row)
             node = by_id[entry.pop("node_id")]
             entry["bbox"] = json.loads(entry["bbox"])
             node.setdefault("evidence", []).append(entry)
+    if only_node:
+        return nodes, []
     edges = [dict(r) for r in conn.execute("""SELECT source,target,relation,weight,reason
         FROM knowledge_links WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
     return nodes, edges
@@ -270,6 +274,13 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
             selected = _mutate(conn, scope, data)
             conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope)
             revision += 1
+        if data.get("delta") is True and data.get("op") in ("skip", "restore"):
+            conn.execute("COMMIT")
+            return {"ok": True, "revision": revision, "unchanged_graph": True}
+        if data.get("delta") is True and data.get("op") in ("add", "edit", "pin", "unpin", "learn", "review", "mention"):
+            nodes, _ = read_graph(conn, doc_id, fp, only_node=selected)
+            conn.execute("COMMIT")
+            return {"ok": True, "revision": revision, "changed_node": nodes[0], "selected": selected}
         nodes, edges = read_graph(conn, doc_id, fp)
         conn.execute("COMMIT")
         return {"ok": True, "nodes": nodes, "edges": edges, "revision": revision, "selected": selected}
