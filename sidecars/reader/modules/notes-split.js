@@ -646,12 +646,17 @@ export function openNotesSplit(tab = 'page') {
   if (!panel || !resizer || !stage) return;
 
   bridge()?.closeDrawer?.();
+  bridge()?.showBar?.();
+  if ((stage.clientWidth || 0) < 980 && window.__pdfReaderM1?.isKnowledgeOpen?.()) {
+    window.__pdfReaderM1.closeKnowledge();
+  }
 
   NS.open = true;
   if (!NS.pageDirty) NS.page = M1State.page;
   panel.classList.remove('hidden');
   resizer.classList.remove('hidden');
   stage.classList.add('notes-split-open');
+  document.getElementById('btn-page-note')?.classList.add('active');
   applyWidthPct(NS.widthPct);
 
   switchTab(tab === 'book' ? 'book' : 'page');
@@ -665,6 +670,7 @@ export function closeNotesSplit() {
   $('notes-split')?.classList.add('hidden');
   $('split-resizer')?.classList.add('hidden');
   $('stage')?.classList.remove('notes-split-open');
+  document.getElementById('btn-page-note')?.classList.remove('active');
 }
 
 export function onItemsChanged() {

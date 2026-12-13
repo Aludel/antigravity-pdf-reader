@@ -462,15 +462,15 @@ export async function openKnowledge(initialize = false) {
   const frame = el('div', 'kg-frame');
   const viewport = el('div', 'kg-viewport');
   const graph = el('div', 'kg-graph');
+  const canvasBar = el('div', 'kg-canvas-bar');
   const hud = el('div', 'kg-hud');
-  const legend = el('div', 'kg-legend');
   const details = el('section', 'kg-details');
   const stats = el('span', 'kg-stats');
   const error = el('div', 'kg-error');
   error.setAttribute('role', 'alert');
   viewport.append(graph);
   frame.append(viewport);
-  stageWrap.append(frame, legend, hud);
+  stageWrap.append(frame, canvasBar, hud);
   body.append(stageWrap, details);
   dialog.append(createStarDefs(), bar, error, body);
   if (stageEl) stageEl.prepend(dialog, resizer);
@@ -541,8 +541,17 @@ export async function openKnowledge(initialize = false) {
   let canvasSize = { width: 0, height: 0 };
   let view = { x: 0, y: 0, scale: 1 };
   let userMoved = false;
+  let detailsOpen = true;
   const savedPositions = new Map();
   let suppressClickId = null;
+
+  function setDetailsOpen(open) {
+    detailsOpen = Boolean(open);
+    dialog.classList.toggle('kg-details-collapsed', !detailsOpen);
+    requestAnimationFrame(() => {
+      if (current() && !focused && !userMoved && canvasSize.width) fitView();
+    });
+  }
 
   const types = {
     concept: tr('Concept', '概念'),
@@ -561,7 +570,7 @@ export async function openKnowledge(initialize = false) {
   const brand = el('div', 'kg-brand');
   brand.append(brandMark(), el('strong', '', tr('Knowledge map', '知识导图')), stats);
   const search = el('input', 'kg-search');
-  search.placeholder = tr('Search concepts…', '搜索知识点或别名…');
+  search.placeholder = tr('Search…', '搜索知识点…');
   search.setAttribute('aria-label', tr('Find a concept or alias', '查找知识点或别名'));
   search.oninput = () => { focused = false; userMoved = false; draw(); };
 
@@ -579,26 +588,28 @@ export async function openKnowledge(initialize = false) {
     draw();
     showCard();
   }, 'kg-focus');
-  const filter = button(tr('Isolated', '孤立点'), () => {
+  const filter = button(tr('Isolated', '孤立'), () => {
     focused = false;
     isolated = !isolated;
     userMoved = false;
     draw();
   }, 'kg-isolated');
-  const scanBtn = button(tr('Initialize', '初始化'), () => inspect(), 'kg-scan');
-  scanBtn.title = tr('Initialize PDF', 'PDF 初始化');
-  const addBtn = button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add');
+  const addBtn = button(tr('+ Add', '＋ 知识点'), () => edit(), 'kg-add');
+  addBtn.title = tr('New concept', '新增知识点');
   const dockBtn = button('', () => setDocked(!docked), 'kg-dock-toggle');
   const closeBtn = button('×', () => dialog.close(), 'kg-close');
   closeBtn.title = tr('Close (Esc)', '关闭 (Esc)');
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
-  const barTools = el('div', 'kg-bar-tools');
-  barTools.append(search, mode, focus, filter, scanBtn, addBtn);
-  const winControls = el('div', 'kg-win-controls');
-  if (stageEl) winControls.append(dockBtn);
-  winControls.append(closeBtn);
-  bar.append(brand, barTools, winControls);
+  const filterChips = el('div', 'kg-filter-chips');
+  filterChips.append(focus, filter);
+  canvasBar.append(search, filterChips);
+
+  const barActions = el('div', 'kg-bar-actions');
+  barActions.append(mode, addBtn);
+  if (stageEl) barActions.append(dockBtn);
+  barActions.append(closeBtn);
+  bar.append(brand, barActions);
 
   function setDocked(nextDocked) {
     const target = Boolean(nextDocked && stageEl);
@@ -611,9 +622,10 @@ export async function openKnowledge(initialize = false) {
     resizer.classList.toggle('hidden', !docked);
     stageEl?.classList.toggle('kg-dock-open', docked);
     if (docked) {
-      if ((stageEl?.clientWidth || 0) < 980) bridge?.closeDrawer?.();
-      if (stageEl?.classList.contains('split-vertical') && window.__pdfReaderM1?.isNotesSplitOpen?.()) {
-        window.__pdfReaderM1.closeNotesSplit();
+      bridge?.showBar?.();
+      if ((stageEl?.clientWidth || 0) < 980) {
+        bridge?.closeDrawer?.();
+        if (window.__pdfReaderM1?.isNotesSplitOpen?.()) window.__pdfReaderM1.closeNotesSplit();
       }
       applyDockWidth(dockWidthPct);
       dialog.show();
@@ -711,8 +723,9 @@ export async function openKnowledge(initialize = false) {
 
   function fitView() {
     if (focused || !canvasSize.width || !canvasSize.height) return applyTransform();
-    const fw = frame.clientWidth || 720;
-    const fh = frame.clientHeight || 520;
+    const fw = frame.clientWidth;
+    const fh = frame.clientHeight;
+    if (fw < 80 || fh < 80) return;
     let minX = 0, maxX = canvasSize.width, minY = 0, maxY = canvasSize.height;
     if (stars && sim?.nodes?.length) {
       minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
@@ -722,15 +735,18 @@ export async function openKnowledge(initialize = false) {
         if (n.y < minY) minY = n.y;
         if (n.y > maxY) maxY = n.y;
       }
-      const padX = 112, padY = 92;
+      const sparse = sim.nodes.length <= 2;
+      const padX = sparse ? 84 : 112;
+      const padY = sparse ? 68 : 92;
       minX -= padX; maxX += padX; minY -= padY; maxY += padY;
     }
-    const bw = Math.max(260, maxX - minX);
-    const bh = Math.max(220, maxY - minY);
-    const scale = Math.max(0.45, Math.min(1.12, Math.min((fw - 36) / bw, (fh - 44) / bh)));
+    const bw = Math.max(200, maxX - minX);
+    const bh = Math.max(170, maxY - minY);
+    const topSafe = 46;
+    const scale = Math.max(0.45, Math.min(1.08, Math.min((fw - 28) / bw, (fh - topSafe - 24) / bh)));
     view.scale = scale;
     view.x = (fw - bw * scale) / 2 - minX * scale;
-    view.y = (fh - bh * scale) / 2 - minY * scale;
+    view.y = topSafe + (fh - topSafe - bh * scale) / 2 - minY * scale;
     userMoved = false;
     applyTransform();
   }
@@ -749,25 +765,32 @@ export async function openKnowledge(initialize = false) {
     applyTransform();
   }
 
-  // Drag-to-pan on empty canvas space + wheel zoom + double-click fit
+  // Drag-to-pan on empty canvas space + tap empty space to tuck details + wheel zoom + double-click fit
   let drag = null;
   frame.addEventListener('pointerdown', e => {
     if (focused || e.button !== 0 || e.target.closest('.kg-node, button, input, select')) return;
-    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y, moved: false };
     frame.classList.add('is-dragging');
     try { frame.setPointerCapture(e.pointerId); } catch {}
   });
   frame.addEventListener('pointermove', e => {
     if (!drag || e.pointerId !== drag.id) return;
-    view.x = drag.vx + (e.clientX - drag.sx);
-    view.y = drag.vy + (e.clientY - drag.sy);
+    const dx = e.clientX - drag.sx;
+    const dy = e.clientY - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) >= 4) drag.moved = true;
+    view.x = drag.vx + dx;
+    view.y = drag.vy + dy;
     userMoved = true;
     applyTransform();
   });
   const endDrag = e => {
     if (!drag || e.pointerId !== drag.id) return;
+    const wasTap = !drag.moved;
     drag = null;
     frame.classList.remove('is-dragging');
+    if (wasTap && detailsOpen && !details.querySelector('.kg-edit-form, .kg-results')) {
+      setDetailsOpen(false);
+    }
   };
   frame.addEventListener('pointerup', endDrag);
   frame.addEventListener('pointercancel', endDrag);
@@ -794,25 +817,8 @@ export async function openKnowledge(initialize = false) {
   }
 
   function renderLegend() {
-    legend.replaceChildren();
-    if (focused || !canvasSize.width) {
-      legend.classList.add('hidden');
-      return;
-    }
-    legend.classList.remove('hidden');
-    if (stars) {
-      for (const [cls, label] of [
-        ['st-0', tr('Unstudied', '未学')],
-        ['st-1', tr('Learned', '已学')],
-        ['st-2', tr('Reviewed', '已复习')],
-      ]) {
-        const item = el('span', 'kg-leg-item');
-        item.append(el('i', `kg-leg-dot ${cls}`), el('span', '', label));
-        legend.append(item);
-      }
-    } else {
-      legend.append(el('span', 'kg-leg-item', tr('Left → Right: Prerequisite learning path', '从左到右：按先修依赖排列的学习路线')));
-    }
+    canvasBar.classList.toggle('hidden', !data.nodes.length);
+    search.classList.toggle('hidden', focused);
   }
 
   async function change(op, fields = {}) {
@@ -904,10 +910,11 @@ export async function openKnowledge(initialize = false) {
       showCard();
     }
     const rank = ranks(nodes, edges);
-    mode.textContent = stars ? tr('Route', '切换路线') : tr('Stars', '切换星图');
+    mode.textContent = stars ? tr('Route', '路线') : tr('Stars', '星图');
     mode.setAttribute('aria-pressed', 'false');
     filter.setAttribute('aria-pressed', String(isolated));
-    stats.textContent = nodes.filter(n => n.stage).length + '/' + nodes.length + tr(' learned', ' 已学');
+    stats.textContent = nodes.length ? `${nodes.filter(n => n.stage).length}/${nodes.length}` : '';
+    stats.title = nodes.filter(n => n.stage).length + '/' + nodes.length + tr(' learned', ' 已学');
     focus.disabled = !selected;
     focus.setAttribute('aria-pressed', String(focused));
     frame.classList.toggle('kg-stars', stars && !focused);
@@ -931,7 +938,7 @@ export async function openKnowledge(initialize = false) {
       const empty = el('div', 'kg-empty-wrap');
       empty.append(brandMark(), el('p', 'kg-empty', nodes.length
         ? tr('No matching concepts', '没有匹配的知识点')
-        : tr('Initialize this PDF to review suggestions, or add a concept from the current page.', '点击「初始化」自动梳理全书候选，或点击「＋ 知识点」从当前页添加。')));
+        : tr('Add a concept with +, or use ··· → Initialize PDF to scan the book.', '点右上角「＋ 知识点」添加，或从顶部 ··· 菜单进入「PDF 初始化」。')));
       graph.append(empty);
       applyTransform();
       renderLegend();
@@ -1206,6 +1213,7 @@ export async function openKnowledge(initialize = false) {
       for (const [nid, nodeEl] of nodeEls.entries()) {
         nodeEl.setAttribute('aria-pressed', String(nid === selected?.id));
       }
+      setDetailsOpen(true);
       showCard();
     }
 
@@ -1321,6 +1329,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function edit(node = {}, seed = {}) {
+    setDetailsOpen(true);
     details.replaceChildren();
     const form = el('form', 'kg-form kg-edit-form');
     details.scrollTop = 0;
@@ -1380,6 +1389,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function inspect(node = null) {
+    setDetailsOpen(true);
     inspectBook({ doc, node, data, sync: syncGraph, details, current, error, edit, jump, change, showCard, el, button });
   }
 
@@ -1394,38 +1404,36 @@ export async function openKnowledge(initialize = false) {
     details.scrollTop = 0;
     const n = selected;
     if (!n) {
-      const emptyCard = el('div', 'kg-inspector-empty');
-      emptyCard.append(
-        brandMark(),
-        el('h3', '', tr('Constellation Guide', '星图使用说明')),
-        el('p', '', tr(
-          'An outline star means unstudied. Learning fills half the star, review fills it completely. Record later mentions to brighten its glow.',
-          '空心星表示未学习，标记学完后半亮，完成复习后全亮。之后每次记录再次提及，星辉递增一档（最多四档）。',
-        )),
-      );
-      details.append(emptyCard);
+      setDetailsOpen(false);
       return;
     }
+    setDetailsOpen(true);
 
     const head = el('div', 'kg-card-head');
+    const headRow = el('div', 'kg-card-head-row');
+    const titleGroup = el('div', 'kg-card-title-group');
     const badge = el('span', 'kg-origin-pill', types[n.origin] || n.origin);
     badge.dataset.origin = n.origin;
-    head.append(badge, el('h2', '', n.name));
+    titleGroup.append(badge, el('h2', '', n.name));
+    const tuckBtn = button('⌄', () => setDetailsOpen(false), 'kg-tuck-details');
+    tuckBtn.title = tr('Collapse details', '收起详情以全屏浏览星图');
+    tuckBtn.setAttribute('aria-label', tuckBtn.title);
+    headRow.append(titleGroup, tuckBtn);
     const stageMeta = el('p', 'kg-stage-meta', stages[n.stage] + ' · ' + tr('Mentions ', '再次提及 ') + n.mentions);
     const barTrack = el('div', 'kg-stage-bar');
     barTrack.dataset.stage = n.stage;
     barTrack.append(el('span'), el('span'), el('span'));
-    head.append(stageMeta, barTrack);
+    head.append(headRow, stageMeta, barTrack);
     details.append(head);
 
     const actionRow = el('div', 'kg-card-actions');
     actionRow.append(
-      button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '记录再次提及')][n.stage],
+      button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '＋ 提及')][n.stage],
         () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'),
       button(tr('Find in book', '反查'), () => inspect(n), 'kg-lookup'),
       button(tr('Edit', '编辑'), () => edit(n), 'kg-secondary-btn'),
       button(tr('Remove', '移除'), e => {
-        e.target.replaceWith(button(tr('Confirm removal with links', '确认移除知识点及其连线'),
+        e.target.replaceWith(button(tr('Confirm removal', '确认移除'),
           () => change('remove', { id: n.id }), 'kg-danger-btn'));
       }, 'kg-danger-ghost'),
     );
@@ -1466,8 +1474,10 @@ export async function openKnowledge(initialize = false) {
     }
 
     const relatedEdges = data.edges.filter(e => e.source === n.id || e.target === n.id);
-    details.append(el('h3', 'kg-sec-title', tr('Connections', '关联关系') + (relatedEdges.length ? ` · ${relatedEdges.length}` : '')));
     const names = new Map(data.nodes.map(it => [it.id, it.name]));
+    if (relatedEdges.length) {
+      details.append(el('h3', 'kg-sec-title', tr('Connections', '关联关系') + ` · ${relatedEdges.length}`));
+    }
     for (const edge of relatedEdges) {
       const row = el('div', 'kg-connection');
       const other = edge.source === n.id ? edge.target : edge.source;

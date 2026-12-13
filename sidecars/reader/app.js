@@ -895,11 +895,15 @@ container.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 // Responsive layout: >= 680px docks drawer side-by-side, compact hides zoom on narrow panes
+const appEl = $('app');
 let resizeRaf = 0;
 function syncResponsiveLayout() {
   const sw = stage.clientWidth;
   stage.classList.toggle('wide', sw >= 680);
   stage.classList.toggle('split-vertical', sw < 720);
+  const aw = appEl?.clientWidth || sw;
+  appEl?.classList.toggle('compact', aw < 620);
+  appEl?.classList.toggle('ultra-compact', aw < 400);
   const vw = viewerShell.clientWidth;
   viewerShell.classList.toggle('compact', vw < 620);
   viewerShell.classList.toggle('ultra-compact', vw < 400);
@@ -927,6 +931,9 @@ function barLocked() {
     || !$('library-menu').classList.contains('hidden')
     || !$('more-menu').classList.contains('hidden')
     || !$('offset-popover').classList.contains('hidden')
+    || Boolean(window.__pdfReaderM1?.isNotesSplitOpen?.())
+    || Boolean(window.__pdfReaderM1?.isKnowledgeOpen?.())
+    || drawerOpen()
     || topbar.contains(document.activeElement)
     || topbar.matches(':hover');
 }
@@ -954,9 +961,9 @@ container.addEventListener('wheel', (e) => {
   else if (e.deltaY < -10) showBar();
 }, { passive: true });
 
-viewerShell.addEventListener('pointermove', (e) => {
+appEl?.addEventListener('pointermove', (e) => {
   if (!S.autoHideBar) return;
-  const top = viewerShell.getBoundingClientRect().top;
+  const top = appEl.getBoundingClientRect().top;
   if (e.clientY - top < 44) showBar();
 });
 
@@ -1470,7 +1477,11 @@ function openOffsetPopover() {
   $('offset-input').value = String(curOffset === 0 ? 1 : suggestedBook);
   $('offset-hint').textContent = curOffset === 0 ? T().offsetHintZero : T().offsetHintVal(curOffset);
   const btn = $('btn-page-offset').getBoundingClientRect();
-  placeFloating(pop, { x: (btn.left + btn.right) / 2, top: btn.top, bottom: btn.bottom });
+  const host = (appEl || viewerShell).getBoundingClientRect();
+  pop.classList.remove('hidden');
+  const w = pop.offsetWidth;
+  pop.style.left = `${clamp((btn.left + btn.right) / 2 - host.left - w / 2, 6, Math.max(6, host.width - w - 6))}px`;
+  pop.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
   $('offset-input').focus();
   $('offset-input').select();
 }
@@ -2452,7 +2463,7 @@ function placeFloating(node, anchor) {
   const h = node.offsetHeight;
   let x = anchor.x - st.left - w / 2;
   let y = anchor.top - st.top - h - 8;
-  const minTop = topbar.classList.contains('tucked') ? 6 : 44;
+  const minTop = 8;
   if (y < minTop) y = anchor.bottom - st.top + 8;
   y = clamp(y, minTop, Math.max(minTop, st.height - h - 8));
   x = clamp(x, 6, Math.max(6, st.width - w - 6));
@@ -2666,6 +2677,11 @@ function openPageNote() {
   if (!S.doc) return toast(T().openFirst);
   if (window.__pdfReaderM1?.openNotesSplit) {
     closeFloating();
+    showBar();
+    if (window.__pdfReaderM1.isNotesSplitOpen?.()) {
+      window.__pdfReaderM1.closeNotesSplit();
+      return;
+    }
     window.__pdfReaderM1.openNotesSplit('page');
     return;
   }
@@ -2751,9 +2767,9 @@ async function toggleLibraryMenu() {
   for (const d of S.library.slice(0, 50)) list.append(libraryButton(d));
   menu.classList.remove('hidden');
   const btn = $('btn-library').getBoundingClientRect();
-  const st = viewerShell.getBoundingClientRect();
-  menu.style.left = `${clamp(btn.left - st.left, 6, Math.max(6, st.width - menu.offsetWidth - 6))}px`;
-  menu.style.top = '42px';
+  const host = (appEl || viewerShell).getBoundingClientRect();
+  menu.style.left = `${clamp(btn.left - host.left, 6, Math.max(6, host.width - menu.offsetWidth - 6))}px`;
+  menu.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
 }
 
 function toggleMoreMenu() {
@@ -2764,9 +2780,10 @@ function toggleMoreMenu() {
   menu.querySelector('[data-act="auto-hide"]').classList.toggle('checked', S.autoHideBar);
   menu.querySelector('[data-act="native-annots"]').classList.toggle('checked', S.showNativeAnnots);
   menu.classList.remove('hidden');
-  const st = viewerShell.getBoundingClientRect();
-  menu.style.left = `${Math.max(6, st.width - menu.offsetWidth - 6)}px`;
-  menu.style.top = '42px';
+  const btn = $('btn-more').getBoundingClientRect();
+  const host = (appEl || viewerShell).getBoundingClientRect();
+  menu.style.left = `${clamp(btn.right - host.left - menu.offsetWidth, 6, Math.max(6, host.width - menu.offsetWidth - 6))}px`;
+  menu.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
 }
 
 function closeFloating() {
@@ -2907,6 +2924,7 @@ function drawerOpen() {
 }
 
 function openDrawer(tab = S.drawerTab, focusId = null) {
+  showBar();
   window.__pdfReaderM1?.closeNotesSplit?.();
   S.drawerTab = tab;
   $('drawer').classList.remove('hidden');
@@ -4052,6 +4070,7 @@ async function boot() {
     saveItem,
     deleteItems,
     closeDrawer,
+    showBar,
     exportNotes,
     bookPageFor,
     afterItemsChanged,

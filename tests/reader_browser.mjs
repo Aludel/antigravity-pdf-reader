@@ -153,6 +153,10 @@ doc.save(sys.argv[1])
   await page.setViewportSize({ width: 630, height: 780 });
   await page.click('#btn-page-note');
   await page.waitForSelector('#stage.split-vertical.notes-split-open');
+  // Topbar must remain pinned full-width above stage when Notes split is open.
+  const tbWithNotes = await page.locator('#topbar').boundingBox();
+  assert.ok(tbWithNotes && tbWithNotes.y === 0 && tbWithNotes.width >= 620 && tbWithNotes.height >= 36,
+    `expected full-width visible topbar with Notes open, got ${JSON.stringify(tbWithNotes)}`);
   await page.click('#ns-tab-book');
   await page.fill('#ns-textarea', 'Book summary');
   writeFileSync(md, readFileSync(md, 'utf8').replace(/<!-- My Notes:start[^\n]*\n/, '$&External edit\n'));
@@ -445,9 +449,13 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.click('.kg-follow');
   assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
   await page.click('.kg-focus');
-  // Verify default left-sidebar dock, resizer width adjustment, and Obsidian-style spring dragging.
+  // Verify default left-sidebar dock, no PDF-init clutter inside map bar, resizer width adjustment, and Obsidian-style spring dragging.
+  assert.equal(await page.locator('#knowledge-map .kg-scan').count(), 0);
   assert.ok(await page.locator('#knowledge-map.kg-docked').isVisible());
   assert.ok(await page.locator('#kg-resizer').isVisible());
+  const tbWithDock = await page.locator('#topbar').boundingBox();
+  assert.ok(tbWithDock && tbWithDock.y === 0 && tbWithDock.width >= 1000,
+    `expected full-width topbar above docked map, got ${JSON.stringify(tbWithDock)}`);
   const boxBeforeResize = await page.locator('#knowledge-map').boundingBox();
   const resizerBox = await page.locator('#kg-resizer').boundingBox();
   await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 120);
@@ -508,8 +516,9 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
   await page.click('.kg-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
-  await openMap();
-  await page.click('.kg-scan');
+  await page.click('#btn-more');
+  await page.click('#mi-initialize');
+  await page.waitForSelector('#knowledge-map[open]');
   await page.selectOption('.kg-chapter', '0');
   assert.equal(await page.inputValue('.kg-range [name=last]'), '1');
   await page.click('.kg-start');
@@ -709,7 +718,7 @@ with pymupdf.open() as doc:
     await page.locator('.kg-hit').filter({ hasText: new RegExp('^' + term + ' ·') }).click();
     await page.click('.kg-save');
     await page.locator('.kg-details h2').filter({ hasText: new RegExp('^' + term + '$') }).waitFor();
-    if (term !== '学习率') await page.click('.kg-scan');
+    if (term !== '学习率') await initialize();
   }
   async function connect(source, target, relation) {
     await page.locator('.kg-node').filter({ hasText: new RegExp('^' + source + '$') }).click();
@@ -729,7 +738,7 @@ with pymupdf.open() as doc:
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
   if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
   await page.click('.kg-focus');
-  await page.click('.kg-scan');
+  await initialize();
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
@@ -770,7 +779,7 @@ with pymupdf.open() as doc:
   assert.equal(await page.locator('.kg-node').count(), 5);
   assert.match(await page.innerText('.kg-connection'), /梯度/);
   // Hand the reader's scoped token to the real Python tool in another process.
-  await page.click('.kg-scan');
+  await initialize();
   await page.click('.kg-ai summary');
   await page.click('.kg-host-copy');
   await page.keyboard.press('Escape');
