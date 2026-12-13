@@ -41,7 +41,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_index", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -87,6 +87,7 @@ NON_DESTRUCTIVE_WRITE_TOOLS = {
 
 NON_IDEMPOTENT_TOOLS = {
     "pdf_add_note",
+    "pdf_export_notes",
 }
 
 
@@ -1018,6 +1019,256 @@ class TestMcpEndToEnd(unittest.TestCase):
                 output_path=str(self.pdf_path),
                 open_in="none",
             )
+
+    def test_pdf_export_switches_and_book_snapshot(self) -> None:
+        import pymupdf
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        did = doc["id"]
+        before = self.pdf_path.read_bytes()
+        self.store.upsert_item(did, {"kind": "highlight", "page": 1, "comment": "highlighter comment",
+                                    "quote": "Scaled dot-product attention", "color": "green"})
+        self.store.upsert_item(did, {"kind": "area", "page": 1, "comment": "area remark",
+                                    "rects": [[0.2, 0.3, 0.1, 0.2]]})
+        self.store.upsert_item(did, {"kind": "note", "page": 2, "comment": "page summary"})
+        task = self.store.ai_task_create(did, "mcp", prompt="Explain", anchor_page=2)["task"]
+        self.srv.pdf_add_note(source_task_id=task["id"], comment="AI 解释")
+        self.srv.pdf_add_note(doc=did, page=2, comment="legacy agent")
+        state = self.store.notes_my_read(did)
+        text = "# 我的笔记\n" + "长段落" * 60 + "\n" + "中文\n" * 40 + "final line $E=mc^2$"
+        self.store.notes_my_write(did, text, state["my_notes_version"], state["draft_version"])
+        original = self.store.markdown_path(doc).read_bytes()
+        other = self.store.register_doc(str(_build_two_column_pdf(self.base / "another.pdf")))
+        self.store.notes_my_write(other["id"], "another book", self.store.my_notes_version(""), 0)
+
+        def export(**options):
+            return self.srv.pdf_export_notes(doc=did, format="annotated_pdf", open_in="none", **options)
+
+        result = export(include_book_notes=True)
+        self.assertEqual(result["book_notes_source"], "draft")
+        self.assertEqual(result["exported_items"], 5)
+        with pymupdf.open(result["path"]) as pdf:
+            self.assertEqual(len(pdf), 4)
+            self.assertEqual(pdf.embfile_get("My Notes.md").decode(), text)
+            self.assertIn("我的笔记", pdf[2].get_text())
+            self.assertIn("final line", pdf[3].get_text())
+            self.assertEqual(len(pdf.get_toc()), 2)
+            self.assertEqual({a.type[1] for a in pdf[0].annots()}, {"Highlight", "Square"})
+            self.assertEqual({a.info["content"] for a in pdf[1].annots()},
+                             {"AI 解释", "legacy agent", "page summary"})
+
+        marks = export(include_ai=False, include_annotations=False, include_page_notes=False)
+        self.assertNotEqual(marks["path"], result["path"])
+        with pymupdf.open(marks["path"]) as pdf:
+            self.assertEqual(len(pdf), 2)
+            self.assertFalse(pdf.embfile_names())
+            self.assertEqual([(a.type[1], a.info["content"]) for a in pdf[0].annots()], [("Highlight", "")])
+            self.assertFalse(list(pdf[1].annots()))
+        comments = export(include_highlights=False, include_ai=False)
+        with pymupdf.open(comments["path"]) as pdf:
+            self.assertEqual({a.type[1] for a in pdf[0].annots()}, {"Text", "Square"})
+            self.assertTrue(any("highlighter comment" in a.info["content"] for a in pdf[0].annots()))
+            self.assertEqual([a.info["content"] for a in pdf[1].annots()], ["page summary"])
+        self.assertEqual(self.pdf_path.read_bytes(), before)
+        self.assertEqual(self.store.markdown_path(doc).read_bytes(), original)
+        self.assertEqual(self.store.notes_my_read(did)["draft_text"], text)
+
+    def test_pdf_export_skips_missing_pages_in_marks_and_summary(self) -> None:
+        import pymupdf
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        for page in (1, 2):
+            self.store.upsert_item(doc["id"], {"kind": "note", "page": page, "comment": f"Remark {page}"})
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf.delete_page(1)
+            pdf.save(str(self.base / "short.pdf"))
+        (self.base / "short.pdf").replace(self.pdf_path)
+        self.store.register_doc(str(self.pdf_path))
+        result = self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf", open_in="none", include_summary=True)
+        self.assertEqual((result["exported_items"], result["skipped_items"], result["skipped_pages"]), (1, 1, [2]))
+        with pymupdf.open(result["path"]) as pdf:
+            self.assertEqual([a.info["content"] for a in pdf[0].annots()], ["Remark 1"])
+            self.assertIn("Remark 1", pdf[-1].get_text())
+            self.assertNotIn("Remark 2", pdf[-1].get_text())
+
+    def test_pdf_export_destination_conflict_and_timeout_before_publication(self) -> None:
+        import pymupdf
+        import pdf_export
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        dest = self.base / "shared.pdf"
+        params = {"doc": doc["id"], "fp": doc["fp"], "output_path": str(dest)}
+        snapshot = self.store.pdf_export_snapshot
+
+        def concurrent_save(*args):
+            data = snapshot(*args)
+            dest.write_bytes(b"other export")
+            return data
+
+        with patch.object(self.store, "pdf_export_snapshot", side_effect=concurrent_save):
+            with self.assertRaisesRegex(self.store.PdfError, "destination changed"):
+                self.store._dispatch_rpc("export_annotated_pdf", params)
+        self.assertEqual(dest.read_bytes(), b"other export")
+        save = pymupdf.Document.save
+        now = [1]
+
+        def slow_save(*args, **kwargs):
+            save(*args, **kwargs)
+            now[0] = 5000000
+
+        with patch.object(pymupdf.Document, "save", slow_save), patch.object(pdf_export.time, "time_ns", lambda: now[0]):
+            for target in (str(dest), ""):
+                now[0] = 1
+                with self.assertRaisesRegex(self.store.PdfError, "timed out"):
+                    self.store._dispatch_rpc("export_annotated_pdf", {
+                        **params, "output_path": target, "deadline_ms": 4})
+                self.assertEqual(now[0], 5000000)
+        self.assertEqual(dest.read_bytes(), b"other export")
+        self.assertFalse(list(self.store.NOTES_ROOT.glob("*.pdf")))
+        self.store._dispatch_rpc("export_annotated_pdf", params)
+        self.assertTrue(dest.read_bytes().startswith(b"%PDF"))
+
+    def test_pdf_export_does_not_reuse_rectangles_from_an_older_edition(self) -> None:
+        import pymupdf
+
+        doc = self.store.register_doc(str(self.pdf_path))
+        old = {"page": 1, "anchor_fp": doc["fp"], "rects": [[0.7, 0.7, 0.1, 0.1]]}
+        self.store.upsert_item(doc["id"], {**old, "kind": "highlight", "quote": "Scaled dot-product attention"})
+        self.store.upsert_item(doc["id"], {**old, "kind": "area", "comment": "Check the old figure"})
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf[0].insert_text((70, 220), "New edition")
+            pdf.saveIncr()
+        current = self.store.register_doc(str(self.pdf_path))
+        self.assertNotEqual(doc["fp"], current["fp"])
+        result = self.srv.pdf_export_notes(doc=current["id"], format="annotated_pdf", open_in="none")
+        with pymupdf.open(result["path"]) as pdf:
+            page = pdf[0]
+            marks = {a.type[1]: a for a in page.annots()}
+            self.assertEqual(set(marks), {"Highlight", "Text"})
+            self.assertTrue(marks["Highlight"].rect.intersects(page.search_for("Scaled dot-product attention")[0]))
+            self.assertIn("Check the old figure", marks["Text"].info["content"])
+
+    def test_pdf_export_rejects_source_replaced_after_note_lookup(self) -> None:
+        doc = self.store.register_doc(str(self.pdf_path))
+        snapshot = self.store.pdf_export_snapshot
+        target = self.base / "copy.pdf"
+
+        def swap_source(*args):
+            data = snapshot(*args)
+            _build_two_column_pdf(self.base / "replacement.pdf").replace(self.pdf_path)
+            return data
+
+        with patch.object(self.store, "pdf_export_snapshot", side_effect=swap_source):
+            with self.assertRaisesRegex(self.store.PdfError, "changed"):
+                self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf", open_in="none",
+                                          output_path=str(target), include_knowledge=True)
+        self.assertFalse(target.exists())
+
+    def test_pdf_export_print_sections_links_filters_and_edition(self) -> None:
+        import pymupdf
+
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf[1].set_rotation(90)
+            pdf.saveIncr()
+        doc = self.store.register_doc(str(self.pdf_path))
+        did = doc["id"]
+        self.store.update_doc_meta(did, {"pages": 2, "pdf_offset": 1})
+        self.store.upsert_item(did, {"kind": "highlight", "page": 1,
+                                     "quote": "Scaled dot-product attention", "comment": "hidden comment"})
+        self.store.upsert_item(did, {"kind": "note", "page": 2, "comment": "private page note"})
+        self.store.upsert_item(did, {"kind": "qa", "page": 2, "question": "old question",
+                                     "answer": "old answer", "answer_status": "done"})
+        task = self.store.ai_task_create(did, "mcp", prompt="Explain", anchor_page=2)["task"]
+        self.srv.pdf_add_note(source_task_id=task["id"], comment="开始\n" + "第二页\n" * 75 + "最后一句")
+        other = self.store.register_doc(str(_build_two_column_pdf(self.base / "other.pdf")))
+
+        def graph(d, revision, op, **fields):
+            return self.store._dispatch_rpc("knowledge", {
+                "doc": d["id"], "fp": d["fp"], "revision": revision, "op": op, **fields})
+
+        graph(other, 0, "add", name="unrelated concept", page=1)
+        first = graph(doc, 0, "add", name="梯度", aliases="gradient", page=2, summary="方向")
+        second = graph(doc, 1, "add", name="课后练习", origin="supplement", summary="补充说明")
+        graph(doc, 2, "link", source=first["selected"], target=second["selected"],
+              weight=2, relation="requires", reason="先理解梯度")
+        state = graph(doc, 3, "read")
+
+        def export(**options):
+            return self.srv.pdf_export_notes(doc=did, format="annotated_pdf", open_in="none", **options)
+
+        full = export(include_summary=True, include_knowledge=True)
+        self.assertGreaterEqual(full["summary_pages"], 3)
+        self.assertEqual(full["knowledge_cards"], 2)
+        self.assertEqual(full["knowledge_pages"], 1)
+        self.assertEqual(graph(doc, 3, "read"), state)
+        with pymupdf.open(full["path"]) as pdf:
+            self.assertEqual(len(pdf), 2 + full["appendix_pages"])
+            self.assertEqual(len(pdf.get_toc()), 2)
+            self.assertFalse(pdf.embfile_names())
+            text = "".join(pdf[i].get_text() for i in range(2, len(pdf)))
+            for term in ["最后一句", "书页 1", "old question", "old answer", "gradient", "补充说明", "先理解梯度"]:
+                self.assertIn(term, text)
+            self.assertEqual(text.count("第二页"), 75)
+            self.assertNotIn("unrelated concept", text)
+            self.assertEqual([link["page"] for link in pdf[-1].get_links()], [1])
+            for idx in range(2, len(pdf) - 1):
+                page = pdf[idx]
+                links = page.get_links()
+                self.assertTrue(links)
+                self.assertTrue(all(link["kind"] == pymupdf.LINK_GOTO for link in links))
+                if "第二页" in page.get_text():
+                    self.assertIn(1, [link["page"] for link in links])
+
+        filtered = export(include_summary=True, include_annotations=False, include_ai=False, include_page_notes=False)
+        with pymupdf.open(filtered["path"]) as pdf:
+            self.assertEqual(len(pdf), 3)
+            self.assertEqual([link["page"] for link in pdf[-1].get_links()], [0])
+            self.assertIn("Scaled dot-product attention", pdf[-1].get_text())
+            for term in ["hidden comment", "private page note", "最后一句", "old question", "gradient"]:
+                self.assertNotIn(term, pdf[-1].get_text())
+        empty = export(include_summary=True, include_annotations=False, include_highlights=False,
+                       include_ai=False, include_page_notes=False)
+        self.assertEqual(empty["appendix_pages"], 0)
+
+    def test_pdf_export_preserves_existing_content_and_validates_options(self) -> None:
+        import pymupdf
+
+        with pymupdf.open(self.pdf_path) as pdf:
+            pdf[0].add_text_annot((100, 100), "original")
+            pdf.embfile_add("My Notes.md", b"original")
+            pdf[1].set_rotation(90)
+            pdf.saveIncr()
+        doc = self.store.register_doc(str(self.pdf_path))
+        did = doc["id"]
+        self.store.upsert_item(did, {"kind": "area", "page": 2, "rects": [[0.1, 0.2, 0.3, 0.4]]})
+        md = self.store.markdown_path(doc)
+        md.write_text(md.read_text().replace(self.store.USER_END, "disk notes\n" + self.store.USER_END))
+        result = self.store._dispatch_rpc("export_annotated_pdf", {"doc": did, "options": {"include_book_notes": True}})
+        self.assertEqual(result["book_notes_source"], "markdown")
+        with pymupdf.open(result["path"]) as pdf:
+            self.assertEqual(pdf.embfile_get("My Notes.md"), b"original")
+            self.assertEqual(pdf.embfile_get(result["attachment"]), b"disk notes")
+            self.assertEqual([a.info["content"] for a in pdf[0].annots()], ["original"])
+            page = pdf[1]
+            bounds = page.first_annot.rect * page.rotation_matrix
+            self.assertAlmostEqual(bounds.x0, page.rect.width * 0.1, delta=3)
+            self.assertAlmostEqual(bounds.y0, page.rect.height * 0.2, delta=3)
+        for opts in ({"include_ai": "false"}, {"misspelled": False}, []):
+            with self.assertRaises(self.store.PdfError):
+                self.store._dispatch_rpc("export_annotated_pdf", {"doc": did, "options": opts})
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            self.store._dispatch_rpc("export_annotated_pdf", {"doc": did, "fp": "older-version"})
+        with patch("os.link", side_effect=OSError("no hard links")):
+            fallback = self.store._dispatch_rpc("export_annotated_pdf", {"doc": did})
+        self.assertNotEqual(fallback["path"], result["path"])
+        with pymupdf.open(fallback["path"]) as pdf:
+            self.assertEqual(len(pdf), 2)
+        md.write_text("private text without markers")
+        with self.assertRaisesRegex(self.store.PdfError, "markers"):
+            self.store._dispatch_rpc("export_annotated_pdf", {"doc": did, "options": {"include_book_notes": True}})
+        self.pdf_path.write_bytes(b"replaced")
+        with self.assertRaisesRegex(self.store.PdfError, "changed"):
+            self.store._dispatch_rpc("export_annotated_pdf", {"doc": did})
 
     def test_vision_rechecks_bytes_when_size_and_mtime_are_restored(self) -> None:
         doc = self.store.register_doc(str(self.pdf_path))

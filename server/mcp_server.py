@@ -8,7 +8,8 @@ Supports:
 
 Storage & Markdown rendering live in the single-source-of-truth pure-stdlib
 kernel `server/pdf_store.py`. Layout analysis, BM25 multi-doc search, bbox
-cropping, and native PDF `/Annot` I/O live in `server/pdf_layout.py`.
+cropping, and native annotation reading live in `server/pdf_layout.py`.
+PDF export lives in `server/pdf_export.py`.
 On-demand macOS Vision OCR lives in `server/pdf_ocr_mac.py`.
 """
 
@@ -32,6 +33,7 @@ MODULE_DIR = Path(__file__).resolve().parent
 if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
 
+import pdf_export  # noqa: E402
 import pdf_layout  # noqa: E402
 import pdf_ocr_mac  # noqa: E402
 import pdf_store  # noqa: E402
@@ -1656,7 +1658,7 @@ def pdf_edit_note(
     annotations={
         "readOnlyHint": False,
         "destructiveHint": True,
-        "idempotentHint": True,
+        "idempotentHint": False,
         "openWorldHint": False,
     }
 )
@@ -1665,17 +1667,29 @@ def pdf_export_notes(
     format: Annotated[str, Field(description='"markdown" (default, Typora-ready .md) or "annotated_pdf" (separate PDF copy with native /Annots)')] = "markdown",
     output_path: Annotated[str, Field(description="Optional absolute destination. Use a new path for Markdown. Annotated PDF exports preserve the source PDF.")] = "",
     open_in: Annotated[str, Field(description="typora (for markdown) / finder (reveal in file manager) / default / none")] = "typora",
+    include_ai: Annotated[bool, Field(description="Include AI notes, saved Q&A and agent-authored items")] = True,
+    include_highlights: Annotated[bool, Field(description="Include highlighter strokes")] = True,
+    include_annotations: Annotated[bool, Field(description="Include area annotations and highlight comments")] = True,
+    include_page_notes: Annotated[bool, Field(description="Include page notes")] = True,
+    include_book_notes: Annotated[bool, Field(description="Append My Notes and embed its Markdown, preferring the saved draft")] = False,
+    include_summary: Annotated[bool, Field(description="Append printable pages for the selected annotations with links to source pages")] = False,
+    include_knowledge: Annotated[bool, Field(description="Append saved knowledge cards and relationships for this edition, including supplements")] = False,
 ):
-    """Export a PDF's reading notes as Typora-friendly Markdown (`format="markdown"`, preserving `My Notes`) or as a
-    separate annotated PDF copy with standard `/Annot` highlights/rectangles/sticky notes (`format="annotated_pdf"`,
-    default `<NOTES_ROOT>/<stem>_annotated.pdf`, strictly refusing to overwrite the source PDF)."""
+    """Export Markdown or a separate annotated PDF. The include_* controls only apply to annotated_pdf.
+    Existing PDF annotations and attachments remain. Agent-authored highlights, areas and page notes
+    also require their respective switches. A custom PDF output_path replaces an existing destination."""
     check_rate_limit()
     try:
         d = resolve_doc(doc)
         fmt = str(format or "markdown").strip().lower()
         if fmt == "annotated_pdf":
-            items = load_items(d["id"])
-            dest = pdf_layout.export_annotated_pdf(d, items, output_path=output_path)
+            result = pdf_export.export_annotated_pdf(d, output_path=output_path, options={
+                "include_ai": include_ai, "include_highlights": include_highlights,
+                "include_annotations": include_annotations, "include_page_notes": include_page_notes,
+                "include_book_notes": include_book_notes, "include_summary": include_summary,
+                "include_knowledge": include_knowledge,
+            })
+            dest = Path(result["path"])
             opened = False
             if open_in == "finder":
                 opened = _open_target(str(dest), reveal=True)
@@ -1684,7 +1698,7 @@ def pdf_export_notes(
             return {
                 "ok": True,
                 "format": "annotated_pdf",
-                "path": str(dest),
+                **result,
                 "file_link": f"[{dest.name}]({file_url(str(dest))})",
                 "opened": opened,
             }
