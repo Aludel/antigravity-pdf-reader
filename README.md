@@ -36,7 +36,7 @@ Most AI PDF plugins embed a cramped second chat box on top of the document, dupl
 - **Explicit, Auditable Context Sharing**: Selecting text or collecting crops in the tray stays strictly local until you confirm sending. Nothing is silently streamed to a model, and your original PDF file is never modified.
 - **Built for Long-Form Technical & Academic Study**: Dual-column reordering, header/footer denoising, printed book page offsets, offline KaTeX math rendering, local macOS Vision OCR, per-book knowledge maps, and persistent book project workspaces turn reading into durable knowledge.
 - **Local-First & Zero npm Dependencies**: Runs on built-in Node.js APIs plus a single Python standard-library + PyMuPDF storage kernel (`server/pdf_store.py`).
-
+- **Supports AI annotation.
 ---
 
 ## Core Workflows
