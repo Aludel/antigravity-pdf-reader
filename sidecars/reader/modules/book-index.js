@@ -119,22 +119,28 @@ function pageSources(row) {
 }
 
 // Check every saved excerpt, including weaker matches hidden by lookup's one-hit-per-page ranking.
-function checkEvidence(parts, pins, reviews) {
+function checkEvidence(parts, pins, reviews, unreadable) {
   const locations = new Map();
-  for (const { text, bbox } of parts) {
+  for (const part of parts) {
+    const { text } = part;
     for (const sentence of statements(text)) {
       const quote = sentence.slice(0, 500).trim();
       if (!locations.has(quote)) locations.set(quote, []);
-      locations.get(quote).push(bbox);
+      locations.get(quote).push(part);
     }
   }
   for (const pin of pins) {
-    const boxes = locations.get(pin.quote);
-    if (!boxes) reviews.push({ pin, reason: 'missing' });
-    else if (pin.bbox && !boxes.some(box => box?.length === pin.bbox.length &&
-      pin.bbox.every((v, i) => Math.abs(v - box[i]) < 0.001))) {
-      reviews.push({ pin, reason: 'position' });
+    const matches = locations.get(pin.quote);
+    if (!matches) {
+      reviews.push({ pin, reason: unreadable ? 'unreadable' : 'missing' });
+      continue;
     }
+    if (!pin.bbox) continue;
+    const regions = matches.filter(({ bbox }) => Array.isArray(bbox) && bbox.length === 4 &&
+      bbox.every(Number.isFinite) && bbox[2] > 0 && bbox[3] > 0);
+    if (regions.some(({ bbox }) => pin.bbox.every((v, i) => Math.abs(v - bbox[i]) < 0.001))) continue;
+    const distinct = new Map(regions.map(part => [part.bbox.join(','), part]));
+    reviews.push({ pin, reason: 'position', regions: [...distinct.values()] });
   }
 }
 
@@ -154,10 +160,11 @@ export async function collectIndex(state, node, fetchPages, active) {
     const sources = [];
     for (const row of rows) {
       const parts = pageSources(row);
-      if (row.status === 'failed' && !row.ocr.text?.trim()) failed.push(row.page);
+      const unreadable = row.status === 'failed' && !parts.some(part => part.text.trim());
+      if (unreadable) failed.push(row.page);
       else if (!parts.some(part => /\p{L}/u.test(part.text))) empty.push(row.page);
       if (pending.has(row.page)) {
-        checkEvidence(parts, pending.get(row.page), reviews);
+        checkEvidence(parts, pending.get(row.page), reviews, unreadable);
         pending.delete(row.page);
       }
       sources.push(...parts);
@@ -359,14 +366,24 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
         review.open = true;
         review.append(el('summary', '', tr('Check saved evidence', '已保存依据待复核') + ' · ' + report.reviews.length));
         const labels = {
+          unreadable: tr('Extraction failed · cannot verify', '提取失败，暂时无法核实'),
           missing: tr('Excerpt not found in current text', '当前文字中未找到原摘录'),
           position: tr('OCR region changed or unavailable', 'OCR 区域已变化或不可用'),
           unindexed: tr('Page not indexed', '该页尚未索引'),
         };
-        for (const { pin, reason } of report.reviews) {
+        for (const { pin, reason, regions = [] } of report.reviews) {
           const row = button('', () => jump({ page: pin.page }), 'kg-hit');
           row.append(el('strong', '', 'p.' + pin.page + ' · ' + labels[reason]), el('span', '', pin.quote));
           review.append(row);
+          for (const [i, region] of regions.entries()) {
+            const suffix = regions.length > 1 ? ' ' + (i + 1) : '';
+            const actions = el('div', 'kg-gap');
+            actions.append(button(tr('Preview', '查看区域') + suffix, () => jump(region)),
+              button(tr('Update region', '更新区域') + suffix, () => change('pin', {
+                ...pin, id: node.id, bbox: region.bbox, ocr_block: region.text,
+              }), 'kg-update-region'));
+            review.append(actions);
+          }
         }
         results.append(review);
       }
@@ -399,9 +416,8 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
       wrap.append(row);
       if (node) {
         const saved = node.evidence?.find(e => e.page === hit.page && e.quote === hit.quote.trim());
-        const moved = saved && hit.bbox && report.reviews.some(r => r.pin === saved && r.reason === 'position');
-        if (!saved || moved) {
-          wrap.append(button(moved ? tr('Update region', '更新区域') : tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
+        if (!saved) {
+          wrap.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
         }
       } else {
         const skip = skipped(hit);
