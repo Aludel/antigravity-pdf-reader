@@ -39,7 +39,7 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
    - Each PDF has a Markdown file under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and legacy `kind: "qa"` notes. The reader keeps existing files intact and updates a working draft. When `markdown_pending` is true, tell the user to review the proposal in the reader, save the merged text externally to the original, then verify it in the reader. Never edit the generated draft directly. Use a new path for a separate export.
    - Raw JSON metadata and captures live in `.pdfnotes/` — **never hand-edit `.pdfnotes/`**; always use the MCP tools.
 
-## MCP Tools (`pdf_reader_mcp` — 15 Tools)
+## MCP Tools (`pdf_reader_mcp` — 16 Tools)
 
 | Tool | Read-Only / Safety | When to Use |
 | :--- | :--- | :--- |
@@ -57,6 +57,8 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
 | `pdf_add_note(page=0, comment="", quote="", bbox=None, color="yellow", use_book_page=False, doc="")` | Write (Append) | Save a text highlight (`quote`), high-res area capture note (`bbox=[x, y, w, h]`), or page note (`comment` only) and report pending Markdown drafts. |
 | `pdf_edit_note(note_id, comment=None, color=None, delete=False, doc="")` | Destructive | Edit comment/color or delete a plugin note (confirm with the user before deleting; `pdf_*` native PDF annotations are read-only). |
 | `pdf_export_notes(doc="", format="markdown", output_path="", open_in="typora")` | Destructive (Overwrite) | `format="markdown"` exports the working draft when pending or the original otherwise and opens the original or a new custom export when requested. `format="annotated_pdf"` writes a separate annotated PDF copy (refuses to overwrite the source PDF). |
+| `pdf_graph_batch(token, step=None, proposal=None)` | Write (Staged) | Use a user-supplied `kg_` token from the reader to read indexed range/full-book batches, validate quotes & DAG acyclicity, and stage concepts, supplements, and connections for reader review (see the `pdf-init` skill). |
+| `pdf_knowledge_read(doc="", concept="", include_edges=True, include_evidence=True, only_isolated=False)` | Read-Only | Pure read-only inspection of a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
 
 ## Book graph tasks
 

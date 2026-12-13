@@ -1706,6 +1706,24 @@ def _notes_snapshot(doc: dict, *, include_knowledge: bool = False) -> tuple[list
     return items, draft, unpublished, graph
 
 
+def read_knowledge_ro(doc: dict) -> tuple[list[dict], list[dict]]:
+    """Pure read-only snapshot of a document edition's saved knowledge map."""
+    conn = _open_ro()
+    if conn is None:
+        return [], []
+    try:
+        conn.execute("BEGIN")
+        if not pdf_db.has_knowledge_schema_ro(conn):
+            return [], []
+        fp = str(doc.get("fp") or "")
+        if len(fp) != 64:
+            return [], []
+        import pdf_knowledge
+        return pdf_knowledge.read_graph(conn, str(doc["id"]), fp)
+    finally:
+        conn.close()
+
+
 def pdf_export_snapshot(doc: dict, include_book_notes: bool, include_knowledge: bool) -> tuple[list, str, str, tuple]:
     """Never attach the generated Markdown, which includes paths and unfiltered items."""
     lock = _md_doc_lock(doc["id"]) if include_book_notes else contextlib.nullcontext()

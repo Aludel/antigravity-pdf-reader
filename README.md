@@ -68,7 +68,7 @@
   - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. If the original changed since you opened it, **Copy proposal** refreshes the original and pauses so you can review it again. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
   - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Reading changes stay in the local notes library. The source PDF stays unchanged.
   - **Export one PDF (development source)**. In **More → Export Annotated PDF**, select AI items, highlighter strokes, area boxes and comments, page notes, and book notes. The default **Study copy** includes all five and a printable summary with links to the source pages. Choose **With knowledge cards** for all seven options or **Customize** to select individual items. Book notes use the saved draft when available and appear as both an appendix and an embedded Markdown file. Original annotations and attachments remain. For MCP, use `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`. See the [export guide in Chinese](docs/pdf-export.md).
-- **15-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
+- **16-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
   - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
 ---
@@ -173,7 +173,8 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 | `pdf_add_note` | Write (Append) | Appends a text highlight (`quote`), high-res area capture note (`bbox`), or page note (`comment`) and reports pending Markdown drafts |
 | `pdf_edit_note` | Destructive | Updates a plugin note's comment/color or permanently deletes it (read-only native `pdf_*` annotations cannot be deleted) |
 | `pdf_export_notes` | Destructive (Overwrite) | Exports the working draft when `markdown_pending` is true (`original_path` identifies the original), opens the original or a new custom export in Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
-| `pdf_graph_batch` | Write (staged) | Use a user-authorized book token to read batches and stage concepts and relationships for review. |
+| `pdf_graph_batch` | Write (staged) | Use a user-authorized book token to read indexed batches (range or whole book), enforce DAG & evidence rules, and stage concepts, supplements and relationships for review. |
+| `pdf_knowledge_read` | Read-Only | Inspect a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
 
 ---
 

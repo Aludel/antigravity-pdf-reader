@@ -43,6 +43,7 @@ const EXPECTED_TOOLS = [
   'pdf_edit_note',
   'pdf_export_notes',
   'pdf_graph_batch',
+  'pdf_knowledge_read',
 ];
 
 const REQUIRED_HINTS = [
@@ -90,7 +91,7 @@ function httpRequest(port, path, headers, payload = null) {
   });
 }
 
-test('manifest.json and server/mcp_server.py declare all 15 tools with 4 boolean hints', () => {
+test('manifest.json and server/mcp_server.py declare all 16 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
   assert.deepEqual(manifestToolNames, EXPECTED_TOOLS);

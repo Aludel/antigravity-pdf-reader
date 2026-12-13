@@ -1,19 +1,28 @@
 # PDF Initialization Rubric Examples & Rejection Debugging
 
-Use these worked examples to calibrate proposal quality and diagnose `rejected` increments during `pdf_graph_batch` runs.
+Use these worked examples to calibrate proposal quality and diagnose `batch_rejected` messages during `pdf_graph_batch` runs.
 
 ---
 
 ## 1. Worked Good vs. Bad Proposals
 
-### A. STEM Textbook (`extract` phase)
+### A. STEM Textbook with External Prerequisite (`extract` phase)
 Suppose `pages` contains:
-> Page 42: `"梯度是指由各个偏导数组成的向量，记作 ∇f(x)。在梯度下降法（Gradient Descent）中，参数沿着负梯度方向迭代更新，以逐步减小损失函数。例如在房价预测中，我们可以用它拟合线性回归权重。"`
+> Page 42: `"梯度是指由各个偏导数组成的向量，记作 ∇f(x)。在梯度下降法（Gradient Descent）中，参数沿着负梯度方向迭代更新，并借助链式法则高效计算复合损失的梯度。例如在房价预测中，我们可以用它拟合线性回归权重。"`
+*(Assume this textbook never defines "链式法则" itself, treating it as calculus background.)*
 
-**Good proposal** (concise, canonical names, bilingual alias, exact verbatim quotes, real dependency, skips passing toy example):
+**Good proposal** (canonical in-book nodes, optional external `supplement` with `page: 0, quote: ""`, verbatim in-book quote on every edge, skips passing toy example):
 ```json
 {
   "nodes": [
+    {
+      "name": "链式法则",
+      "origin": "supplement",
+      "aliases": "Chain Rule",
+      "summary": "微积分前置知识：复合函数求导法则 dy/dx = (dy/du)(du/dx)，用于逐层传递导数。",
+      "page": 0,
+      "quote": ""
+    },
     {
       "name": "梯度",
       "origin": "concept",
@@ -28,10 +37,19 @@ Suppose `pages` contains:
       "aliases": "梯度下降法, Gradient Descent",
       "summary": "沿负梯度方向迭代更新参数以最小化损失函数的优化方法。",
       "page": 42,
-      "quote": "参数沿着负梯度方向迭代更新，以逐步减小损失函数。"
+      "quote": "参数沿着负梯度方向迭代更新，并借助链式法则高效计算复合损失的梯度。"
     }
   ],
   "edges": [
+    {
+      "source": "链式法则",
+      "target": "梯度下降",
+      "relation": "requires",
+      "weight": 3,
+      "reason": "文中明确指出需借助链式法则计算复合损失梯度",
+      "page": 42,
+      "quote": "并借助链式法则高效计算复合损失的梯度。"
+    },
     {
       "source": "梯度",
       "target": "梯度下降",
@@ -39,7 +57,7 @@ Suppose `pages` contains:
       "weight": 3,
       "reason": "梯度下降依赖负梯度方向确定参数更新步进方向",
       "page": 42,
-      "quote": "参数沿着负梯度方向迭代更新，以逐步减小损失函数。"
+      "quote": "参数沿着负梯度方向迭代更新"
     }
   ]
 }
@@ -47,31 +65,42 @@ Suppose `pages` contains:
 
 **Bad patterns to avoid**:
 - Extracting `"房价预测"` as a node (passing example, not an independently teachable core concept).
-- Emitting `"origin": "supplement"` for `"偏导数"` (backend rejects `"supplement"`; instead report `"偏导数"` under external prerequisite recommendations in the final report if the book never defines it).
-- Paraphrasing `"quote": "梯度是偏导数组成的向量"` (dropped `"是指由各个"` → fails contiguous substring check → silently rejected!).
-- Adding `"梯度下降" requires "梯度"` as well (creates a `requires` cycle → rolls back the user's entire save!).
+- Giving a `"supplement"` node a fake `page: 42` or non-empty `quote` (rejected as `invalid_supplement`; supplements MUST use `page: 0, quote: ""` and a meaningful `summary >= 8 chars`).
+- Paraphrasing `"quote": "梯度是偏导数组成的向量"` (dropped `"是指由各个"` → fails contiguous substring check → `unverified_quote`).
+- Adding `"梯度下降" requires "梯度"` as well (rejected immediately as `requires_cycle: 梯度下降 -> 梯度`).
 
 ---
 
 ### B. Research Paper (`extract` phase)
-Suppose an English paper defines a baseline, a proposed method, and a scoped empirical finding on page 5:
 - `"concept"`: Core problem/formulation term (e.g., `"Catastrophic Forgetting"`).
 - `"method"`: Proposed method or named baseline (e.g., `"Elastic Weight Consolidation"`, `aliases: "EWC"`).
 - `"author"`: Scoped empirical thesis (e.g., `"EWC preserves prior-task accuracy under sequential RL"` with explicit scope/conditions in `summary`, never stated as an unconditional universal law).
-- `"contrasts"`: Explicit trade-off or performance comparison against a named baseline supported by a quote on that page.
+- `"contrasts"`: Explicit trade-off or performance comparison against a named baseline supported by a verbatim quote on that page.
 
 ---
 
-### C. Cross-Section `review` Phase
+### C. Cross-Section `review` Phase (With `origin` & `summary`)
 Suppose `phase == "review"` sends:
 ```json
 [
-  {"page": 12, "name": "链式法则", "text": "复合函数求导满足链式法则 dy/dx = (dy/du)(du/dx)。"},
-  {"page": 118, "name": "反向传播", "text": "反向传播利用链式法则从输出层逐层回传误差以计算各层权重梯度。"}
+  {
+    "page": 0,
+    "name": "链式法则",
+    "origin": "supplement",
+    "summary": "微积分前置知识：复合函数求导法则 dy/dx = (dy/du)(du/dx)。",
+    "text": ""
+  },
+  {
+    "page": 118,
+    "name": "反向传播",
+    "origin": "method",
+    "summary": "从输出层逐层回传误差计算各层权重梯度的算法。",
+    "text": "反向传播利用链式法则从输出层逐层回传误差以计算各层权重梯度。"
+  }
 ]
 ```
 
-**Good review submission** (`nodes` is strictly `[]`; `page` and `quote` are copied verbatim from the review batch's `pages` array):
+**Good review submission** (`nodes` is strictly `[]`; uses `summary` + `origin` to spot the dependency, and cites the **in-book** `page: 118` and verbatim `text` from this review batch):
 ```json
 {
   "nodes": [],
@@ -89,21 +118,23 @@ Suppose `phase == "review"` sends:
 }
 ```
 
-**Common `review` failure**: Quoting full-page text remembered from an earlier `extract` step instead of a substring from the current `review` batch's `text` fields → rejected because `review` batches validate quotes ONLY against the `pages` sent in that `review` packet.
+**Common `review` failures**:
+- Quoting full-page text remembered from an earlier `extract` step instead of a substring from the current `review` batch's `text` fields → rejected (`unverified_edge_quote`).
+- Citing `page: 0` from a `"supplement"` entry on an edge → rejected (`unverified_edge_quote`; edges must always cite an in-book `page > 0` and verbatim quote).
 
 ---
 
-## 2. Fast `rejected` Count Debugging Table
+## 2. Fast `batch_rejected` Debugging Table
 
-If `rejected` increases after calling `pdf_graph_batch`, check these causes in order:
+Whenever `pdf_graph_batch` returns `batch_rejected`, match the prefix immediately:
 
-| Symptom / Cause | Backend Check in `server/pdf_graph.py` | Fix |
+| `batch_rejected` Prefix | Backend Cause in `server/pdf_graph.py` | Fix |
 | :--- | :--- | :--- |
-| Quote edited or truncated with `...` | `"".join(quote.split()) in "".join(p["text"].split())` | Copy a **strict contiguous substring** verbatim from `p["text"]`, keeping original punctuation and OCR typos intact. |
-| Quote too long | `len(quote) <= 240` (including spaces) | Keep every `quote` between 20 and 160 characters. |
-| Printed page used instead of physical page | `p["page"] == obj["page"]` and `type(page) is int` | Always use the exact integer `p["page"]` from the current batch's `pages` array. |
-| Invalid `origin` (e.g. `"supplement"`, `"definition"`) | `origin in ("concept", "method", "author")` | Use only `"concept"`, `"method"`, or `"author"`; put missing external prerequisites in the final report. |
-| Edge references unknown node name | `names.get(_key(source))` and `names.get(_key(target))` | Ensure both endpoints exist in `names`, an earlier batch, this batch's accepted `nodes`, or the saved map, and `source != target`. |
-| Non-integer `weight` or empty `reason` | `type(weight) is int and 1 <= weight <= 3` and `1 <= len(reason) <= 200` | Pass JSON integer `1`, `2`, or `3` and a concise non-empty `reason`. |
-| Node submitted during `review` phase | `job["phase"] != "extract"` | Always send `"nodes": []` whenever `phase == "review"`. |
-| Proposal dropped by error (`PdfError`) | `len(nodes) > 8` or `len(edges) > 10` | Trim to at most 8 nodes and 10 edges per batch and resubmit the same `step`. |
+| `unverified_quote` / `unverified_edge_quote` | `page <= 0`, wrong physical page int, quote > 240 chars, or edited/paraphrased quote | Copy a **strict contiguous substring** (20–160 chars) verbatim from `p["text"]` at exact integer `p["page"] > 0`, keeping original punctuation & OCR spelling intact. |
+| `requires_cycle` | Directed `requires` edge closes a cycle with staged or already-saved `requires` edges | Reverse direction only if truly opposite; if mutually dependent, use `"related"` or `"contrasts"` instead of `"requires"`. |
+| `invalid_supplement` | `origin="supplement"` has `len(summary) < 8`, `page != 0`, or non-empty `quote` | Set `page: 0`, `quote: ""`, and write a clear explanation in `summary` (>= 8 chars). |
+| `invalid_node` | Empty `name`, `len(name) > 100`, or invalid `origin` | Use non-empty `name <= 100` chars and `origin` in `concept \| method \| author \| supplement`. |
+| `unknown_endpoint` | `source` or `target` not found in `names`, earlier batches, this batch's accepted `nodes`, or saved map; or `source == target` | Reuse exact canonical node names from `names` or this batch's accepted `nodes`. |
+| `invalid_edge_fields` | Invalid `relation`, non-int `weight` outside `1..3`, or empty/`>200` `reason` | Pass JSON integer `1`, `2`, or `3` and concise non-empty `reason <= 200` chars. |
+| `node_in_review` | Submitted non-empty `nodes` when `phase == "review"` | Always submit `"nodes": []` during `review`. |
+| `PdfError: Reduce to 8 concepts and 10 links` | `len(nodes) > 8` or `len(edges) > 10` | Trim to at most 8 nodes and 10 edges and resubmit the same `step`. |

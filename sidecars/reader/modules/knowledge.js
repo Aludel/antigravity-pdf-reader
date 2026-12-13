@@ -145,6 +145,7 @@ export async function openKnowledge(initialize = false) {
     graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, 'kg-focus');
   bar.append(el('strong', '', tr('Knowledge map', '知识导图')), stats, search, mode, focus, filter,
+    button(tr('AI Generate', 'Agent 构图'), () => inspect(null, true), 'kg-ai-trigger'),
     button(tr('Initialize PDF', 'PDF 初始化'), () => inspect(), 'kg-scan'),
     button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add'),
     button(tr('Close', '关闭'), () => dialog.close(), 'kg-close'));
@@ -357,8 +358,8 @@ export async function openKnowledge(initialize = false) {
     return data;
   }
 
-  function inspect(node = null) {
-    inspectBook({ doc, node, data, sync: syncGraph, details, current, error, edit, jump, change, showCard, el, button });
+  function inspect(node = null, autoOpenAi = false) {
+    inspectBook({ doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
   }
 
   function jump(n) {
