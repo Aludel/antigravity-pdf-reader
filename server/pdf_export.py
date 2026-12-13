@@ -85,6 +85,8 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
                 rgb = pdf_layout.PALETTE_RGB["blue"]
             elif quote:
                 body = f'"{quote}"\n\n{body}'.strip()
+            if not body and kind == "area" and item.get("image"):
+                body = f"Saved image from page {pno}. See the original page in PDF Reader."
             if not body:
                 raise PdfError(f"Missing annotation text and coordinates on page {pno}.")
             if rects:
@@ -101,58 +103,57 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> None:
             annot.update()
 
 
-def _destination_version(path: Path):
-    try:
-        return _source_version(path)
-    except FileNotFoundError:
-        return None
-
-
 def _check_deadline(deadline_ms):
     if deadline_ms is not None and time.time_ns() // 1_000_000 >= deadline_ms:
         raise PdfError("PDF export timed out. No copy was published.")
 
 
-def _save_copy(pdf, dest: Path, custom: bool, expected, check_publish) -> Path:
+def _save_copy(pdf, dest: Path, custom: bool, check_publish) -> Path:
     check_publish()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=dest.parent, suffix=".pdf", delete=False) as handle:
+    with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.stem[:40] + "-",
+                                     suffix=".pdf", delete=False) as handle:
         tmp = Path(handle.name)
+        identity = os.fstat(handle.fileno())
+    keep = False
     try:
         pdf.save(str(tmp), garbage=3, deflate=True)
-        if custom:
-            # Serialize the compare-and-replace across reader and MCP processes.
-            with pdf_store.FileLock(dest.with_name("." + dest.name)):
-                if _destination_version(dest) != expected:
-                    raise PdfError("PDF destination changed during export. Choose another output_path.")
-                check_publish()
-                os.replace(tmp, dest)
-            return dest
-        # Keep earlier exports (including exports of other books with the same name).
+        identity = tmp.lstat()  # PyMuPDF can recreate the file during save.
         candidate = dest
         n = 1
         while True:
             check_publish()
             try:
+                # Exclusive create is the publication guard, including for dangling symlinks.
                 os.link(tmp, candidate)
-                return candidate
-            except FileExistsError:
+            except FileExistsError as exc:
+                if custom:
+                    raise PdfError("PDF destination changed or already exists. Choose a new output_path.") from exc
                 n += 1
                 candidate = dest.with_name(f"{dest.stem} ({n}).pdf")
-            except OSError:
-                # On volumes without hard links, reserve a unique name before renaming.
-                with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.stem + "-",
-                                                 suffix=".pdf", delete=False) as reserved:
-                    candidate = Path(reserved.name)
-                try:
-                    check_publish()
-                    os.replace(tmp, candidate)
-                except (OSError, PdfError):
-                    candidate.unlink(missing_ok=True)
-                    raise
-                return candidate
+                continue
+            except OSError as exc:
+                if custom:
+                    raise PdfError("Cannot safely create output_path. Try automatic naming.") from exc
+                # This unique file was exclusively created. Never rename over another writer.
+                check_publish()
+                if not os.path.samestat(identity, tmp.lstat()):
+                    raise PdfError("Temporary PDF changed.")
+                keep = True
+                return tmp
+            try:
+                # Bracket the link itself: the source could change inside the syscall.
+                check_publish()
+                if not os.path.samestat(identity, candidate.lstat()):
+                    raise PdfError("PDF destination changed during export.")
+            except Exception:
+                if candidate.exists() and os.path.samestat(identity, candidate.lstat()):
+                    candidate.unlink()
+                raise
+            return candidate
     finally:
-        tmp.unlink(missing_ok=True)
+        if not keep and tmp.exists() and os.path.samestat(identity, tmp.lstat()):
+            tmp.unlink(missing_ok=True)
 
 
 def _source_version(src: Path) -> tuple:
@@ -182,7 +183,6 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
         raise PdfError("Refusing to overwrite the source PDF. Provide a different output_path.")
     if dest.suffix.lower() != ".pdf":
         raise PdfError("PDF output_path must end in .pdf")
-    expected = _destination_version(dest) if custom else None
     if doc.get("fp") and pdf_store.fingerprint(str(src)) != doc["fp"]:
         raise PdfError("Source PDF missing or changed. Reopen it before exporting.")
 
@@ -208,6 +208,6 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
         appendix = pdf_appendix.append_sections(
             pdf, fz, doc, text, selected if opts["include_summary"] else [], graph
         )
-        path = _save_copy(pdf, dest, custom, expected, check_publish)
+        path = _save_copy(pdf, dest, custom, check_publish)
     return {"path": str(path), "exported_items": len(selected), "book_notes_source": source,
             "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

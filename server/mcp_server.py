@@ -1677,7 +1677,7 @@ def pdf_export_notes(
 ):
     """Export Markdown or a separate annotated PDF. The include_* controls only apply to annotated_pdf.
     Existing PDF annotations and attachments remain. Agent-authored highlights, areas and page notes
-    also require their respective switches. A custom PDF output_path replaces an existing destination."""
+    also require their respective switches. A custom PDF output_path must be new."""
     check_rate_limit()
     try:
         d = resolve_doc(doc)

@@ -1053,9 +1053,9 @@ class TestMcpEndToEnd(unittest.TestCase):
             self.assertIn("我的笔记", pdf[2].get_text())
             self.assertIn("final line", pdf[3].get_text())
             self.assertEqual(len(pdf.get_toc()), 2)
-            self.assertEqual({a.type[1] for a in pdf[0].annots()}, {"Highlight", "Square"})
-            self.assertEqual({a.info["content"] for a in pdf[1].annots()},
-                             {"AI 解释", "legacy agent", "page summary"})
+            self.assertCountEqual([a.type[1] for a in pdf[0].annots()], ["Highlight", "Square"])
+            self.assertCountEqual([a.info["content"] for a in pdf[1].annots()],
+                                  ["AI 解释", "legacy agent", "page summary"])
 
         marks = export(include_ai=False, include_annotations=False, include_page_notes=False)
         self.assertNotEqual(marks["path"], result["path"])
@@ -1066,7 +1066,7 @@ class TestMcpEndToEnd(unittest.TestCase):
             self.assertFalse(list(pdf[1].annots()))
         comments = export(include_highlights=False, include_ai=False)
         with pymupdf.open(comments["path"]) as pdf:
-            self.assertEqual({a.type[1] for a in pdf[0].annots()}, {"Text", "Square"})
+            self.assertCountEqual([a.type[1] for a in pdf[0].annots()], ["Text", "Square"])
             self.assertTrue(any("highlighter comment" in a.info["content"] for a in pdf[0].annots()))
             self.assertEqual([a.info["content"] for a in pdf[1].annots()], ["page summary"])
         self.assertEqual(self.pdf_path.read_bytes(), before)
@@ -1125,8 +1125,37 @@ class TestMcpEndToEnd(unittest.TestCase):
                 self.assertEqual(now[0], 5000000)
         self.assertEqual(dest.read_bytes(), b"other export")
         self.assertFalse(list(self.store.NOTES_ROOT.glob("*.pdf")))
-        self.store._dispatch_rpc("export_annotated_pdf", params)
-        self.assertTrue(dest.read_bytes().startswith(b"%PDF"))
+        with self.assertRaisesRegex(self.store.PdfError, "already exists"):
+            self.store._dispatch_rpc("export_annotated_pdf", params)
+        self.assertEqual(dest.read_bytes(), b"other export")
+
+    def test_pdf_export_publication_races_and_image_only_area(self):
+        import pymupdf
+        doc = self.store.register_doc(str(self.pdf_path))
+        self.store.upsert_item(doc["id"], {"kind": "area", "image": "capture.png", "page": 1})
+        target = self.base / "fresh.pdf"
+        def export():
+            return self.srv.pdf_export_notes(doc=doc["id"], format="annotated_pdf",
+                                             open_in="none", output_path=str(target))
+        export()
+        with pymupdf.open(target) as pdf:
+            self.assertEqual([a.info["content"] for a in pdf[0].annots()],
+                             ["Saved image from page 1. See the original page in PDF Reader."])
+        target.unlink()
+        link = os.link
+        def change_destination(tmp, candidate):
+            target.write_bytes(b"newer")
+            link(tmp, candidate)
+        with patch("os.link", change_destination), self.assertRaisesRegex(self.store.PdfError, "destination changed"):
+            export()
+        self.assertEqual(target.read_bytes(), b"newer")
+        target.unlink()
+        def change_source(tmp, candidate):
+            self.pdf_path.write_bytes(b"new edition")
+            link(tmp, candidate)
+        with patch("os.link", change_source), self.assertRaisesRegex(self.store.PdfError, "Source PDF changed"):
+            export()
+        self.assertFalse(target.exists())
 
     def test_pdf_export_does_not_reuse_rectangles_from_an_older_edition(self) -> None:
         import pymupdf
@@ -1143,6 +1172,7 @@ class TestMcpEndToEnd(unittest.TestCase):
         result = self.srv.pdf_export_notes(doc=current["id"], format="annotated_pdf", open_in="none")
         with pymupdf.open(result["path"]) as pdf:
             page = pdf[0]
+            self.assertEqual(len(list(page.annots())), 2)
             marks = {a.type[1]: a for a in page.annots()}
             self.assertEqual(set(marks), {"Highlight", "Text"})
             self.assertTrue(marks["Highlight"].rect.intersects(page.search_for("Scaled dot-product attention")[0]))

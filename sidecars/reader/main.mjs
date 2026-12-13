@@ -333,7 +333,9 @@ class StoreWorker {
 
 const worker = new StoreWorker();
 let visionWorker = null;
+let exportWorker = null;
 process.on('exit', () => {
+  exportWorker?.shutdown();
   visionWorker?.shutdown();
   worker.shutdown();
 });
@@ -1118,12 +1120,19 @@ api('/api/export', async (d) => {
   const openMode = d.open || (format === 'annotated_pdf' ? 'finder' : 'none');
 
   if (format === 'annotated_pdf') {
-    // The worker enforces the deadline before publication. Wait for its actual
-    // outcome so a slow save cannot publish a copy after a reported timeout.
-    const res = await worker.call('export_annotated_pdf', {
-      doc: doc.id, fp: d.fp, options: d.options, deadline_ms: Date.now() + 90000,
-      ...(d.output_path ? { output_path: String(d.output_path) } : {}),
-    }, null);
+    if (exportWorker) throw new Error('Another PDF export is running.');
+    // A stalled save must never block the storage queue or a subsequent export.
+    const isolated = exportWorker = new StoreWorker();
+    let res;
+    try {
+      res = await isolated.call('export_annotated_pdf', {
+        doc: doc.id, fp: d.fp, options: d.options, deadline_ms: Date.now() + 90000,
+        ...(d.output_path ? { output_path: String(d.output_path) } : {}),
+      }, 90000);
+    } finally {
+      isolated.shutdown();
+      exportWorker = null;
+    }
     const outPath = String(res?.path || '');
     if (!outPath) return { ok: false, error: 'Failed to export annotated PDF' };
     if (openMode === 'finder') await openPathDefault(outPath, { reveal: true });
