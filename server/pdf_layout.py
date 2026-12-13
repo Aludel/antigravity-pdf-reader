@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""PyMuPDF layout extraction, BM25 multi-doc search, bbox cropping, and native /Annot I/O.
+"""PyMuPDF layout extraction, BM25 multi-doc search, bbox cropping, and native /Annot reading.
 
 Pure read-only functions in this module NEVER write to disk, create directories,
 delete files, or spawn subprocesses so that read-only MCP tools satisfy strict
-AST static-safety verification. Only `export_annotated_pdf` performs file I/O.
+AST static-safety verification. See pdf_export for writing PDF copies.
 """
 
 from __future__ import annotations
@@ -12,10 +12,8 @@ import bisect
 import math
 import os
 import re
-import secrets
 import unicodedata
 from collections import Counter
-from pathlib import Path
 from typing import Any, Callable
 
 import pdf_store
@@ -712,7 +710,7 @@ def search_documents(
 
 
 # ---------------------------------------------------------------------------
-# Native PDF /Annot reading (pure read-only) & safe annotated PDF export
+# Native PDF /Annot reading (pure read-only)
 # ---------------------------------------------------------------------------
 
 
@@ -811,116 +809,3 @@ def read_native_annots(path: str) -> list[dict[str, Any]]:
                     }
                 )
     return out
-
-
-def export_annotated_pdf(doc: dict, items: list[dict], output_path: str = "") -> Path:
-    """Export plugin notes as native PDF `/Annot` entries into a NEW copy (never overwrites source)."""
-    fz = get_pymupdf()
-    if not fz:
-        raise PdfError("Exporting annotated PDF requires PyMuPDF (pip install pymupdf)")
-    src_str = str(doc.get("path") or "")
-    if not src_str or not os.path.exists(src_str):
-        raise PdfError(f"Source PDF not found on disk: {src_str}")
-    src_real = os.path.realpath(src_str)
-
-    if str(output_path or "").strip():
-        dest = Path(pdf_store.normalize_input_path(output_path))
-    else:
-        stem = pdf_store.sanitize_file_stem(pdf_store.stem_of(doc.get("name") or "document"))
-        dest = pdf_store.NOTES_ROOT / f"{stem}_annotated.pdf"
-
-    dest_real = os.path.realpath(str(dest))
-    if dest_real == src_real:
-        raise PdfError("Refusing to overwrite the source PDF. Provide a different output_path.")
-
-    with open_fitz(src_real) as pdf:
-        note_offsets: dict[int, int] = {}
-        for it in pdf_store.sort_items(items):
-            try:
-                pno = int(it.get("page") or 1)
-            except (TypeError, ValueError):
-                continue
-            if not 1 <= pno <= pdf.page_count:
-                continue
-            pg = pdf[pno - 1]
-            pg_rect = pg.rect
-            w, h = float(pg_rect.width), float(pg_rect.height)
-            x0, y0 = float(pg_rect.x0), float(pg_rect.y0)
-            color = it.get("color") if it.get("color") in PALETTE_RGB else "yellow"
-            rgb = PALETTE_RGB[color]
-            kind = it.get("kind")
-
-            def _next_note_point() -> Any:
-                idx = note_offsets.get(pno, 0)
-                note_offsets[pno] = idx + 1
-                px = x0 + max(18.0, w - 34.0)
-                py = y0 + min(max(24.0, h - 24.0), 28.0 + idx * 26.0)
-                return fz.Point(px, py)
-
-            if kind == "highlight":
-                rects = [
-                    fz.Rect(x0 + r[0] * w, y0 + r[1] * h, x0 + (r[0] + r[2]) * w, y0 + (r[1] + r[3]) * h)
-                    for r in (it.get("rects") or [])
-                    if isinstance(r, (list, tuple)) and len(r) == 4
-                ]
-                if not rects and str(it.get("quote") or "").strip():
-                    q = pdf_store.one_line(it["quote"])
-                    rects = pg.search_for(q[:180]) or pg.search_for(q[:60])
-                if rects:
-                    annot = pg.add_highlight_annot(rects)
-                    annot.set_colors(stroke=rgb)
-                    if str(it.get("comment") or "").strip():
-                        annot.set_info(content=str(it["comment"]))
-                    annot.update()
-                else:
-                    body = str(it.get("quote") or "")
-                    if str(it.get("comment") or "").strip():
-                        body = f"{body}\n\n{it['comment']}" if body else str(it["comment"])
-                    if body.strip():
-                        annot = pg.add_text_annot(_next_note_point(), body)
-                        annot.set_colors(stroke=rgb)
-                        annot.update()
-            elif kind == "area":
-                rects = [
-                    fz.Rect(x0 + r[0] * w, y0 + r[1] * h, x0 + (r[0] + r[2]) * w, y0 + (r[1] + r[3]) * h)
-                    for r in (it.get("rects") or [])
-                    if isinstance(r, (list, tuple)) and len(r) == 4
-                ]
-                for rect in rects:
-                    annot = pg.add_rect_annot(rect)
-                    annot.set_colors(stroke=rgb, fill=rgb)
-                    annot.set_opacity(0.22)
-                    annot.set_border(width=1.5)
-                    comment = str(it.get("comment") or "").strip()
-                    if comment:
-                        annot.set_info(content=comment)
-                    annot.update()
-            elif kind in ("note", "ai_note"):
-                body = str(it.get("comment") or "").strip()
-                quote = pdf_store.one_line(it.get("quote"))
-                if kind == "ai_note" and quote:
-                    body = f'"{quote}"\n\n{body}' if body else quote
-                if body:
-                    rects = [
-                        fz.Rect(x0 + r[0] * w, y0 + r[1] * h, x0 + (r[0] + r[2]) * w, y0 + (r[1] + r[3]) * h)
-                        for r in (it.get("rects") or [])
-                        if isinstance(r, (list, tuple)) and len(r) == 4
-                    ]
-                    pt = fz.Point(rects[0].x0, rects[0].y0) if (kind == "ai_note" and rects) else _next_note_point()
-                    annot = pg.add_text_annot(pt, body)
-                    annot.set_colors(stroke=rgb)
-                    annot.update()
-            elif kind == "qa":
-                parts = [f"Q: {pdf_store.one_line(it.get('question'))}"]
-                if str(it.get("answer") or "").strip():
-                    parts.append(f"A:\n{str(it['answer']).strip()}")
-                annot = pg.add_text_annot(_next_note_point(), "\n\n".join(parts))
-                annot.set_colors(stroke=PALETTE_RGB["blue"])
-                annot.update()
-
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp")
-        pdf.save(str(tmp), garbage=3, deflate=True)
-        os.replace(tmp, dest)
-
-    return dest
