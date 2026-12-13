@@ -2143,7 +2143,7 @@ body.kg-resizing .kg-resizer::after {
   box-shadow: none;
   color: #edf5ff;
   transition: opacity 0.2s ease;
-  --kg-ring-scale: 2.35;
+  --kg-flare-scale: 1.48;
 }
 .kg-stars .kg-node.is-dragging-node {
   cursor: grabbing;
@@ -2158,10 +2158,10 @@ body.kg-resizing .kg-resizer::after {
   color: #ffffff;
   box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.36), 0 8px 24px rgba(4, 12, 32, 0.6);
 }
-.kg-stars .kg-node[data-stage="2"] { --kg-ring-scale: 2.8; }
-.kg-stars .kg-node[data-stage="2"][data-mentions="2"] { --kg-ring-scale: 3.0; }
-.kg-stars .kg-node[data-stage="2"][data-mentions="3"] { --kg-ring-scale: 3.2; }
-.kg-stars .kg-node[data-stage="2"][data-mentions="4"] { --kg-ring-scale: 3.45; }
+.kg-stars .kg-node[data-stage="2"] { --kg-flare-scale: 1.72; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="2"] { --kg-flare-scale: 1.84; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="3"] { --kg-flare-scale: 1.96; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="4"] { --kg-flare-scale: 2.1; }
 
 .kg-stars .kg-node .kg-star-svg {
   color: #79d2ff;
@@ -2174,24 +2174,27 @@ body.kg-resizing .kg-resizer::after {
 .kg-stars .kg-node[data-stage="2"][data-mentions="3"] .kg-star-svg,
 .kg-stars .kg-node[data-stage="2"][data-mentions="4"] .kg-star-svg { color: #fef9c3; }
 
-/* Outward-radiating starlight animations (GPU transform/opacity only) */
+/* Outward-radiating starlight animations (pure feathered bloom + directional star flares, zero circles) */
 .kg-star-corona {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: kg-corona-breathe 3.2s ease-in-out infinite;
-}
-.kg-star-rays {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: kg-rays-pulse 2.8s ease-in-out infinite;
-}
-.kg-star-ring {
   transform-box: view-box;
   transform-origin: 60px 60px;
-  animation: kg-radiate-out 3.2s cubic-bezier(0.16, 0.84, 0.34, 1) infinite;
+  animation: kg-corona-breathe 3.4s ease-in-out infinite;
 }
-.kg-star-s1 .kg-ring-1 { animation-duration: 3.8s; }
-.kg-star-s2 .kg-ring-2 { animation-delay: 1.6s; }
+.kg-star-rays {
+  transform-box: view-box;
+  transform-origin: 60px 60px;
+  animation: kg-rays-pulse 2.8s ease-in-out infinite;
+}
+.kg-star-flare {
+  transform-box: view-box;
+  transform-origin: 60px 60px;
+  animation: kg-flare-radiate 3.1s cubic-bezier(0.16, 0.84, 0.34, 1) infinite;
+}
+.kg-star-s1 .kg-flare-1 { animation-duration: 3.7s; }
+.kg-star-s2 .kg-flare-2 {
+  animation-name: kg-flare-radiate-diag;
+  animation-delay: 1.55s;
+}
 .kg-sparkle {
   transform-box: fill-box;
   transform-origin: center;
@@ -2202,17 +2205,22 @@ body.kg-resizing .kg-resizer::after {
 .kg-sp-4 { animation-delay: 1.65s; }
 
 @keyframes kg-corona-breathe {
-  0%, 100% { transform: scale(0.92); opacity: 0.78; }
-  50% { transform: scale(1.1); opacity: 1; }
+  0%, 100% { transform: scale(0.86); opacity: 0.72; }
+  50% { transform: scale(1.22); opacity: 1; }
 }
 @keyframes kg-rays-pulse {
-  0%, 100% { transform: scale(0.94); opacity: 0.76; }
-  50% { transform: scale(1.08); opacity: 1; }
+  0%, 100% { transform: scale(0.92); opacity: 0.76; }
+  50% { transform: scale(1.12); opacity: 1; }
 }
-@keyframes kg-radiate-out {
-  0% { transform: scale(0.86); opacity: 0.72; }
-  65% { opacity: 0.24; }
-  100% { transform: scale(var(--kg-ring-scale, 2.7)); opacity: 0; }
+@keyframes kg-flare-radiate {
+  0% { transform: scale(0.72); opacity: 0.78; }
+  55% { opacity: 0.3; }
+  100% { transform: scale(var(--kg-flare-scale, 1.72)); opacity: 0; }
+}
+@keyframes kg-flare-radiate-diag {
+  0% { transform: rotate(45deg) scale(0.72); opacity: 0.62; }
+  55% { opacity: 0.22; }
+  100% { transform: rotate(45deg) scale(var(--kg-flare-scale, 1.72)); opacity: 0; }
 }
 @keyframes kg-sparkle-twinkle {
   0%, 100% { transform: scale(0.65); opacity: 0.42; }
@@ -2781,6 +2789,7 @@ body.kg-resizing .kg-resizer::after {
 }
 @media (prefers-reduced-motion: reduce) {
   .kg-node, .kg-edge, .kg-stars .kg-node .kg-star-svg { transition: none !important; }
-  .kg-frame.kg-stars::before, .kg-star-corona, .kg-star-rays, .kg-star-ring, .kg-sparkle, .kg-edge-flow { animation: none !important; }
-  .kg-star-ring { opacity: 0.26; transform: scale(1.55); }
+  .kg-frame.kg-stars::before, .kg-star-corona, .kg-star-rays, .kg-star-flare, .kg-sparkle, .kg-edge-flow { animation: none !important; }
+  .kg-star-flare { opacity: 0.24; transform: scale(1.18); }
+  .kg-flare-2 { transform: rotate(45deg) scale(1.12); }
 }
