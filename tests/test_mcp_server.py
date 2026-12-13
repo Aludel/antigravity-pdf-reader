@@ -2387,6 +2387,26 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaises(self.db.PdfError):
             self.store.save_ocr_pages(doc["id"], old["fp"], "en-US", {1: {"text": "stale"}})
 
+    def test_ai_graph_rejects_unverified_quotes_and_rolls_back_prerequisite_cycles(self):
+        import pdf_index
+        params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        rpc = self.store._dispatch_rpc
+        job = rpc("book_index", {**params, "op": "start", "first": 1, "last": 1})["job"]
+        with patch.object(pdf_index, "_read_page", return_value=("A before B", "text")):
+            rpc("book_index", {**params, "op": "advance", "token": job["token"], "next_page": 1})
+        nodes = [{"name": n, "page": 1, "quote": "A before B"} for n in ("A", "B")]
+        edge = dict(source="A", target="B", relation="requires", weight=3, page=1,
+                    quote="A before B", reason="A is necessary")
+        batch = dict(**params, op="accept_graph", revision=0, nodes=nodes)
+        with self.assertRaisesRegex(self.db.PdfError, "cycle"):
+            rpc("knowledge", dict(batch, edges=[edge, dict(edge, source="B", target="A")]))
+        with self.assertRaisesRegex(self.db.PdfError, "verify"):
+            rpc("knowledge", dict(batch, edges=[dict(edge, quote="invented")]))
+        self.assertEqual(rpc("knowledge", dict(params, op="read"))["nodes"], [])
+        result = rpc("knowledge", dict(batch, edges=[edge]))
+        self.assertEqual((len(result["nodes"]), len(result["edges"]), result["revision"]), (2, 1, 1))
+        self.assertTrue(all(n["stage"] == 0 for n in result["nodes"]))
+
     def test_index_reviews_and_evidence_preserve_progress(self):
         doc = self.doc_a
         params = {"doc": doc["id"], "fp": doc["fp"]}
