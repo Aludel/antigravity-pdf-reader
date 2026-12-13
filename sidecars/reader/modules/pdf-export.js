@@ -115,6 +115,12 @@ export function choosePdfExport(name) {
 
 export function pdfExportInfo(result, options) {
   const parts = [tr(`${result.exported_items} items`, `已导出 ${result.exported_items} 条标记与笔记`)];
+  if (result.unanchored_highlights) {
+    parts.push(tr(
+      `Saved ${result.unanchored_highlights} highlights as notes because their exact location was not unique or could not be verified`,
+      `有 ${result.unanchored_highlights} 条高亮无法核实唯一位置，已保留为文字批注`
+    ));
+  }
   if (result.skipped_editions) {
     parts.push(tr('Skipped items from other or unknown editions (' + result.skipped_editions + ')',
       '已跳过 ' + result.skipped_editions + ' 条版本不符或来源不明的批注'));

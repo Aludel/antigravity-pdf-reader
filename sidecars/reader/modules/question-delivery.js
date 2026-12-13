@@ -12,6 +12,20 @@ export function chatIsCurrent(target) {
     && chat.agent === target.agent && chat.send === target.send);
 }
 
+export async function sendQuestionToChat(chat, text, timeout = 15000) {
+  // A host can leave its acknowledgement pending indefinitely. Timeout is
+  // uncertainty, not cancellation or permission to send a second message.
+  let timer;
+  try {
+    const sent = Promise.resolve(chat.send.call(chat.agent, text, chat.id)).then(() => true, () => false);
+    return await Promise.race([sent, new Promise(resolve => { timer = setTimeout(() => resolve(false), timeout); })]);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function questionEnter(event, composing = false) {
   return event.key === 'Enter' && !composing && !event.isComposing && event.keyCode !== 229 && !event.repeat;
 }

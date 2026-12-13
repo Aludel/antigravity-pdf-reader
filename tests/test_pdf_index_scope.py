@@ -1,6 +1,7 @@
 """Edition-scoped graph authorization, using real SQLite and synthetic PDFs."""
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import sys
@@ -56,6 +57,71 @@ class TestIndexScope(unittest.TestCase):
             pdf_ocr_mac, "ensure_vision_binary", return_value=Path("mock-vision")
         ), patch.object(pdf_ocr_mac, "_ocr_single_png", return_value={"text": text, "blocks": []}):
             return self.index("ocr", page=page, force=True)
+
+    def test_graph_stages_and_saves_exact_names_and_edges(self):
+        from mcp_server import pdf_graph_batch
+
+        started = self.index("start", first=1, last=1)
+        self.index("advance", **started["job"])
+        token = self.graph_start(self.index("status"), use_scope=True)["token"]
+
+        def graph(op, **data):
+            return pdf_store._dispatch_rpc("knowledge", {**self.params, "op": op, **data})
+
+        for rev, name in enumerate(("Strasse", "Straße", "Transfer rate")):
+            graph("add", revision=rev, name=name, page=1)
+        quote = "Native text on physical page 1"
+        node = dict(page=1, quote=quote, origin="concept")
+        edge = dict(page=1, quote=quote, relation="requires", reason="A relationship", weight=2)
+
+        result = pdf_graph_batch(token, 0, {
+            "nodes": [dict(node, name=name) for name in ("MB", "Mb")],
+            "edges": [
+                dict(edge, source="Strasse", target="Transfer rate"),
+                dict(edge, source="MB", target="Mb"),
+                dict(edge, source="Mb", target="MB"),  # existing proposed path would make a cycle
+                dict(edge, source="mB", target="Transfer rate"),  # not the name of either unit
+            ],
+        })
+        self.assertEqual(result["phase"], "review")
+        self.assertEqual(result["rejected"], 2)
+        self.assertIn("requires_cycle: Mb -> MB", result["batch_rejected"])
+        self.assertIn("unknown_endpoint: mB -> Transfer rate", result["batch_rejected"])
+        self.assertEqual(pdf_graph_batch(token, 1, {"nodes": [], "edges": []})["phase"], "done")
+        preview = pdf_store._dispatch_rpc("graph_run", {**self.params, "op": "status"})
+        self.assertEqual([n["name"] for n in preview["nodes"]], ["MB", "Mb"])
+        self.assertEqual([(e["source"], e["target"]) for e in preview["edges"]],
+                         [("Strasse", "Transfer rate"), ("MB", "Mb")])
+        request = dict(revision=3, run=preview["run"], nodes=preview["nodes"])
+        with self.assertRaisesRegex(pdf_store.PdfError, "reviewed preview"):
+            graph("accept_graph", **request, edges=[dict(preview["edges"][0], source="Straße")])
+        self.assertEqual(graph("read")["edges"], [])
+        saved = graph("accept_graph", **request, edges=preview["edges"])
+        names = {n["id"]: n["name"] for n in saved["nodes"]}
+        self.assertEqual([(names[e["source"]], names[e["target"]]) for e in saved["edges"]],
+                         [("Strasse", "Transfer rate"), ("MB", "Mb")])
+
+    def test_legacy_staged_name_matching_requires_regeneration(self):
+        from mcp_server import pdf_graph_batch
+
+        started = self.index("start", first=1, last=1)
+        self.index("advance", **started["job"])
+        token = self.graph_start(self.index("status"), use_scope=True)["token"]
+        with contextlib.closing(pdf_store._open_rw()) as conn, conn:
+            row = conn.execute("SELECT run,payload FROM graph_runs WHERE doc_id=? AND fp=?",
+                               tuple(self.params.values())).fetchone()
+            legacy = json.loads(row["payload"])
+            legacy.pop("name_identity")
+            conn.execute("UPDATE graph_runs SET payload=? WHERE run=?", (json.dumps(legacy), row["run"]))
+        status = pdf_store._dispatch_rpc("graph_run", {**self.params, "op": "status"})
+        self.assertTrue(status["stale"])
+        self.assertNotIn("nodes", status)
+        with self.assertRaisesRegex(pdf_store.PdfError, "Discard this preview"):
+            pdf_graph_batch(token)
+        discarded = pdf_store._dispatch_rpc(
+            "graph_run", {**self.params, "op": "discard", "run": status["run"]})
+        self.assertEqual(discarded["phase"], "idle")
+        self.assertEqual(pdf_graph_batch(self.graph_start(self.index("status"))["token"])["phase"], "extract")
 
     def test_manual_ocr_cannot_enlarge_previously_displayed_graph_scope(self):
         started = self.index("start", first=1, last=1)

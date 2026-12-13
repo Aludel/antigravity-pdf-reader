@@ -57,6 +57,10 @@ class PdfError(Exception):
     """User-facing error (message is shown to the agent or UI)."""
 
 
+class DuplicateAnnotation(PdfError):
+    """A generated annotation ID may be retried; other write failures cannot."""
+
+
 def _local_iso() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -719,6 +723,14 @@ def tray_sig_ro(conn: sqlite3.Connection, doc_id: str) -> str:
     return f"db:{int(row['tray_version_seq'] or 0)}"
 
 
+def require_tray_edition(conn: sqlite3.Connection, doc_id: str, expected_fp: str | None) -> None:
+    # Call inside the transaction that reads or modifies the tray.
+    if expected_fp is not None:
+        row = conn.execute("SELECT fp FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        if not row or row["fp"] != expected_fp:
+            raise PdfError("PDF changed. Reopen the book before using the tray.")
+
+
 def list_tray_ro(conn: sqlite3.Connection, doc_id: str, selected_only: bool = False) -> list[dict[str, Any]]:
     if not any(row[1] == "source_fp" for row in conn.execute("PRAGMA table_info(capture_tray)")):
         return []
@@ -1028,7 +1040,7 @@ def _insert_annotation_tx(conn: sqlite3.Connection, doc_id: str, item: dict[str,
             _annotation_params(doc_id, item, now=now),
         )
     except sqlite3.IntegrityError as exc:
-        raise PdfError(f"Annotation already exists: {item['id']}") from exc
+        raise DuplicateAnnotation(f"Annotation already exists: {item['id']}") from exc
 
 
 def _legacy_file_sig(path: Path) -> str:
@@ -1363,23 +1375,31 @@ def save_items_rw(conn: sqlite3.Connection, doc_id: str, items: list[dict[str, A
         raise
 
 
-def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> int:
+def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any], *,
+                         check_file=None, publish_capture=None, rollback_capture=None) -> int:
     """Insert a new annotation row atomically, rejecting duplicate `(doc_id, id)`."""
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if item.get("source_fp"):
-            current = conn.execute("SELECT fp FROM documents WHERE id=?", (doc_id,)).fetchone()
-            if not current or current[0] != item["source_fp"]:
+        source_fp = item.get("source_fp")
+        if source_fp or check_file is not None:
+            current = conn.execute("SELECT fp,path FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if not current or (source_fp and current["fp"] != source_fp):
                 raise PdfError("Document changed before saving annotation.")
         _insert_annotation_tx(conn, doc_id, item, now=now)
         ver = _bump_items_version_tx(conn, doc_id)
         _bump_lib_version_tx(conn)
+        if check_file is not None:
+            check_file(current["path"])
+        if publish_capture is not None:
+            publish_capture()
         conn.execute("COMMIT")
         return ver
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
+            if rollback_capture is not None:
+                rollback_capture()
         raise
 
 
@@ -1548,9 +1568,11 @@ def tray_update_rw(
     selected: bool | None = None,
     sort_order: int | None = None,
     expected_sig: str | None = None,
+    expected_fp: str | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        require_tray_edition(conn, doc_id, expected_fp)
         if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
             raise PdfError("The tray changed. Review the current selection before updating.")
         row = conn.execute(
@@ -1577,7 +1599,7 @@ def tray_update_rw(
 
 
 def tray_remove_rw(
-    conn: sqlite3.Connection, doc_id: str, item_id: str, expected_sig: str,
+    conn: sqlite3.Connection, doc_id: str, item_id: str, expected_sig: str, expected_fp: str | None = None,
 ) -> tuple[bool, list[dict[str, Any]], str]:
     if not isinstance(expected_sig, str) or not re.fullmatch(r"db:[0-9]+", expected_sig):
         raise PdfError("A tray version is required. Refresh the tray before removing.")
@@ -1585,6 +1607,7 @@ def tray_remove_rw(
         raise PdfError("Missing tray item ID")
     conn.execute("BEGIN IMMEDIATE")
     try:
+        require_tray_edition(conn, doc_id, expected_fp)
         sig = tray_sig_ro(conn, doc_id)
         if sig != expected_sig:
             # A lost response can be retried after another window adds items.
@@ -1615,9 +1638,11 @@ def tray_remove_rw(
 
 def tray_clear_rw(
     conn: sqlite3.Connection, doc_id: str, only_selected: bool = False, expected_sig: str | None = None,
+    expected_fp: str | None = None,
 ) -> tuple[int, list[dict[str, Any]], str]:
     conn.execute("BEGIN IMMEDIATE")
     try:
+        require_tray_edition(conn, doc_id, expected_fp)
         if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
             raise PdfError("The tray changed. Review the current selection before clearing.")
         if only_selected:
@@ -1651,6 +1676,7 @@ def ai_task_create_rw(
     lease_seconds: int | None = None,
     expires_in_seconds: int | None = None,
     expected_source_fp: str | None = None,
+    expected_tray_sig: str | None = None,
 ) -> dict[str, Any]:
     now = str(task.get("created_at") or _local_iso())
     doc_id = str(task["doc_id"])
@@ -1665,6 +1691,10 @@ def ai_task_create_rw(
         current_fp = str(doc_row["fp"] or "")
         if expected_source_fp is not None and current_fp != str(expected_source_fp):
             raise PdfError("Document changed while creating AI task; please retry.")
+        # The reviewed tray snapshot may have changed while captures were read.
+        # Validate again under the same write lock as the task insertion.
+        if expected_tray_sig is not None and tray_sig_ro(conn, doc_id) != expected_tray_sig:
+            raise PdfError("The tray changed. Review the current selection before sharing.")
         _ensure_doc_key_tx(conn, doc_id)
         db_now = _db_epoch_now_tx(conn)
         lease_exp = (db_now + int(lease_seconds)) if lease_seconds is not None else task.get("lease_expires_at")
@@ -2044,35 +2074,8 @@ def notes_draft_stage_pending_rw(
     pending_text: str,
     pending_base_version: str,
 ) -> tuple[bool, dict[str, Any]]:
-    """Record the intended write in `notes_drafts` without advancing `draft_version`."""
-    now = _local_iso()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        _ensure_doc_key_tx(conn, doc_id)
-        cur = get_notes_draft_ro(conn, doc_id)
-        if int(cur["draft_version"]) != int(expected_draft_version):
-            conn.execute("COMMIT")
-            return False, cur
-        conn.execute(
-            """
-            INSERT INTO notes_drafts(
-                doc_id, draft_version, draft_text, base_my_notes_version, draft_path, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(doc_id) DO UPDATE SET
-                draft_text = excluded.draft_text,
-                base_my_notes_version = excluded.base_my_notes_version,
-                draft_path = excluded.draft_path,
-                updated_at = excluded.updated_at
-            """,
-            (doc_id, int(cur["draft_version"]), pending_text, str(pending_base_version or ""), "", now),
-        )
-        updated = get_notes_draft_ro(conn, doc_id)
-        conn.execute("COMMIT")
-        return True, updated
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
+    """Record the intended write and claim a new version before touching disk."""
+    return notes_draft_save_rw(conn, doc_id, expected_draft_version, pending_text, pending_base_version, "")
 
 
 def notes_draft_clear_rw(
@@ -2080,6 +2083,24 @@ def notes_draft_clear_rw(
     doc_id: str,
     expected_draft_version: int,
     new_base_version: str,
+    *,
+    finish_staged: bool = False,
 ) -> tuple[bool, dict[str, Any]]:
-    """Conditionally clear `draft_text` while keeping `draft_version` monotonically increasing."""
-    return notes_draft_save_rw(conn, doc_id, expected_draft_version, None, new_base_version, "")
+    """Clear a reviewed draft, or acknowledge an already-versioned first save."""
+    if not finish_staged:
+        return notes_draft_save_rw(conn, doc_id, expected_draft_version, None, new_base_version, "")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        finished = conn.execute(
+            """UPDATE notes_drafts SET draft_text=NULL, updated_at=?
+               WHERE doc_id=? AND draft_version=? AND base_my_notes_version=?
+                 AND draft_path='' AND draft_text IS NOT NULL""",
+            (_local_iso(), doc_id, expected_draft_version, new_base_version),
+        ).rowcount == 1
+        row = get_notes_draft_ro(conn, doc_id)
+        conn.execute("COMMIT")
+        return finished, row
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise

@@ -54,17 +54,17 @@ export async function fetchCaptureObjectUrl(imageRel) {
 }
 
 export const trayApi = {
-  list: (doc, selectedOnly = false) => apiPost('/api/tray/list', { doc, selected_only: selectedOnly }),
-  add: (doc, payload) => apiPost('/api/tray/add', { doc, ...payload }),
-  update: (doc, id, patch) => apiPost('/api/tray/update', { doc, id, ...patch }),
-  remove: (doc, id, expectedSig) => apiPost('/api/tray/remove', { doc, id, expected_sig: expectedSig }),
-  clear: (doc, onlySelected, expectedSig) => apiPost('/api/tray/clear', {
-    doc, only_selected: onlySelected, expected_sig: expectedSig,
+  list: ({ id, fp }) => apiPost('/api/tray/list', { doc: id, fp }),
+  add: ({ id, fp }, payload) => apiPost('/api/tray/add', { ...payload, doc: id, fp }),
+  update: ({ id, fp }, itemId, patch) => apiPost('/api/tray/update', { ...patch, doc: id, fp, id: itemId }),
+  remove: ({ id, fp }, itemId, expectedSig) => apiPost('/api/tray/remove', {
+    doc: id, fp, id: itemId, expected_sig: expectedSig,
   }),
-  handoff: (doc, prompt, trayIds, fp, requestToken) => apiPost('/api/tray/handoff', {
-    doc, fp, request_token: requestToken,
-    prompt,
-    ...(Array.isArray(trayIds) ? { tray_ids: trayIds } : {}),
+  clear: ({ id, fp }, onlySelected, expectedSig) => apiPost('/api/tray/clear', {
+    doc: id, fp, only_selected: onlySelected, expected_sig: expectedSig,
+  }),
+  handoff: ({ id, fp }, prompt, trayIds, expectedSig, requestToken) => apiPost('/api/tray/handoff', {
+    doc: id, fp, expected_sig: expectedSig, request_token: requestToken, prompt, tray_ids: trayIds,
   }),
 };
 

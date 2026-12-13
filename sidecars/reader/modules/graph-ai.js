@@ -31,7 +31,6 @@ export async function deliverCard(chat, token, current, kind) {
   return deliverAgent(chat, instruction, current);
 }
 
-const key = name => name.trim().normalize('NFKC').toLowerCase();
 function linkKey(a, b, rel) {
   if (!directedRelation(rel) && a > b) [a, b] = [b, a];
   return JSON.stringify([a, b, rel]);
@@ -39,24 +38,25 @@ function linkKey(a, b, rel) {
 
 // Reconcile with the current graph, including concepts the reader added during the run.
 export function reconcile(data, job) {
-  const names = new Map(data.nodes.map(n => [key(n.name), n.name]));
+  // Identity is exact (e.g. MB and Mb), unlike search matching.
+  const names = new Set(data.nodes.map(n => n.name));
   const ids = new Map(data.nodes.map(n => [n.id, n.name]));
   const links = new Set(data.edges.map(e => linkKey(ids.get(e.source), ids.get(e.target), e.relation)));
-  const nodes = job.nodes.filter(n => !names.has(key(n.name)));
+  const nodes = job.nodes.filter(n => !names.has(n.name));
   const edges = [];
   for (const e of job.edges) {
-    const source = names.get(key(e.source)) || e.source;
-    const target = names.get(key(e.target)) || e.target;
+    const { source, target } = e;
     const id = linkKey(source, target, e.relation);
     if (source !== target && !links.has(id)) {
       links.add(id);
-      edges.push({ ...e, source, target });
+      edges.push(e);
     }
   }
   return { nodes, edges };
 }
 
-function review(job, container, { data, sync, change, jump, active, el, button }, discard) {
+function review(job, container, { data, change, jump, active, el, button }, discard) {
+  const reviewedRevision = data.revision;
   const { nodes, edges } = reconcile(data, job);
   const suppCount = nodes.filter(n => n.origin === 'supplement').length;
   const bookCount = nodes.length - suppCount;
@@ -66,8 +66,8 @@ function review(job, container, { data, sync, change, jump, active, el, button }
 
   const checked = new Map();
   const available = () => new Set([
-    ...data.nodes.map(n => key(n.name)),
-    ...nodes.filter(n => checked.get(n)?.checked).map(n => key(n.name)),
+    ...data.nodes.map(n => n.name),
+    ...nodes.filter(n => checked.get(n)?.checked).map(n => n.name),
   ]);
 
   if (nodes.length + edges.length > 0) {
@@ -151,32 +151,21 @@ function review(job, container, { data, sync, change, jump, active, el, button }
 
   if (!checked.size) { container.append(discard); return; }
 
-  const save = button(tr('Save selection', '保存所选图谱'), async () => {
+  const save = button(tr('Save selection', '保存所选图谱'), () => {
     if (!active()) return;
     const picked = item => checked.get(item).checked && !checked.get(item).disabled;
     const selected = nodes.filter(picked), chosen = edges.filter(picked);
     if (!selected.length && !chosen.length) return;
-    save.disabled = true;
-    try {
-      if (sync) {
-        const latest = await sync();
-        if (!active()) return;
-        const fresh = reconcile(latest, { nodes: selected, edges: chosen });
-        const payloadNodes = fresh.nodes.length || fresh.edges.length ? fresh.nodes : selected;
-        const payloadEdges = fresh.nodes.length || fresh.edges.length ? fresh.edges : chosen;
-        await change('accept_graph', { run: job.run, nodes: payloadNodes, edges: payloadEdges });
-      } else {
-        await change('accept_graph', { run: job.run, nodes: selected, edges: chosen });
-      }
-    } finally {
-      if (save.isConnected) save.disabled = false;
-    }
+    // The write synchronously locks the map. Do not fetch/rebase here: a
+    // newer revision may have replaced a reviewed card with the same name.
+    return change('accept_graph', { run: job.run, nodes: selected, edges: chosen },
+      save, { reviewedRevision });
   }, 'kg-accept-graph');
 
   function updateSelectionState() {
     const allowed = available();
     for (const edge of edges) {
-      checked.get(edge).disabled = !allowed.has(key(edge.source)) || !allowed.has(key(edge.target));
+      checked.get(edge).disabled = !allowed.has(edge.source) || !allowed.has(edge.target);
     }
     const count = [...checked.values()].filter(box => box.checked && !box.disabled).length;
     save.disabled = !count;
@@ -445,7 +434,6 @@ export function graphPanel(ctx) {
 
   panel.ontoggle = () => {
     if (!panel.open) {
-      stop = true;
       clearPoll();
       return;
     }

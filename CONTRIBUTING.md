@@ -89,6 +89,8 @@ export PDF_READER_RUN_DIR="$work/run"
 node sidecars/reader/main.mjs --standalone
 ~~~
 
+The runtime directory defaults to `$PDF_READER_NOTES_DIR/.pdfnotes/run`. Only share an explicit `PDF_READER_RUN_DIR` between reader and MCP processes for the **same** notes library. If you move a notes library and encounter a runtime ownership error, close all its readers and move only the old runtime directory aside, or set a new `PDF_READER_RUN_DIR`. Do not move or delete the library database or saved notes. Older checkouts' unscoped runtime files are not imported.
+
 Stop the server with Ctrl+C before continuing. For host testing, use the specific installation target in the README. Installing into all hosts is optional.
 
 ## Pre-PR Verification Checklist

@@ -1,5 +1,6 @@
 """Storage regressions exercised through reader RPCs and separate exported copies."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,114 @@ class TestStorageRegressions(unittest.TestCase):
         return pdf_store._dispatch_rpc("book_index", dict(
             doc=doc["id"], fp=doc["fp"], op=op, **fields,
         ))
+
+    def test_export_never_guesses_highlight_anchor_from_partial_or_repeated_quote(self):
+        path = self.root / "quote.pdf"
+        shared = [
+            "Shared heading with technical content and a common repeated prefix.",
+            "This second line is shared by both excerpts and intentionally similar.",
+            "Every reader needs a full quote to determine the right physical location.",
+        ]
+        correct = "Only the second passage concludes with the verified terminator."
+        repeated = "An ambiguous unique-looking label."
+        with pymupdf.open() as pdf:
+            page = pdf.new_page()
+            for start, suffix in [(70, "The first passage ends differently."), (330, correct)]:
+                for index, line in enumerate([*shared, suffix]):
+                    page.insert_text((40, start + 17 * index), line)
+            page.insert_text((40, 580), repeated)
+            page.insert_text((40, 630), repeated)
+            pdf.save(str(path))
+        doc = pdf_store.register_doc(str(path))
+        full = " ".join([*shared, correct])
+        for quote, body in [(full, "unique long excerpt"), (repeated, "repeated excerpt")]:
+            pdf_store.append_item(doc["id"], {
+                "kind": "highlight", "quote": quote, "comment": body, "page": 1,
+            })
+        dest = self.root / "annotated.pdf"
+        result = pdf_export.export_annotated_pdf(doc, str(dest))
+        self.assertEqual(result["exported_items"], 2)
+        with pymupdf.open(dest) as pdf:
+            page = pdf[0]
+            annotations = list(page.annots())
+            highlight, = [a for a in annotations if a.type[1] == "Highlight"]
+            self.assertIn("unique long excerpt", highlight.info["content"])
+            self.assertGreater(min(v[1] for v in highlight.vertices), 300)
+            self.assertGreater(max(v[1] for v in highlight.vertices), 380)
+            note, = [a for a in annotations if a.type[1] == "Text"]
+            self.assertIn(repeated, note.info["content"])
+            self.assertIn("repeated excerpt", note.info["content"])
+        self.assertEqual(result["unanchored_highlights"], 1)
+
+    def test_import_never_replaces_concurrently_created_filename(self):
+        source = self.setup_book(name="original")
+        incoming = Path(source["path"]).read_bytes()
+        original_link = os.link
+        for channel in ("base64", "temporary-file"):
+            with self.subTest(channel=channel):
+                chosen = pdf_store.IMPORT_DIR / (channel + ".pdf")
+                other = b"%PDF- competing writer's file must stay intact"
+                pdf_store.RUN_DIR.mkdir(parents=True, exist_ok=True)
+                temp = pdf_store.RUN_DIR / "completed-upload.pdf"
+                temp.write_bytes(incoming)
+                arguments = {"temp_path": str(temp)} if channel == "temporary-file" else {
+                    "data_base64": base64.b64encode(incoming).decode("ascii"),
+                }
+                inserted = False
+
+                def insert_during_publication(src, target, *args, **kwargs):
+                    nonlocal inserted
+                    if Path(target) == chosen and not inserted:
+                        inserted = True
+                        chosen.write_bytes(other)
+                    return original_link(src, target, *args, **kwargs)
+
+                with patch.object(pdf_store.os, "link", side_effect=insert_during_publication):
+                    result = pdf_store.save_upload(chosen.name, **arguments)
+                self.assertTrue(inserted)
+                self.assertEqual(chosen.read_bytes(), other)
+                self.assertNotEqual(Path(result["savedAs"]), chosen)
+                self.assertEqual(Path(result["savedAs"]).read_bytes(), incoming)
+                self.assertEqual(list(pdf_store.IMPORT_DIR.glob(".upload-*.tmp")), [])
+
+    def test_original_annotations_do_not_mix_editions_before_or_after_registration(self):
+        path = self.root / "sample.pdf"
+
+        def create_pdf(file, note):
+            with pymupdf.open() as pdf:
+                page = pdf.new_page()
+                page.insert_text((70, 100), note)
+                page.add_text_annot((90, 100), note)
+                pdf.save(str(file))
+
+        create_pdf(path, "First edition margin note")
+        a = pdf_store.register_doc(str(path))
+
+        def load(book):
+            return pdf_store._dispatch_rpc("read_native_annots", {"doc": book["id"], "fp": book["fp"]})
+
+        self.assertEqual([it["comment"] for it in load(a)["items"]], ["First edition margin note"])
+        replacement = self.root / "replacement.pdf"
+        create_pdf(replacement, "Second edition margin note")
+        replacement.replace(path)
+        self.assertEqual(load(a), {"document_changed": True, "items": []})
+        b = pdf_store.register_doc(str(path))
+        self.assertNotEqual(a["fp"], b["fp"])
+        self.assertEqual(load(a), {"document_changed": True, "items": []})
+        self.assertEqual([it["comment"] for it in load(b)["items"]], ["Second edition margin note"])
+
+    def test_agent_annotation_rejects_oversize_before_finalizing_and_allows_retry(self):
+        doc = self.setup_book()
+        task = pdf_store.ai_task_create(doc["id"], execution_mode="mcp", prompt="Explain the fixture")["task"]
+        limit = pdf_store.MAX_PAGE_NOTE_CHARS
+        with self.assertRaisesRegex(pdf_store.PdfError, f"exceeds {limit}"):
+            mcp_server.pdf_add_note(source_task_id=task["id"], comment="问" * (limit + 1))
+        self.assertEqual(pdf_store.load_items(doc["id"]), [])
+        allowed = mcp_server.pdf_add_note(source_task_id=task["id"], comment="问" * limit)
+        self.assertTrue(allowed["ok"])
+        note, = pdf_store.load_items(doc["id"])
+        self.assertEqual(len(note["comment"]), limit)
+        self.assertEqual(note["comment"], "问" * limit)
 
     def test_blank_ocr_is_retried_and_successful_cache_repairs_pending_mirror(self):
         doc = self.setup_book()

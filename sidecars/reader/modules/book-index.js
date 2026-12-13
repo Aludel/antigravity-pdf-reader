@@ -680,7 +680,8 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     function rowFor(hit) {
       const wrap = el('div', 'kg-result');
       const openCandidate = () => edit({}, hit);
-      const row = button('', node ? () => jump(hit) : openCandidate, 'kg-hit');
+      const skip = !node && skipped(hit);
+      const row = skip ? el('div', 'kg-hit') : button('', node ? () => jump(hit) : openCandidate, 'kg-hit');
       const label = (hit.name || roleName(hit.role)) + ' · p.' + hit.page + ' · ' + hit.source;
       row.append(el('strong', '', label), el('span', '', hit.quote));
       wrap.append(row);
@@ -691,7 +692,6 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
           btnRow.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
         }
       } else {
-        const skip = skipped(hit);
         if (!skip) btnRow.append(button(tr('+ New card', '＋ 新建卡片'), openCandidate, 'kg-quick-add'));
         btnRow.append(
           button(tr('Source', '原文'), () => jump(hit)),

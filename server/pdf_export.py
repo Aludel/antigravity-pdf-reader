@@ -46,13 +46,18 @@ def _selected(items: list[dict], opts: dict, fp: str):
         yield item, ai
 
 
-def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[tuple[dict, bool]], list[int]]:
+def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[tuple[dict, bool]], list[int], int]:
     offsets = {}
     exported: list[tuple[dict, bool]] = []
     skipped_pages: list[int] = []
+    unanchored_highlights = 0
+    current_page_number, page, text_page, page_text = 0, None, None, ""
     for item, ai in selected:
         pno = int(item.get("page") or 1)
-        page = pdf[pno - 1]
+        if pno != current_page_number:
+            # PyMuPDF TextPage belongs to the exact Page object, not merely
+            # the same page number. Keep both together while writing a page.
+            current_page_number, page, text_page, page_text = pno, pdf[pno - 1], None, ""
         w, h = page.rect.width, page.rect.height
         # Reader rectangles use the displayed page. PyMuPDF writes in unrotated coordinates.
         rects = [
@@ -64,8 +69,20 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[t
         body = str(item.get("comment") or "").strip()
         rgb = pdf_layout.PALETTE_RGB.get(item.get("color"), pdf_layout.PALETTE_RGB["yellow"])
         title = "AI" if ai else "PDF Reader"
-        if kind == "highlight" and not rects and quote:
-            rects = page.search_for(quote[:180]) or page.search_for(quote[:60])
+        if kind == "highlight" and not rects:
+            # PyMuPDF returns a flat list of rectangles for all matches, not
+            # an occurrence per match. With no saved coordinates, use the
+            # complete quote only if the page's text makes it unambiguous.
+            if quote:
+                if text_page is None:
+                    text_page = page.get_textpage(flags=fz.TEXTFLAGS_SEARCH)
+                    page_text = pdf_store.one_line(text_page.extractText())
+                folded_page, folded_quote = page_text.casefold(), quote.casefold()
+                match = folded_page.find(folded_quote)
+                if quote in page_text and match >= 0 and folded_page.find(folded_quote, match + 1) == -1:
+                    rects = page.search_for(quote, textpage=text_page)
+            if not rects and (body or quote):
+                unanchored_highlights += 1
         if kind == "highlight" and rects:
             annot = page.add_highlight_annot(rects)
             annot.set_info(title=title, content=body)
@@ -105,7 +122,7 @@ def _add_annotations(pdf, fz, selected: list[tuple[dict, bool]]) -> tuple[list[t
             annot.set_colors(stroke=rgb)
             annot.update()
         exported.append((item, ai))
-    return exported, skipped_pages
+    return exported, skipped_pages, unanchored_highlights
 
 
 def _check_deadline(deadline_ms):
@@ -213,12 +230,12 @@ def export_annotated_pdf(doc: dict, output_path: str = "", options: dict | None 
             else:
                 skipped.append(page)
         fz = pdf_layout.get_pymupdf()
-        exported, unanchored_skipped = _add_annotations(pdf, fz, selected)
+        exported, unanchored_skipped, unanchored_highlights = _add_annotations(pdf, fz, selected)
         skipped.extend(unanchored_skipped)
         appendix = pdf_appendix.append_sections(
             pdf, fz, doc, text, exported if opts["include_summary"] else [], graph
         )
         path = _save_copy(pdf, dest, custom, check_publish)
     return {"path": str(path), "exported_items": len(exported), "book_notes_source": source,
-            "skipped_editions": skipped_editions,
+            "skipped_editions": skipped_editions, "unanchored_highlights": unanchored_highlights,
             "skipped_items": len(skipped), "skipped_pages": sorted(set(skipped)), **appendix}

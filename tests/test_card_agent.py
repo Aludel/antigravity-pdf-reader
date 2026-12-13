@@ -397,6 +397,45 @@ class TestCardAgent(unittest.TestCase):
             self.assertEqual(revised["budget"]["used"], 2)
             self.assertEqual(pdf_card_agent.batch(revised["token"])["answer"], changed)
 
+            pdf_card_agent.batch(revised["token"], 0, result)
+            assessment = self.mastery("read")["assessment"]
+            self.assertFalse(assessment["can_apply"], "The quoted answer reversed the meaning of MB and Mb")
+            self.assertEqual(assessment["result"]["criteria"]["application"]["status"], "unknown")
+
+            altered = {**result, "application": {**result["application"], "source_quote": "Mb means megabytes"}}
+            attempt = self.mastery("handoff", **{**self.question(), "answer": correct + " Convert before comparing."})
+            pdf_card_agent.batch(attempt["token"], 0, altered)
+            assessment = self.mastery("read")["assessment"]
+            self.assertFalse(assessment["can_apply"], "The source never defined Mb as megabytes")
+            self.assertEqual(assessment["result"]["criteria"]["application"]["status"], "unknown")
+
+    def test_mastery_preview_does_not_verify_case_changed_pdf_excerpt(self):
+        text = "MB means megabytes. Mb means megabits."
+        with self.extra_book("data-units", text):
+            self.rpc("knowledge", "edit", revision=1, id=self.node, name="Data units",
+                     page=1, quote="Mb means megabytes")
+            self.mastery("settings", enabled=True, auto_mark=False)
+            self.assertEqual(self.mastery("read")["preview"]["sources"], [])
+            self.rpc("knowledge", "edit", revision=2, id=self.node, name="Data units",
+                     page=1, quote="MB means\nmegabytes")
+            self.assertEqual(self.mastery("read")["preview"]["sources"],
+                             [{"id": "source_1", "page": 1, "text": "MB means megabytes"}])
+
+    def test_old_unconfirmed_rubric_result_must_be_reviewed_again(self):
+        import pdf_mastery
+
+        with patch.object(pdf_mastery, "RUBRIC_VERSION", pdf_mastery.RUBRIC_VERSION - 1):
+            started = self.mastery("handoff", **self.question())
+            pdf_card_agent.batch(started["token"], 0, strong_rubric())
+            self.assertTrue(self.mastery("read")["assessment"]["can_apply"])
+        stale = self.mastery("read", attempt=started["request"])["assessment"]
+        self.assertEqual(stale["status"], "stale")
+        self.assertFalse(stale["can_apply"])
+        with self.assertRaisesRegex(pdf_db.PdfError, "can no longer advance"):
+            self.mastery("apply", attempt=started["request"])
+        self.assertEqual(self.rpc("knowledge", "read")["nodes"][0]["stage"], 0)
+        self.assertIn("token", self.mastery("handoff", **self.question()))
+
     def test_simultaneous_suggestions_do_not_form_a_prerequisite_cycle(self):
         text = "Topic A is needed before Topic B. Topic B is needed before Topic X. Topic X is needed before Topic A."
         with self.extra_book("prerequisite-practice", text):

@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -90,6 +90,7 @@ test('overlapping final retries and lost acknowledgements commit the same PDF on
 
 async function checkCaptureEnvelopes(url, headers, { id: doc, fp }, notesDir, runDir) {
   const MiB = 1024 * 1024;
+  const { gateway_protocol: protocol } = await (await fetch(url + '/healthz')).json();
   // Keep saved PNGs at the store's 12 MiB limit. Legal whitespace in the
   // envelope pushes those requests over the old blanket 20 MiB HTTP cap.
   for (const path of ['/api/state', '/api/annot/upsert', '/api/tray/add']) {
@@ -106,7 +107,7 @@ async function checkCaptureEnvelopes(url, headers, { id: doc, fp }, notesDir, ru
     assert.equal(res.status, 200, path);
     const out = await res.json();
     assert.ok(out.ok, out.error);
-    const saved = path === '/api/state' ? join(runDir, 'context_capture.png')
+    const saved = path === '/api/state' ? join(runDir, `context_capture-v${protocol}.png`)
       : join(notesDir, out.item.image || out.item.image_rel);
     assert.ok(readFileSync(saved).equals(png), path);
   }
@@ -335,7 +336,7 @@ test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test',
     );
     assert.equal(res.status, 0, `standalone --self-test failed: ${res.stderr}`);
     assert.match(res.stdout, /standalone reader listening on http:\/\/127\.0\.0\.1:/);
-    assert.deepEqual(readdirSync(run).sort(), [live, unrelated].sort());
+    assert.deepEqual(readdirSync(run).sort(), [live, unrelated, 'library-scope'].sort());
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -560,30 +561,38 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.equal(trayItem.quote, 'Scaled dot-product attention');
 
     const trayUpdRes = await httpRequest(port, '/api/tray/update', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       id: trayItem.id,
       selected: true,
       expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.equal(trayUpdRes.status, 200, trayUpdRes.body);
+    const trayUpd = JSON.parse(trayUpdRes.body);
+    assert.equal(trayUpd.ok, true, trayUpdRes.body);
     const stale = await httpRequest(port, '/api/tray/update', headers, {
-      doc: doc.id, id: trayItem.id, selected: false, expected_sig: JSON.parse(trayAddRes.body).sig,
+      doc: doc.id, fp: doc.fp, id: trayItem.id, selected: false, expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.match(stale.body, /tray changed/);
     const staleRemove = await httpRequest(port, '/api/tray/remove', headers, {
-      doc: doc.id, id: trayItem.id, expected_sig: JSON.parse(trayAddRes.body).sig,
+      doc: doc.id, fp: doc.fp, id: trayItem.id, expected_sig: JSON.parse(trayAddRes.body).sig,
     });
     assert.match(staleRemove.body, /tray changed/);
     const unsignedRemove = await httpRequest(port, '/api/tray/remove', headers, {
-      doc: doc.id, id: trayItem.id,
+      doc: doc.id, fp: doc.fp, id: trayItem.id,
     });
     assert.equal(JSON.parse(unsignedRemove.body).ok, false);
     assert.match(unsignedRemove.body, /tray version is required/);
 
-    const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
-      doc: doc.id, fp: doc.fp,
-      prompt: 'Explain attention',
+    const handoff = { doc: doc.id, fp: doc.fp, prompt: 'Explain attention',
+      expected_sig: trayUpd.sig, tray_ids: [trayItem.id] };
+    const staleHandoff = await httpRequest(port, '/api/tray/handoff', headers, {
+      ...handoff, expected_sig: JSON.parse(trayAddRes.body).sig,
     });
+    assert.equal(JSON.parse(staleHandoff.body).ok, false);
+    assert.match(staleHandoff.body, /tray changed/);
+    const unreviewed = await httpRequest(port, '/api/tray/handoff', headers, { ...handoff, tray_ids: [] });
+    assert.equal(JSON.parse(unreviewed.body).ok, false);
+    const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, handoff);
     assert.equal(handoffRes.status, 200, handoffRes.body);
     const handoffData = JSON.parse(handoffRes.body);
     assert.ok(handoffData.handoff_id && handoffData.handoff_id.startsWith('ho_'));
@@ -631,8 +640,11 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.equal(aiCancelData.ok, true);
     assert.equal(aiCancelData.task.status, 'cancelled');
 
-    const trayClearRes = await httpRequest(port, '/api/tray/clear', headers, { doc: doc.id });
+    const trayClearRes = await httpRequest(port, '/api/tray/clear', headers, {
+      doc: doc.id, fp: doc.fp, expected_sig: trayUpd.sig,
+    });
     assert.equal(trayClearRes.status, 200, trayClearRes.body);
+    assert.equal(JSON.parse(trayClearRes.body).removed, 1);
 
     const myReadRes = await httpRequest(port, '/api/notes/my/read', headers, { doc: doc.id });
     assert.equal(myReadRes.status, 200, myReadRes.body);
@@ -731,7 +743,7 @@ test('a configured provider stays idle; a frozen crop can only be answered throu
   }
   const { doc } = await post('/api/open', { path: pdf });
   const book = { doc: doc.id, fp: doc.fp };
-  const state = { doc: doc.id, page: 1, tray_prompt: 'Separate draft for chat' };
+  const state = { doc: doc.id, page: 1, tray_prompt: 'Separate draft for chat', tray_prompt_fp: doc.fp };
   const prior = await post('/api/annotation-mode', {});
   const grant = await post('/api/annotation-mode', { enabled: true, expected: prior.revision });
   const oldState = { ...state, cid: 'old-chat', auto_annotate: true, annotation_mode: grant.revision,
@@ -747,7 +759,8 @@ test('a configured provider stays idle; a frozen crop can only be answered throu
   assert.equal((await post('/api/ai/annotate', { ...book, auto_annotate: true,
     annotation_session: active.annotation_session, cid: 'old-chat' })).ok, false);
   await post('/api/state', state);
-  assert.equal(JSON.parse(readFileSync(join(runDir, 'state.json'), 'utf8')).question_flows, 2);
+  const { gateway_protocol: protocol } = await (await fetch(url + '/healthz')).json();
+  assert.equal(JSON.parse(readFileSync(join(runDir, `state-v${protocol}.json`), 'utf8')).question_flows, 2);
   const tray = await post('/api/tray/add', { ...book, kind: 'selection', page: 1, quote: 'Draft tray excerpt' });
   assert.equal(tray.ok, true);
   const cfg = await post('/api/ai/config', {});
@@ -808,6 +821,31 @@ assert mcp_server.pdf_add_note(source_task_id=tid, comment='Duplicate')['already
   assert.equal(snapshot.items.length, 1);
   assert.equal(snapshot.items[0].page, 2);
   assert.equal(snapshot.items[0].comment, 'A complete answer');
+
+  // Replacing a file at the same path changes its edition, not its book ID.
+  const replacement = join(root, 'new-edition.pdf');
+  const makeReplacement = spawnSync(py, ['-c',
+    'import sys,pymupdf; d=pymupdf.open(); d.new_page().insert_text((48,48), "Chapter 2"); d.save(sys.argv[1])',
+    replacement], { encoding: 'utf8', timeout: 8000 });
+  assert.equal(makeReplacement.status, 0, makeReplacement.stderr);
+  renameSync(replacement, pdf);
+  const { doc: second } = await post('/api/open', { path: pdf });
+  assert.equal(second.id, book.doc);
+  assert.notEqual(second.fp, book.fp);
+  const newBook = { doc: second.id, fp: second.fp };
+  const added = await post('/api/tray/add', { ...newBook, kind: 'selection', page: 1, quote: 'Second edition excerpt' });
+  assert.equal(added.ok, true, added.error);
+  const clear = await post('/api/tray/clear', { ...book, expected_sig: added.sig });
+  assert.equal(clear.ok, false);
+  assert.match(clear.error, /PDF changed/);
+  const oldList = await post('/api/tray/list', book);
+  assert.equal(oldList.ok, false);
+  assert.equal('items' in oldList, false);
+  const oldPoll = await post('/api/poll', { doc: book.doc, tray_fp: book.fp });
+  assert.equal('traySig' in oldPoll || 'tray' in oldPoll, false);
+  assert.deepEqual(await post('/api/tray/list', newBook), {
+    ok: true, items: [added.item], sig: added.sig, tray_prompt: '',
+  });
   assert.deepEqual(sent, []);
 });
 
@@ -860,6 +898,26 @@ test('agent submission refuses stale direct config and reuses a retry key on amb
   assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
 });
 
+test('host delivery timeout does not retry or accept a late acknowledgement', async () => {
+  const { sendQuestionToChat } = await import('../sidecars/reader/modules/question-delivery.js');
+  let accept;
+  let calls = 0;
+  const agent = { sendMessage(text, id) {
+    assert.equal(this, agent);
+    assert.equal(text, 'test question');
+    assert.equal(id, 'local-test');
+    calls++;
+    return new Promise(resolve => { accept = resolve; });
+  } };
+  const chat = { agent, id: 'local-test', send: agent.sendMessage };
+  assert.equal(await sendQuestionToChat(chat, 'test question', 5), false);
+  accept();
+  await Promise.resolve();
+  assert.equal(calls, 1);
+  assert.equal(await sendQuestionToChat({ ...chat, send: () => undefined }, 'test question'), true);
+  assert.equal(await sendQuestionToChat({ ...chat, send: () => Promise.reject(new Error('offline')) }, 'test question'), false);
+});
+
 test('late tray polls cannot undo a selection or resurrect removed items', async () => {
   const { M1State, setDoc, setTray } = await import('../sidecars/reader/modules/state.js');
   setDoc({ id: 'window-a' });
@@ -871,6 +929,88 @@ test('late tray polls cannot undo a selection or resurrect removed items', async
   assert.deepEqual(M1State.trayItems, []);
   setDoc({ id: 'window-b' });
   assert.equal(setTray([{ id: 'two' }], 'db:1'), true);
+});
+
+test('stale tray response still restores the saved prompt without reverting materials', async (t) => {
+  const { M1State, setDoc, setTray } = await import('../sidecars/reader/modules/state.js');
+  const { trayApi } = await import('../sidecars/reader/modules/api.js');
+  const { getTrayDraftState, refreshTray } = await import('../sidecars/reader/modules/tray.js');
+  const book = { id: 'reopened', fp: 'current-edition' };
+  const pending = [];
+  t.mock.method(trayApi, 'list', () => new Promise(resolve => pending.push(resolve)));
+  globalThis.document = { getElementById: () => null };
+  t.after(() => { delete globalThis.document; });
+
+  setDoc(book);
+  const initial = refreshTray(book);
+  assert.deepEqual(getTrayDraftState(), {});
+  const materials = [{ id: 'newly-added', selected: true }];
+  setTray(materials, 'db:2');
+  pending[0]({ items: [], sig: 'db:1', tray_prompt: 'Previously saved draft' });
+  assert.equal(await initial, true);
+  assert.deepEqual(M1State.trayItems, materials);
+  assert.equal(M1State.traySig, 'db:2');
+  assert.deepEqual(getTrayDraftState(), {
+    tray_prompt: 'Previously saved draft',
+    tray_prompt_fp: book.fp,
+  });
+
+  // Item revisions do not order drafts, and a later read must not initialize twice.
+  const subsequent = refreshTray(book);
+  pending[1]({ items: materials, sig: 'db:2', tray_prompt: 'Older draft copy' });
+  assert.equal(await subsequent, true);
+  assert.equal(M1State.trayPrompt, 'Previously saved draft');
+});
+
+test('pending tray reads cannot replace a local edit or an intentional empty prompt', async (t) => {
+  const { setDoc, setTrayPrompt } = await import('../sidecars/reader/modules/state.js');
+  const { trayApi } = await import('../sidecars/reader/modules/api.js');
+  const { getTrayDraftState, refreshTray } = await import('../sidecars/reader/modules/tray.js');
+  globalThis.document = { getElementById: () => null };
+  t.after(() => { delete globalThis.document; });
+  let resolve;
+  t.mock.method(trayApi, 'list', () => new Promise(done => { resolve = done; }));
+
+  for (const [fp, text] of [['edition-with-edit', 'Newer local draft'], ['edition-with-empty', '']]) {
+    const book = { id: 'edited-book', fp };
+    setDoc(book);
+    const initial = refreshTray(book);
+    setTrayPrompt(text);
+    resolve({ items: [], sig: 'db:1', tray_prompt: 'A previous draft' });
+    assert.equal(await initial, true);
+    assert.deepEqual(getTrayDraftState(), { tray_prompt: text, tray_prompt_fp: fp });
+  }
+});
+
+test('tray refresh shares an in-flight request only within the same open edition', async (t) => {
+  const { M1State, setDoc } = await import('../sidecars/reader/modules/state.js');
+  const { trayApi } = await import('../sidecars/reader/modules/api.js');
+  const { refreshTray } = await import('../sidecars/reader/modules/tray.js');
+  const old = { id: 'book', fp: 'old' };
+  const revised = { id: 'book', fp: 'new' };
+  const pending = [];
+  const mock = t.mock.method(trayApi, 'list', doc => new Promise(resolve => pending.push({ fp: doc.fp, resolve })));
+  globalThis.document = { getElementById: () => null };
+  t.after(() => { delete globalThis.document; });
+  setDoc(old);
+  const first = refreshTray(old);
+  const repeat = refreshTray(old);
+  assert.equal(mock.mock.callCount(), 1);
+  setDoc(revised);
+  const second = refreshTray(revised);
+  assert.equal(mock.mock.callCount(), 2);
+  const afterWrite = refreshTray(revised, { afterWrite: true });
+  assert.equal(mock.mock.callCount(), 3);
+  assert.deepEqual(pending.map(it => it.fp), ['old', 'new', 'new']);
+  pending[1].resolve({ items: [{ id: 'before-write' }], sig: 'db:2', tray_prompt: 'Superseded prompt' });
+  assert.equal(await second, false);
+  assert.equal(M1State.trayPrompt, '');
+  pending[2].resolve({ items: [{ id: 'current' }], sig: 'db:3', tray_prompt: 'New edition prompt' });
+  assert.equal(await afterWrite, true);
+  pending[0].resolve({ items: [{ id: 'obsolete' }], sig: 'db:9', tray_prompt: 'Discarded edition prompt' });
+  assert.deepEqual(await Promise.all([first, repeat]), [false, false]);
+  assert.deepEqual(M1State.trayItems, [{ id: 'current' }]);
+  assert.equal(M1State.trayPrompt, 'New edition prompt');
 });
 
 test('a completed MCP replay never copies a stale instruction or restarts polling', async (t) => {

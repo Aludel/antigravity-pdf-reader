@@ -3,15 +3,10 @@
 import json
 import secrets
 import sqlite3
-import unicodedata
 
 import pdf_db
 import pdf_relations
 from pdf_db import PdfError
-
-
-def _norm_key(name: str) -> str:
-    return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
 def _text(data: dict, key: str, limit: int) -> str:
@@ -28,7 +23,7 @@ def _accept_graph(conn, scope, data):
     nodes, edges = data.get("nodes"), data.get("edges")
     if not isinstance(nodes, list) or not isinstance(edges, list) or not 0 < len(nodes) + len(edges) <= 3000:
         raise PdfError("Invalid graph batch (1–3000 entries).")
-    ids = {_norm_key(r["name"]): r["id"] for r in conn.execute(
+    ids = {r["name"]: r["id"] for r in conn.execute(
         "SELECT id,name FROM knowledge_nodes WHERE doc_id=? AND fp=?", scope)}
     selected = None
 
@@ -52,31 +47,30 @@ def _accept_graph(conn, scope, data):
         origin = item.get("origin", "concept")
         if not name or origin not in ("concept", "method", "author", "supplement"):
             raise PdfError("Invalid concept.")
-        nk = _norm_key(name)
         if origin == "supplement":
             summary = _text(item, "summary", 1000)
             if not summary:
                 raise PdfError("Provide the supplement text or source.")
-            if nk in ids:
-                selected = selected or ids[nk]
+            if name in ids:
+                selected = selected or ids[name]
                 continue
-            ids[nk] = _mutate(conn, scope, dict(
+            ids[name] = _mutate(conn, scope, dict(
                 op="add", name=name, origin="supplement", page=0, quote="",
                 summary=summary, aliases=_text(item, "aliases", 500),
             ))
-            selected = selected or ids[nk]
+            selected = selected or ids[name]
             continue
         page, quote = evidence(item)
-        if nk in ids:
-            selected = selected or ids[nk]
+        if name in ids:
+            selected = selected or ids[name]
             continue
-        ids[nk] = _mutate(conn, scope, dict(op="add", name=name, origin=origin, page=page, quote=quote,
+        ids[name] = _mutate(conn, scope, dict(op="add", name=name, origin=origin, page=page, quote=quote,
                                             summary=_text(item, "summary", 1000), aliases=_text(item, "aliases", 500)))
-        selected = selected or ids[nk]
+        selected = selected or ids[name]
     for edge in edges:
         page, quote = evidence(edge)
-        src = ids.get(_norm_key(_text(edge, "source", 100)))
-        dst = ids.get(_norm_key(_text(edge, "target", 100)))
+        src = ids.get(_text(edge, "source", 100))
+        dst = ids.get(_text(edge, "target", 100))
         relation = _text(edge, "relation", 16)
         reason = _text(edge, "reason", 200)
         if not src or not dst or src == dst or not reason:
@@ -97,6 +91,25 @@ def _accept_graph(conn, scope, data):
     return selected
 
 
+def _reviewed_selection(job, data):
+    """Resolve the exact names the reader approved without reinterpreting spelling."""
+    selected = {}
+    for group, fields in (("nodes", ("name",)), ("edges", ("source", "target", "relation"))):
+        offered = {tuple(item[field] for field in fields): item for item in job[group]}
+        picks = data.get(group)
+        if not isinstance(picks, list) or len(picks) > 3000:
+            raise PdfError("Invalid graph selection.")
+        selected[group] = []
+        for item in picks:
+            if not isinstance(item, dict):
+                raise PdfError("Invalid graph selection.")
+            key = tuple(_text(item, field, 100) for field in fields)
+            if key not in offered:
+                raise PdfError("Selection no longer matches the reviewed preview. Refresh and review again.")
+            selected[group].append(offered.pop(key))
+    return selected
+
+
 def _mutate(conn, scope, data):
     op = data["op"]
     node = _text(data, "id", 64)
@@ -108,6 +121,7 @@ def _mutate(conn, scope, data):
             if not row or (job := json.loads(row["payload"]))["phase"] != "done":
                 raise PdfError("Graph generation changed. Refresh the preview.")
             pdf_graph._check(conn, scope, job)
+            data = _reviewed_selection(job, data)
             conn.execute("DELETE FROM graph_runs WHERE doc_id=? AND fp=?", scope)
         return _accept_graph(conn, scope, data)
     if op in ("skip", "restore"):

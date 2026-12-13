@@ -54,6 +54,11 @@ from pdf_db import PdfError
 LOG_CATEGORIES = ("insight", "confusion", "decision", "question", "progress", "session")
 WRITE_TARGETS = ("log", "session", "brief", "init")
 BRIEF_TEMPLATE_MARKER = "<!-- pdf-reader:brief-template -->"
+BRIEF_OVERVIEW_HEADING = "Overview & Reading Plan"
+BRIEF_OVERVIEW_PLACEHOLDER = "*(Not initialized yet — run `pdf-init` or ask your Agent to summarize the book structure here.)*"
+_BRIEF_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_BRIEF_ATX_RE = re.compile(r"^(#{1,6})(?:[ \t]+(.*)|$)")
+_BRIEF_SETEXT_RE = re.compile(r"^(=+|-+)[ \t]*$")
 ENTRY_MARKER_PREFIX = "<!-- pdf-reader:entry "
 MAX_TITLE_CHARS = 160
 MAX_CONTENT_CHARS = 16000
@@ -354,7 +359,6 @@ def _resolve_session_file_ro(pdir: Path, filename: str) -> Path:
         or len(name) > 160
         or "/" in name
         or "\\" in name
-        or ".." in name
         or name.startswith(".")
         or not name.lower().endswith(".md")
     ):
@@ -730,9 +734,9 @@ def render_brief_template(doc: dict[str, Any]) -> str:
         "> Structured overview of this PDF (roadmap, prerequisites, terminology, and key takeaways).\n"
         "> Populated progressively during `pdf-init` or via `pdf_memory_write(target=\"brief\", ...)`.\n"
         "\n"
-        "## Overview & Reading Plan\n"
+        f"## {BRIEF_OVERVIEW_HEADING}\n"
         "\n"
-        "*(Not initialized yet — run `pdf-init` or ask your Agent to summarize the book structure here.)*\n"
+        f"{BRIEF_OVERVIEW_PLACEHOLDER}\n"
     )
 
 
@@ -1135,8 +1139,14 @@ def _apply_full_text(
         # the previous body cannot be proved, so retain it before replacing.
         title = (pending.get("result") or {}).get("title")
         if brief and not safe and title and max(version.st_mtime_ns, version.st_ctime_ns) < meta_file.stat().st_mtime_ns:
-            if (_upsert_brief_section(current, title, "", "") == _upsert_brief_section(target, title, "", "")
-                    and f"## {title}\n" in current and f"## {title}\n" in target):
+            try:
+                has_section = all(any(level == 2 and name == title for level, name, *_ in _brief_sections(text)[0])
+                                  for text in (current, target))
+                same_surroundings = has_section and (_upsert_brief_section(current, title, "", "")
+                                                     == _upsert_brief_section(target, title, "", ""))
+            except PdfError:
+                same_surroundings = False
+            if same_surroundings:
                 _save_recovery_draft(path.parent, {"target": "brief", "previous_brief": current})
                 safe = True
     if not safe:
@@ -1307,31 +1317,109 @@ def refresh_status_best_effort_by_id(
         )
 
 
+def _brief_headings(text: str) -> tuple[list[tuple[int, str, int, int]], bool]:
+    """Find candidate top-level headings and their spans, ignoring fenced code/comments.
+
+    Writes target column-zero headings only; indented headings could be nested
+    in a list. Treat them as boundaries instead of deleting unseen content.
+    """
+    headings: list[tuple[int, str, int, int]] = []
+    fence = ""
+    in_comment = False
+    previous = None
+    offset = 0
+    for line in text.split("\n"):
+        start = offset
+        offset += len(line) + 1
+        end = min(offset, len(text))
+        match = _BRIEF_FENCE_RE.fullmatch(line)
+        if fence:
+            if match and match[1].startswith(fence) and not match[2].strip(" \t"):
+                fence = ""
+            continue
+        if in_comment:
+            if "-->" in line:
+                in_comment = False
+            continue
+
+        heading_line = line.lstrip(" ")
+        indented = len(line) != len(heading_line)
+        if len(line) - len(heading_line) >= 4 or heading_line.startswith("\t"):
+            previous = None
+            continue
+        if heading_line.startswith("<!--"):
+            in_comment = "-->" not in heading_line
+            previous = None
+            continue
+        if match and (match[1][0] == "~" or "`" not in match[2]):
+            fence = match[1]
+            previous = None
+            continue
+        heading = _BRIEF_ATX_RE.fullmatch(heading_line)
+        if heading:
+            raw_title = heading[2] or ""
+            title = re.sub(r"(?:^|[ \t]+)#+[ \t]*$", "", raw_title).rstrip(" \t")
+            headings.append((len(heading[1]), "" if indented else title, start, end))
+            previous = None
+            continue
+        underline = _BRIEF_SETEXT_RE.fullmatch(heading_line)
+        if underline and previous is not None:
+            title, where = previous
+            headings.append((1 if underline[1][0] == "=" else 2, title if not indented else "", where, end))
+            previous = None
+            continue
+        # A Setext underline may end a multi-line paragraph. Track its first
+        # line to avoid swallowing that content when replacing the prior section.
+        if indented or not line.strip() or re.match(r"^(?:[<>]|[-+*][ \t]|[0-9]+[.)][ \t])", line):
+            previous = None
+        elif previous is None:
+            previous = (line.rstrip(" \t"), start)
+        else:
+            previous = ("", previous[1])
+    return headings, bool(fence or in_comment)
+
+
+def _brief_sections(text: str) -> tuple[list[tuple[int, str, int, int]], bool]:
+    headings, unclosed = _brief_headings(text)
+    return [heading for heading in headings if heading[0] <= 2], unclosed
+
+
 def _upsert_brief_section(existing: str, title: str, body: str, stamp: str) -> str:
-    is_template = existing.lstrip().startswith(BRIEF_TEMPLATE_MARKER)
+    is_template = existing.lstrip().startswith(BRIEF_TEMPLATE_MARKER + "\n")
     if is_template:
         idx = existing.find(BRIEF_TEMPLATE_MARKER)
         text = existing[idx + len(BRIEF_TEMPLATE_MARKER) :].lstrip("\n")
-        text = re.sub(
-            r"(?ms)^## Overview & Reading Plan[ \t]*\n\s*\*\(Not initialized yet[^\n]*\)\*\s*",
-            "",
-            text,
-        ).rstrip()
     else:
         text = existing
 
-    section_heading = f"## {title}"
-    new_block = f"{section_heading}\n\n_Updated: {stamp}_\n\n{body.strip()}\n"
+    sections, unclosed = _brief_sections(text)
+    _, unclosed_body = _brief_headings(body)
+    if unclosed or unclosed_body:
+        raise PdfError("Close the Markdown code fence or HTML comment before updating the book brief.")
 
-    pattern = re.compile(
-        r"(?ms)^## " + re.escape(title) + r"[ \t]*(?:\n.*?)?(?=^## |\Z)"
-    )
-    if pattern.search(text):
-        updated = pattern.sub(lambda _m: new_block + "\n", text, count=1).rstrip() + "\n"
-        return updated
+    if is_template:
+        for i, (level, name, start, heading_end) in enumerate(sections):
+            if level != 2 or name != BRIEF_OVERVIEW_HEADING:
+                continue
+            end = sections[i + 1][2] if i + 1 < len(sections) else len(text)
+            if text[heading_end:end].strip() == BRIEF_OVERVIEW_PLACEHOLDER:
+                text = text[:start] + text[end:]
+                sections, _ = _brief_sections(text)
+                break
+
+    matches = [i for i, (level, name, *_) in enumerate(sections) if level == 2 and name == title]
+    if len(matches) > 1:
+        raise PdfError("Book brief has more than one section with that title. Give them distinct headings before updating.")
+    new_block = f"## {title}\n\n_Updated: {stamp}_\n\n{body.strip()}\n"
+    if matches:
+        i = matches[0]
+        start = sections[i][2]
+        end = sections[i + 1][2] if i + 1 < len(sections) else len(text)
+        return text[:start] + new_block + ("\n" + text[end:] if end < len(text) else "")
     if not text.strip():
         return new_block
-    return text.rstrip() + "\n\n" + new_block
+    separator = "" if text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n"
+    return text + separator + new_block
 
 
 def _format_log_entry(

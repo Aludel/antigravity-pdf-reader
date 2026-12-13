@@ -1415,7 +1415,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   async function change(op, fields = {}, returnFocus = null, opts = {}) {
-    if (pendingOperation || !current()) return;
+    if (pendingOperation || !current() || (op === 'accept_graph' && draft)) return;
     pendingOperation = op;
     const oldMessage = actionStatus.textContent;
     const waiting = saveInFlight()
@@ -1436,7 +1436,8 @@ export async function openKnowledge(initialize = false) {
     for (const region of lockedRegions) region.inert = true;
     try {
       const res = await apiPost('/api/knowledge', {
-        ...fields, doc: doc.id, fp: doc.fp, revision: draft?.revision ?? data.revision, op, delta: true,
+        ...fields, doc: doc.id, fp: doc.fp,
+        revision: opts.reviewedRevision ?? draft?.revision ?? data.revision, op, delta: true,
       });
       if (!current()) return;
       if (res.revision < data.revision) return;

@@ -16,12 +16,6 @@ const { pdfjsLib, pdfjsViewer } = globalThis;
 
 const asset = (path) => new URL(path, location.href).href;
 pdfjsLib.GlobalWorkerOptions.workerSrc = globalThis.__pdfReaderWorkerUrl;
-try {
-  pdfjsLib.GlobalWorkerOptions.workerPort = new Worker(globalThis.__pdfReaderWorkerUrl, { type: 'module' });
-} catch (err) {
-  globalThis.__pdfReaderReport?.('warn', `module worker unavailable: ${err.message}`);
-}
-
 const DOC_OPTIONS = {
   cMapUrl: asset('/vendor/pdfjs/cmaps/'),
   cMapPacked: true,
@@ -60,6 +54,10 @@ const I18N = {
     emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
     dropLabel: '松开鼠标打开 PDF',
     opening: (n) => `正在打开 ${n}…`,
+    rangeReadFailed: '无法读取这份 PDF 的一部分。请重新打开 PDF 后继续阅读。',
+    rangeReadTimeout: '读取 PDF 数据超时。',
+    rangeReadShort: 'PDF 数据不完整。请确认文件未被移动或替换。',
+    rangeReopen: '重新打开 PDF',
     importing: (n) => `正在导入 ${n}…`,
     width: '适宽',
     pageFit: '整页',
@@ -229,6 +227,10 @@ const I18N = {
     emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
     dropLabel: 'Drop PDF to Open',
     opening: (n) => `Opening ${n}…`,
+    rangeReadFailed: 'Part of this PDF could not be read. Reopen the PDF to continue.',
+    rangeReadTimeout: 'Timed out reading PDF data.',
+    rangeReadShort: 'Incomplete PDF data. Check that the file has not moved or changed.',
+    rangeReopen: 'Reopen PDF',
     importing: (n) => `Importing ${n}…`,
     width: 'Width',
     pageFit: 'Page',
@@ -414,6 +416,7 @@ const S = {
   doc: null,
   pdf: null,
   loadedFp: null,
+  rangeFailed: false,
   items: [],
   nativeAnnots: [],
   sig: '',
@@ -433,12 +436,13 @@ const S = {
   navSeq: 0,
   loadToken: 0,
   initialPage: 1,
+  resumeOnly: false,
   outline: null,
   tocUsesPageGroups: false,
   library: [],
   typora: false,
   unanchorable: new Set(),
-  ocrChecked: new Set(),
+  ocrPages: new Map(),
   backStack: [],
   forwardStack: [],
 };
@@ -861,6 +865,7 @@ function applyI18n() {
   updateNavHistoryUI();
   if (drawerOpen()) renderDrawer();
   window.__pdfReaderM1?.onLangChanged?.(S.lang);
+  if (S.rangeFailed && !pendingOpen) showRangeFailure();
 }
 
 // ---------------------------------------------------------------------------
@@ -887,8 +892,8 @@ async function api(path, payload, options) {
   return data || {};
 }
 
-async function apiBytes(path, payload) {
-  const res = await post(path, payload);
+async function apiBytes(path, payload, options) {
+  const res = await post(path, payload, options);
   const type = res.headers.get('Content-Type') || '';
   if (!res.ok || type.includes('application/json')) {
     let msg = `HTTP ${res.status}`;
@@ -1062,22 +1067,29 @@ function visiblePages() {
   }
 }
 
+let restoringSavedPage = false;
 eventBus.on('pagesinit', () => {
-  if (S.zoomMode === 'custom' && Number.isFinite(S.customScale) && S.customScale >= 0.1 && S.customScale <= 10) {
-    pdfViewer.currentScale = S.customScale;
-  } else {
-    pdfViewer.currentScaleValue = S.zoomMode === 'page-fit' ? 'page-fit' : 'page-width';
+  // An automatic restore must not look like a new page interaction.
+  restoringSavedPage = S.resumeOnly;
+  try {
+    if (S.zoomMode === 'custom' && Number.isFinite(S.customScale) && S.customScale >= 0.1 && S.customScale <= 10) {
+      pdfViewer.currentScale = S.customScale;
+    } else {
+      pdfViewer.currentScaleValue = S.zoomMode === 'page-fit' ? 'page-fit' : 'page-width';
+    }
+    updateZoomLabel(pdfViewer.currentScale, pdfViewer.currentScaleValue);
+    if (S.initialPage > 1) pdfViewer.currentPageNumber = S.initialPage;
+    updatePageUI();
+  } finally {
+    restoringSavedPage = false;
   }
-  updateZoomLabel(pdfViewer.currentScale, pdfViewer.currentScaleValue);
-  if (S.initialPage > 1) pdfViewer.currentPageNumber = S.initialPage;
-  updatePageUI();
 });
 
 eventBus.on('pagechanging', ({ pageNumber }) => {
   S.page = pageNumber;
   updatePageUI();
   reportState();
-  saveLastPage();
+  if (!restoringSavedPage) saveLastPage();
   window.__pdfReaderM1?.onPageChanged?.(S.page);
 });
 
@@ -1085,6 +1097,19 @@ eventBus.on('scalechanging', ({ scale, presetValue }) => {
   updateZoomLabel(scale, presetValue);
   if (!presetValue && S.zoomMode === 'custom' && Number.isFinite(scale) && scale >= 0.1 && scale <= 10) {
     S.customScale = Math.round(scale * 10000) / 10000;
+  }
+});
+
+eventBus.on('rotationchanging', () => {
+  closePopover(true);
+  hideSelToolbar();
+  hideLinkPeek();
+  cancelAreaDraft();
+  window.getSelection()?.removeAllRanges();
+  for (const spotlight of container.querySelectorAll('.pr-spotlight')) spotlight.remove();
+  for (const page of visiblePages()) {
+    renderPageHighlights(page);
+    updateOcrLayerMetrics(page);
   }
 });
 
@@ -1100,9 +1125,39 @@ eventBus.on('textlayerrendered', ({ pageNumber }) => {
   maybeInjectOcrLayer(pageNumber);
 });
 
-const saveLastPage = debounce(() => {
-  if (S.doc) api('/api/doc/meta', { doc: S.doc.id, fp: S.doc.fp, last_page: S.page }).catch(() => {});
-}, 1500);
+let lastPageTimer = 0;
+let pendingLastPage = null;
+const lastPageWrites = new Map();
+const editionKey = (doc, fp) => doc + '/' + fp;
+const lastPageViewId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+let lastPageActionUs = 0;
+
+function saveLastPage() {
+  if (!S.doc || !S.loadedFp) return;
+  // Timestamp the turn, not the debounced write. Tabs on this device use
+  // the high-resolution epoch clock; ensure strict ordering within a pane
+  // even when the browser rounds two timestamps to the same value.
+  lastPageActionUs = Math.max(lastPageActionUs + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
+  pendingLastPage = { doc: S.doc.id, fp: S.loadedFp, last_page: S.page,
+    last_page_intent: [lastPageActionUs, lastPageViewId] };
+  clearTimeout(lastPageTimer);
+  lastPageTimer = setTimeout(flushLastPage, 1500);
+}
+
+function flushLastPage() {
+  clearTimeout(lastPageTimer);
+  const snapshot = pendingLastPage;
+  pendingLastPage = null;
+  if (!snapshot) return;
+  const key = editionKey(snapshot.doc, snapshot.fp);
+  // Do not make the next document wait for a save. Serialize writes to the
+  // same edition so an older page cannot overwrite a newer one in this pane.
+  const previous = lastPageWrites.get(key)?.promise ?? Promise.resolve();
+  const promise = previous.then(() => api('/api/doc/meta', snapshot)).catch(() => {}).finally(() => {
+    if (lastPageWrites.get(key)?.promise === promise) lastPageWrites.delete(key);
+  });
+  lastPageWrites.set(key, { page: snapshot.last_page, intent: snapshot.last_page_intent, promise });
+}
 
 function updatePageUI() {
   const input = $('page-input');
@@ -1399,55 +1454,79 @@ $('link-peek').addEventListener('click', () => {
 // OCR cached transparent text layer (for scanned PDFs)
 // ---------------------------------------------------------------------------
 
+const MAX_CACHED_OCR_PAGES = 32;
+
 function updateOcrLayerMetrics(pageNumber) {
-  const curDiv = pageView(pageNumber)?.div;
-  if (!curDiv || !curDiv.clientHeight) return;
-  const layer = curDiv.querySelector(':scope > .pr-ocr-layer');
-  if (!layer) return;
-  for (const span of layer.querySelectorAll('.pr-ocr-span')) {
-    const bh = Number(span.dataset.bh);
-    if (bh > 0) span.style.fontSize = `${Math.max(8, Math.round(bh * curDiv.clientHeight * 0.85))}px`;
+  const div = pageView(pageNumber)?.div;
+  const layer = div?.querySelector(':scope > .pr-ocr-layer');
+  if (!layer || !div.clientWidth || !div.clientHeight) return;
+  const rotation = pdfViewer.pagesRotation || 0;
+  for (const span of layer.children) {
+    const [x, y, w, h] = displayedRect(span.ocrBox);
+    // The glyphs and the bounding box rotate together. Keep geometry
+    // normalized, but size the pre-rotation text box in CSS pixels.
+    const quarter = rotation === 90 || rotation === 270;
+    const left = x + (rotation === 90 || rotation === 180 ? w : 0);
+    const top = y + (rotation === 180 || rotation === 270 ? h : 0);
+    const width = quarter ? h * div.clientHeight : w * div.clientWidth;
+    const height = quarter ? w * div.clientWidth : h * div.clientHeight;
+    span.style.cssText = `left:${left * 100}%;top:${top * 100}%;width:${width}px;height:${height}px;`
+      + `font-size:${Math.max(8, Math.round(height * 0.85))}px;transform-origin:0 0;transform:rotate(${rotation}deg)`;
   }
 }
 
-async function maybeInjectOcrLayer(pageNumber) {
-  if (!S.doc || !S.pdf || S.ocrChecked.has(pageNumber)) return;
+function mountOcrLayer(pageNumber, blocks) {
   const div = pageView(pageNumber)?.div;
-  if (!div) return;
-  const tl = div.querySelector(':scope > .textLayer');
-  if (tl && (tl.textContent || '').replace(/\s+/g, '').length >= 4) {
-    S.ocrChecked.add(pageNumber);
+  if (!div || div.querySelector(':scope > .pr-ocr-layer')) return;
+  const nativeText = div.querySelector(':scope > .textLayer')?.textContent || '';
+  if (nativeText.replace(/\s+/g, '').length >= 4) return;
+  const layer = el('div', 'pr-ocr-layer');
+  for (const block of blocks) {
+    const span = el('span', 'pr-ocr-span', block.text);
+    span.ocrBox = block.box;
+    layer.append(span);
+  }
+  div.append(layer);
+  updateOcrLayerMetrics(pageNumber);
+  anchorPageItems(pageNumber);
+}
+
+async function maybeInjectOcrLayer(pageNumber) {
+  if (!S.doc || !S.pdf) return;
+  const div = pageView(pageNumber)?.div;
+  if (!div || div.querySelector(':scope > .pr-ocr-layer')) return;
+  const nativeText = div.querySelector(':scope > .textLayer')?.textContent || '';
+  if (nativeText.replace(/\s+/g, '').length >= 4) return;
+  const cache = S.ocrPages;
+  if (cache.has(pageNumber)) {
+    const blocks = cache.get(pageNumber);
+    if (blocks?.length) {
+      cache.delete(pageNumber);
+      cache.set(pageNumber, blocks);
+      mountOcrLayer(pageNumber, blocks);
+    }
     return;
   }
-  S.ocrChecked.add(pageNumber);
+
+  // PDF.js recycles page overlays on zoom, rotate and scroll. Cache bounded
+  // OCR blocks (including misses), not element references to old page layers.
+  const pending = {};
+  cache.set(pageNumber, pending);
+  if (cache.size > MAX_CACHED_OCR_PAGES) cache.delete(cache.keys().next().value);
   const { doc, pdf } = S;
   try {
-    const r = await api('/api/doc/ocr', { doc: doc.id, page: pageNumber });
-    if (S.pdf !== pdf || !r.cached || !Array.isArray(r.blocks) || !r.blocks.length) return;
-    const curDiv = pageView(pageNumber)?.div;
-    if (!curDiv) return;
-    let layer = curDiv.querySelector(':scope > .pr-ocr-layer');
-    if (!layer) {
-      layer = el('div', 'pr-ocr-layer');
-      curDiv.append(layer);
-    }
-    const frag = document.createDocumentFragment();
-    for (const b of r.blocks) {
-      const box = b.bbox || b.rect;
-      const text = String(b.text || '').trim();
-      if (!text || !Array.isArray(box) || box.length !== 4) continue;
-      const span = el('span', 'pr-ocr-span', text);
-      span.dataset.bh = String(box[3]);
-      span.style.left = `${box[0] * 100}%`;
-      span.style.top = `${box[1] * 100}%`;
-      span.style.width = `${box[2] * 100}%`;
-      span.style.height = `${box[3] * 100}%`;
-      span.style.fontSize = `${Math.max(8, Math.round(box[3] * curDiv.clientHeight * 0.85))}px`;
-      frag.append(span);
-    }
-    layer.replaceChildren(frag);
-    anchorPageItems(pageNumber);
-  } catch {}
+    const r = await api('/api/doc/ocr', { doc: doc.id, fp: S.loadedFp, page: pageNumber });
+    if (S.pdf !== pdf || cache.get(pageNumber) !== pending) return;
+    const blocks = r.cached && Array.isArray(r.blocks) ? r.blocks.flatMap(block => {
+      const box = block.bbox || block.rect;
+      const text = String(block.text || '').trim();
+      return text && Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) ? [{ text, box }] : [];
+    }) : [];
+    cache.set(pageNumber, blocks);
+    if (blocks.length) mountOcrLayer(pageNumber, blocks);
+  } catch {
+    if (cache.get(pageNumber) === pending) cache.delete(pageNumber);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1455,12 +1534,23 @@ async function maybeInjectOcrLayer(pageNumber) {
 // ---------------------------------------------------------------------------
 
 function showLoading(text) {
+  $('range-read-error').classList.add('hidden');
   $('loading-text').textContent = text;
   $('loading').classList.remove('hidden');
 }
+function showRangeFailure() {
+  $('range-read-error-text').textContent = T().rangeReadFailed;
+  $('btn-reopen-range').textContent = T().rangeReopen;
+  $('range-read-error').classList.remove('hidden');
+}
 function hideLoading() {
   $('loading').classList.add('hidden');
+  $('range-read-error').classList.toggle('hidden', !S.rangeFailed || Boolean(pendingOpen));
+  if (S.rangeFailed && !pendingOpen) showRangeFailure();
 }
+$('btn-reopen-range').addEventListener('click', () => {
+  if (S.rangeFailed && S.doc && !pendingOpen) void openDocById(S.doc.id, S.page);
+});
 
 function showEmpty() {
   const list = $('empty-recent');
@@ -1484,7 +1574,7 @@ function updateDocUI() {
   updateNavHistoryUI();
 }
 
-function askPassword(retry) {
+function askPassword(retry, attempt) {
   return new Promise((resolve) => {
     const modal = $('modal');
     const input = $('modal-input');
@@ -1493,12 +1583,14 @@ function askPassword(retry) {
     modal.classList.remove('hidden');
     input.focus();
     const done = (val) => {
+      attempt.closePassword = null;
       modal.classList.add('hidden');
       $('modal-ok').onclick = null;
       $('modal-cancel').onclick = null;
       input.onkeydown = null;
       resolve(val);
     };
+    attempt.closePassword = () => done(null);
     $('modal-ok').onclick = () => done(input.value);
     $('modal-cancel').onclick = () => done(null);
     input.onkeydown = (e) => {
@@ -1511,18 +1603,48 @@ function askPassword(retry) {
 const LAZY_LOAD_BYTES = 16 * 1024 * 1024;
 const RANGE_CHUNK = 1024 * 1024;
 const SCAN_BLOCK = 8 * RANGE_CHUNK;
+const RANGE_TIMEOUT_MS = 15_000;
 
-async function pdfSource(doc, token) {
+async function pdfSource(doc, onRangeFailure) {
   const { size } = await api('/api/pdf/info', { doc: doc.id });
   if (size <= LAZY_LOAD_BYTES) return { data: await apiBytes('/api/pdf', { doc: doc.id }) };
-  const first = await apiBytes('/api/pdf/range', { doc: doc.id, begin: 0, end: Math.min(size, RANGE_CHUNK) });
+  const controller = new AbortController();
+  let disposed = false;
+  const readRange = async (begin, end) => {
+    let timer;
+    try {
+      const bytes = await Promise.race([
+        apiBytes('/api/pdf/range', { doc: doc.id, begin, end }, { signal: controller.signal }),
+        // The embedded bridge may ignore abort signals.
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(T().rangeReadTimeout)), RANGE_TIMEOUT_MS); }),
+      ]);
+      if (bytes.length !== end - begin) throw new Error(T().rangeReadShort);
+      return bytes;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const retryRange = async (begin, end) => {
+    try {
+      return await readRange(begin, end);
+    } catch (err) {
+      if (disposed) throw err;
+      return readRange(begin, end);
+    }
+  };
+  let first;
+  try {
+    first = await retryRange(0, Math.min(size, RANGE_CHUNK));
+  } catch (err) {
+    controller.abort();
+    throw err;
+  }
   const transport = new pdfjsLib.PDFDataRangeTransport(size, first);
 
   const fetchBytes = async (b, e) => {
     const parts = [];
     for (let x = b; x < e; x += SCAN_BLOCK) {
-      const load = () => apiBytes('/api/pdf/range', { doc: doc.id, begin: x, end: Math.min(e, x + SCAN_BLOCK) });
-      parts.push(load().catch(() => load()));
+      parts.push(retryRange(x, Math.min(e, x + SCAN_BLOCK)));
     }
     const chunks = await Promise.all(parts);
     if (chunks.length === 1) return chunks[0];
@@ -1536,10 +1658,17 @@ async function pdfSource(doc, token) {
   };
 
   const windows = [];
+  transport.abort = () => {
+    if (disposed) return;
+    disposed = true;
+    controller.abort();
+    windows.length = 0;
+  };
   let last = null;
   let dir = 0;
   let streak = 0;
   transport.requestDataRange = (begin, end) => {
+    if (disposed) return;
     let win = windows.find((w) => w.b <= begin && end <= w.e);
     let owner = false;
     if (!win) {
@@ -1554,18 +1683,28 @@ async function pdfSource(doc, token) {
       owner = true;
       windows.push(win);
       if (windows.length > 8) windows.shift();
-      win.promise.finally(() => setTimeout(() => {
+      const remove = () => {
         const i = windows.indexOf(win);
         if (i >= 0) windows.splice(i, 1);
-      }, 3000));
+      };
+      // A rejected promise is never useful as a cached range. Handle both
+      // branches here rather than spawning an unhandled rejection via finally.
+      void win.promise.then(() => { if (!disposed) setTimeout(remove, 3000); }, remove);
     }
     last = { begin, end };
     const upto = owner && dir > 0 ? win.e : end;
     win.promise
       .then((data) => {
-        if (token === S.loadToken) transport.onDataRange(begin, data.subarray(begin - win.b, upto - win.b));
+        // A more recent open does not invalidate the still-visible PDF.
+        if (!disposed) transport.onDataRange(begin, data.subarray(begin - win.b, upto - win.b));
       })
-      .catch((err) => globalThis.__pdfReaderReport?.('error', `range ${begin}-${end}: ${err.message}`));
+      .catch((err) => {
+        if (disposed) return;
+        // PDFDataRangeTransport has no error callback. Stop the worker that
+        // is waiting for the bytes and let the owner settle or offer retry.
+        transport.abort();
+        onRangeFailure(err);
+      });
   };
   transport.transportReady();
   return { range: transport, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: true };
@@ -1576,64 +1715,168 @@ function setMappedPdfPages(pdf) {
   if (mapper) mapper.pagesNumber = pdf?.numPages || 0;
 }
 
-async function openDoc(doc, { page = 0 } = {}) {
-  if (!doc) return;
-  if (S.doc && S.pdf && doc.id === S.doc.id && doc.fp === S.loadedFp) {
-    if (page) goToPage(page, { recordHistory: true });
-    return;
+let openGeneration = 0;
+let lastOpenIntentAt = 0;
+let pendingOpen = null;
+
+function createPdfLoad(source) {
+  // Use the same authenticated blob worker as before, but give each candidate
+  // its own port. A worker stalled on missing bytes cannot block the next PDF.
+  let port, worker;
+  try {
+    port = new Worker(globalThis.__pdfReaderWorkerUrl, { type: 'module' });
+    worker = new pdfjsLib.PDFWorker({ port });
+  } catch (err) {
+    port?.terminate();
+    port = null;
+    globalThis.__pdfReaderReport?.('warn', `module worker unavailable: ${err.message}`);
   }
-  const token = ++S.loadToken;
+  let task;
+  try {
+    task = pdfjsLib.getDocument({ ...DOC_OPTIONS, ...source, ...(worker && { worker }) });
+  } catch (err) {
+    worker?.destroy();
+    port?.terminate();
+    source.range?.abort();
+    throw err;
+  }
+  let closed = false;
+  return {
+    task,
+    close() {
+      if (closed) return;
+      closed = true;
+      source.range?.abort();
+      let portCleared = false;
+      const clearPort = () => {
+        if (portCleared) return;
+        portCleared = true;
+        clearTimeout(timer);
+        worker?.destroy();
+        port?.terminate();
+      };
+      // PDF.js ordinarily shuts down itself. A failed byte stream can stall
+      // that handshake; bound the lifetime of the dedicated native port.
+      const timer = setTimeout(clearPort, 1000);
+      void task.destroy().then(clearPort, clearPort);
+    },
+  };
+}
+
+function disposeOpen(attempt) {
+  if (!attempt) return;
+  attempt.cancel();
+  attempt.closePassword?.();
+  attempt.load?.close();
+  attempt.load = null;
+}
+
+async function requestDocument(resolveDoc, { page = 0, loading = '', requestedAt = Date.now() } = {}) {
+  if (requestedAt < lastOpenIntentAt) return false;
+  lastOpenIntentAt = requestedAt;
+  // Allocate the attempt at the user's action, not after the lookup returns.
+  // Cancel only an uncommitted load; S.pdf remains readable until replaced.
+  const previous = pendingOpen;
+  let cancel;
+  const cancelled = new Promise(resolve => { cancel = () => resolve(null); });
+  const resumePages = new Map(lastPageWrites);
+  const attempt = pendingOpen = { cancelled, cancel, resumePages, load: null, closePassword: null };
+  openGeneration++;
+  disposeOpen(previous);
   closeFloating();
   cancelAreaDraft();
-  showLoading(T().opening(cleanTitle(doc.name)));
-  let source;
+  if (loading) showLoading(loading);
+  else hideLoading();
   try {
-    source = await pdfSource(doc, token);
+    const doc = await Promise.race([resolveDoc(), cancelled]);
+    if (!doc || pendingOpen !== attempt) return false;
+    return await openDoc(doc, page, attempt);
   } catch (err) {
-    globalThis.__pdfReaderReport?.('error', `open ${doc.name}: ${err.message}`, err.stack);
-    if (token === S.loadToken) {
+    if (pendingOpen !== attempt) return false;
+    globalThis.__pdfReaderReport?.('error', `open PDF: ${err?.message || err}`, err?.stack);
+    if (!/destroyed|cancel/i.test(String(err?.message))) toast(err?.message || String(err));
+    if (!S.pdf) showEmpty();
+    return false;
+  } finally {
+    disposeOpen(attempt);
+    if (pendingOpen === attempt) {
+      pendingOpen = null;
       hideLoading();
-      toast(err.message);
-      if (!S.pdf) showEmpty();
     }
-    return;
   }
-  if (token !== S.loadToken) return;
-  const task = pdfjsLib.getDocument({ ...DOC_OPTIONS, ...source });
+}
+
+async function openDoc(doc, page, attempt) {
+  const sameEdition = S.doc && doc.id === S.doc.id && doc.fp === S.loadedFp;
+  if (sameEdition && S.pdf && !S.rangeFailed) {
+    if (page) goToPage(page, { recordHistory: true });
+    return true;
+  }
+  const resumeFailedPage = sameEdition && S.rangeFailed ? S.page : 0;
+  showLoading(T().opening(cleanTitle(doc.name)));
+  let pdf, load, rejectRange;
+  const rangeFailure = new Promise((_, reject) => { rejectRange = reject; });
+  const onRangeFailure = err => {
+    if (pdf && S.pdf === pdf) {
+      S.rangeFailed = true;
+      closeFloating();
+      cancelAreaDraft();
+      pdfViewer.setDocument(null);
+      linkService.setDocument(null, null);
+      load.close();
+      if (!pendingOpen) hideLoading();
+      globalThis.__pdfReaderReport?.('error', `read PDF: ${err.message}`, err.stack);
+    } else if (pendingOpen === attempt) {
+      rejectRange(err);
+    }
+  };
+  const source = await Promise.race([pdfSource(doc, onRangeFailure).then(value => {
+    if (pendingOpen !== attempt) {
+      value.range?.abort();
+      return null;
+    }
+    return value;
+  }), attempt.cancelled]);
+  if (!source) return false;
+  if (pendingOpen !== attempt) {
+    source.range?.abort();
+    return false;
+  }
+  load = attempt.load = createPdfLoad(source);
+  const { task } = load;
   task.onPassword = (update, reason) => {
-    askPassword(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD).then((pw) => {
-      if (pw === null) task.destroy();
+    if (pendingOpen !== attempt) return;
+    void askPassword(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD, attempt).then(pw => {
+      if (pendingOpen !== attempt) return;
+      if (pw === null) disposeOpen(attempt);
       else update(pw);
     });
   };
-  let pdf;
-  try {
-    pdf = await task.promise;
-  } catch (err) {
-    globalThis.__pdfReaderReport?.('error', `parse ${doc.name}: ${err?.message || err}`, err?.stack);
-    if (token === S.loadToken) {
-      hideLoading();
-      if (!/destroyed|cancel/i.test(String(err?.message))) toast(err?.message || String(err));
-      if (!S.pdf) showEmpty();
-    }
-    return;
-  }
-  // The bundled PDF.js loader updates a page mapper shared with PDFViewer
-  // as soon as a file parses. Keep the old book usable while waiting to switch.
-  if (S.pdf) setMappedPdfPages(S.pdf);
-  if (token !== S.loadToken) {
-    pdf.destroy();
-    return;
-  }
-  // The annotation bridge targets S.doc. Drain edits before replacing it.
-  const saved = await window.__pdfReaderM1?.flushNotes?.();
-  if (token !== S.loadToken || saved === false) {
-    pdf.destroy();
-    if (token === S.loadToken) hideLoading();
-    return;
-  }
+  pdf = await Promise.race([task.promise, attempt.cancelled, rangeFailure]).finally(() => {
+    // PDF.js shares a page mapper with the visible viewer, even while a
+    // different PDF is parsing. Retain the displayed book's mapping.
+    if (S.pdf) setMappedPdfPages(S.pdf);
+  });
+  if (!pdf || pendingOpen !== attempt) return false;
+  const saved = await Promise.race([window.__pdfReaderM1?.flushNotes?.(), attempt.cancelled, rangeFailure]);
+  if (pendingOpen !== attempt || saved === false) return false;
   const old = S.pdf;
+  const oldLoad = S.pdfLoad;
+  const oldFailed = S.rangeFailed;
+  // No old-document callbacks should remain available after changing S.doc.
+  closeFloating();
+  cancelAreaDraft();
   cancelNativeAnnots();
+  offsetEditor = null;
+  flushLastPage();
+  S.loadToken++;
+  const key = editionKey(doc.id, doc.fp);
+  const localPosition = lastPageWrites.get(key) ?? attempt.resumePages.get(key);
+  const [action, view] = localPosition?.intent || [0, ''];
+  const [savedAction, savedView] = doc.last_page_intent || [0, ''];
+  const resumePage = action > savedAction || (action === savedAction && view > savedView)
+    ? localPosition.page : doc.last_page;
+  attempt.load = null; // Ownership moves from the pending attempt to the viewer.
   const dz = loadDocZoom(doc.id);
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
     S.zoomMode = 'custom';
@@ -1645,8 +1888,10 @@ async function openDoc(doc, { page = 0 } = {}) {
   }
   Object.assign(S, {
     pdf,
+    pdfLoad: load,
     doc,
     loadedFp: doc.fp,
+    rangeFailed: false,
     pages: pdf.numPages,
     page: 1,
     pageLabels: null,
@@ -1661,35 +1906,34 @@ async function openDoc(doc, { page = 0 } = {}) {
     popId: null,
     outline: null,
     tocUsesPageGroups: false,
-    initialPage: clamp(page || doc.last_page || 1, 1, pdf.numPages),
+    initialPage: clamp(page || resumeFailedPage || resumePage || 1, 1, pdf.numPages),
+    resumeOnly: !page,
     backStack: [],
     forwardStack: [],
   });
   lastSelection = null;
   anchoring = new Set();
   S.unanchorable.clear();
-  S.ocrChecked.clear();
+  S.ocrPages = new Map();
   undoStack.length = 0;
   redoStack.length = 0;
   // Detaching an existing viewer resets that mapper. Restore the new page
   // count between detaching and attaching, before PDFViewer requests page 1.
-  if (old) pdfViewer.setDocument(null);
+  if (old && !oldFailed) pdfViewer.setDocument(null);
   setMappedPdfPages(pdf);
   pdfViewer.setDocument(pdf);
   linkService.setDocument(pdf, null);
-  if (old) old.destroy();
+  oldLoad?.close();
   hideEmpty();
   hideLoading();
   updateDocUI();
-  window.__pdfReaderM1?.onDocOpened?.(S.doc);
   container.focus({ preventScroll: true });
-
-  try {
-    await refreshItems();
-  } catch (err) {
-    toast(err.message);
-  }
-  if (pdf !== S.pdf) return;
+  // The new book is now visible. Remove old cards before waiting for notes,
+  // even if the drawer is hidden or the request fails.
+  $('drawer-body').replaceChildren();
+  if (drawerOpen()) renderDrawer();
+  window.__pdfReaderM1?.onDocOpened?.(S.doc);
+  void refreshItems().catch(err => { if (S.pdf === pdf) toast(err.message); });
 
   api('/api/doc/meta', { doc: doc.id, fp: doc.fp, pages: pdf.numPages }).catch(() => {});
 
@@ -1715,27 +1959,19 @@ async function openDoc(doc, { page = 0 } = {}) {
   if (S.showNativeAnnots) loadNativeAnnots();
   reportState({ immediate: true });
   loadLibrary().catch(() => {});
+  return true;
 }
 
-async function openDocById(id, page = 0) {
-  const r = await api('/api/open', { doc: id });
-  await openDoc(r.doc, { page });
+function openDocById(id, page = 0, requestedAt) {
+  return requestDocument(async () => (await api('/api/open', { doc: id })).doc, { page, requestedAt });
 }
 
-async function openPath(path, page = 0) {
-  const r = await api('/api/open', { path });
-  await openDoc(r.doc, { page });
+function openPath(path, page = 0) {
+  return requestDocument(async () => (await api('/api/open', { path })).doc, { page });
 }
 
-async function pickAndOpen() {
-  closeFloating();
-  try {
-    const r = await api('/api/pick');
-    if (r.cancelled) return;
-    await openDoc(r.doc);
-  } catch (err) {
-    toast(err.message);
-  }
+function pickAndOpen() {
+  return requestDocument(async () => (await api('/api/pick')).doc);
 }
 
 async function loadLibrary() {
@@ -1766,10 +2002,16 @@ async function loadNativeAnnots() {
   if (!S.showNativeAnnots || !S.doc || !S.pdf) return;
   cancelNativeAnnots();
   const request = nativeAnnotsRequest = new AbortController();
-  const pdf = S.pdf;
+  const { pdf, loadedFp: fp } = S;
   try {
-    const r = await api('/api/doc/native-annots', { doc: S.doc.id }, { signal: request.signal });
-    if (nativeAnnotsRequest !== request || !S.showNativeAnnots || S.pdf !== pdf) return;
+    const r = await api('/api/doc/native-annots', { doc: S.doc.id, fp }, { signal: request.signal });
+    if (nativeAnnotsRequest !== request || !S.showNativeAnnots || S.pdf !== pdf || S.loadedFp !== fp) return;
+    if (r.document_changed) {
+      S.nativeAnnots = [];
+      refreshNativeAnnotsView();
+      toast(S.lang === 'zh' ? 'PDF 已换版。请重新打开文件后查看原生批注。' : 'This PDF changed. Reopen it to see its annotations.');
+      return;
+    }
     S.nativeAnnots = Array.isArray(r.items) ? r.items : [];
     refreshNativeAnnotsView();
   } catch {} finally {
@@ -1788,6 +2030,10 @@ function goToPage(n, { recordHistory = false } = {}) {
 // Book Page Offset Popover
 // ---------------------------------------------------------------------------
 
+let offsetEditor = null;
+let offsetWrite = 0;
+let offsetRevision = 0;
+
 function openOffsetPopover() {
   if (!S.doc || !S.pdf) return;
   const pop = $('offset-popover');
@@ -1797,6 +2043,7 @@ function openOffsetPopover() {
   }
   closeFloating();
   const phys = S.page || 1;
+  offsetEditor = { pdf: S.pdf, page: phys };
   const curOffset = Number(S.doc.pdf_offset) || 0;
   const suggestedBook = Math.max(1, phys - curOffset);
   $('offset-prefix').textContent = `${T().offsetPrefix(phys)} `;
@@ -1812,30 +2059,41 @@ function openOffsetPopover() {
   $('offset-input').select();
 }
 
-async function savePageOffset(newOffset) {
-  if (!S.doc) return;
-  const off = parseInt(newOffset, 10) || 0;
+function mergeDocMetadata(doc, revision) {
+  const changedWhileLoading = revision !== offsetRevision;
+  return { ...S.doc, ...doc, ...(changedWhileLoading && { pdf_offset: S.doc.pdf_offset }) };
+}
+
+async function savePageOffset(off) {
+  const editor = offsetEditor;
+  if (!S.doc || editor?.pdf !== S.pdf) return;
+  const { id: doc } = S.doc;
+  const { loadedFp: fp, pdf } = S;
+  const turn = ++offsetWrite;
+  offsetRevision++;
+  const current = () => S.pdf === pdf && S.doc?.id === doc && S.loadedFp === fp && turn === offsetWrite;
   try {
-    const r = await api('/api/doc/meta', { doc: S.doc.id, fp: S.doc.fp, pdf_offset: off });
-    if (r.doc) S.doc = { ...S.doc, ...r.doc };
-    else S.doc.pdf_offset = off;
-    $('offset-popover').classList.add('hidden');
+    const r = await api('/api/doc/meta', { doc, fp, pdf_offset: off });
+    if (!current() || r.doc?.id !== doc || r.doc.fp !== fp) return;
+    const appliedOffset = Number(r.doc.pdf_offset) || 0;
+    offsetRevision++;
+    S.doc = { ...S.doc, pdf_offset: appliedOffset };
+    if (editor === offsetEditor) $('offset-popover').classList.add('hidden');
     updatePageUI();
     if (drawerOpen()) renderDrawer();
     window.__pdfReaderM1?.onDocMetaChanged?.();
     reportState({ immediate: true });
-    toast(T().offsetSaved(off));
+    toast(T().offsetSaved(appliedOffset));
   } catch (err) {
-    toast(err.message);
+    if (current()) toast(err.message);
   }
 }
 
 $('btn-page-offset').addEventListener('click', openOffsetPopover);
 $('offset-save').addEventListener('click', () => {
   const bookNum = parseInt($('offset-input').value, 10);
-  if (!Number.isFinite(bookNum)) return;
-  const newOffset = (S.page || 1) - bookNum;
-  savePageOffset(newOffset);
+  if (!Number.isFinite(bookNum) || offsetEditor?.pdf !== S.pdf) return;
+  void savePageOffset(offsetEditor.page - bookNum);
 });
 $('offset-reset').addEventListener('click', () => savePageOffset(0));
 $('offset-input').addEventListener('keydown', (e) => {
@@ -1899,13 +2157,15 @@ window.addEventListener('storage', event => {
 
 async function refreshItems() {
   if (!S.doc) return;
-  const { pdf, sig } = S;
-  const r = await api('/api/doc', { doc: S.doc.id });
-  if (S.pdf !== pdf || S.sig !== sig || r.doc?.fp !== S.loadedFp) return;
+  const { pdf, sig, loadedFp: fp } = S;
+  const { id: doc } = S.doc;
+  const revision = offsetRevision;
+  const r = await api('/api/doc', { doc });
+  if (S.pdf !== pdf || S.sig !== sig || S.doc?.id !== doc || r.doc?.id !== doc || r.doc.fp !== fp) return;
   S.items = r.items || [];
   S.itemsReady = true;
   S.sig = r.sig || '';
-  if (r.doc && r.doc.fp === S.doc.fp) S.doc = { ...S.doc, ...r.doc };
+  S.doc = mergeDocMetadata(r.doc, revision);
   afterItemsChanged();
 }
 
@@ -2008,7 +2268,7 @@ function renderPageHighlights(n) {
   }
   const frag = document.createDocumentFragment();
   if (anchor) {
-    const [x, y, w = 0, height = 0] = anchor.bbox || [0.04, 0.05, 0, 0];
+    const [x, y, w, height] = anchor.bbox ? displayedRect(anchor.bbox) : [0.04, 0.05, 0, 0];
     if (w > 0 && height > 0) {
       const box = el('div', `pr-task-bbox${anchor.stalled ? ' is-stalled' : ''}`);
       box.dataset.agent = anchor.brandId;
@@ -2029,7 +2289,7 @@ function renderPageHighlights(n) {
     frag.append(chip);
   }
   for (const it of natives) {
-    for (const r of it.rects) {
+    for (const r of it.rects.map(displayedRect)) {
       const box = el('div', 'pr-native');
       box.dataset.id = it.id;
       box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
@@ -2044,14 +2304,14 @@ function renderPageHighlights(n) {
       : isAreaAnchor(it)
         ? `pr-area c-${color}${active}`
         : `pr-hl c-${color}${active}`;
-    for (const r of it.rects) {
+    for (const r of it.rects.map(displayedRect)) {
       const box = el('div', cls);
       box.dataset.id = it.id;
       box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
       frag.append(box);
     }
     if (isEditableAnchor(it) && String(it.comment || '').trim()) {
-      const last = it.rects[it.rects.length - 1];
+      const last = displayedRect(it.rects[it.rects.length - 1]);
       const badge = el('div', `pr-badge c-${color}`);
       badge.dataset.id = it.id;
       badge.style.cssText = `left:${(last[0] + last[2]) * 100}%;top:${last[1] * 100}%`;
@@ -2081,7 +2341,7 @@ function showSpotlight(pageNum, rects) {
   if (!div || !rects?.length) return;
   for (const old of container.querySelectorAll('.pr-spotlight')) old.remove();
   const nodes = [];
-  for (const r of rects) {
+  for (const r of rects.map(displayedRect)) {
     const box = el('div', 'pr-spotlight');
     box.style.cssText = `left:${r[0] * 100}%;top:${r[1] * 100}%;width:${r[2] * 100}%;height:${r[3] * 100}%`;
     div.append(box);
@@ -2093,6 +2353,22 @@ function showSpotlight(pageNum, rects) {
 }
 
 // ---- geometry ----
+
+// Persistent boxes are normalized in the PDF's default view, including
+// each page's own /Rotate entry. Only turn the temporary reader rotation
+// here. Server extraction, crop tools and annotated export use the same
+// default view and must not apply the reader turn a second time.
+function quarterTurnRect(rect, rotation) {
+  const [x, y, w, h] = rect;
+  switch ((rotation + 360) % 360) {
+    case 90: return [1 - y - h, x, h, w];
+    case 180: return [1 - x - w, 1 - y - h, w, h];
+    case 270: return [y, 1 - x - w, h, w];
+    default: return rect;
+  }
+}
+const displayedRect = rect => quarterTurnRect(rect, pdfViewer.pagesRotation || 0);
+const documentRect = rect => quarterTurnRect(rect, -(pdfViewer.pagesRotation || 0));
 
 function textNodesUnder(root) {
   const out = [];
@@ -2148,8 +2424,9 @@ function rangeRects(range, pageDiv) {
       const y0 = clamp((c.top - pr.top) / pr.height, 0, 1);
       const x1 = clamp((c.right - pr.left) / pr.width, 0, 1);
       const y1 = clamp((c.bottom - pr.top) / pr.height, 0, 1);
-      if (x1 - x0 <= 0 || y1 - y0 <= 0 || y1 - y0 > 0.25) continue;
-      rects.push([x0, y0, x1 - x0, y1 - y0]);
+      const w = x1 - x0, h = y1 - y0;
+      if (w <= 0 || h <= 0 || Math.min(w, h) > 0.25) continue;
+      rects.push(documentRect([x0, y0, w, h]));
     }
   }
   return mergeRects(rects);
@@ -2634,11 +2911,11 @@ function encodeCanvasWithinLimit(canvas, maxBytes = MAX_CROP_PNG_BYTES) {
 }
 
 /** High-res crop of a normalized bbox on one page; keep both render paths within the snapshot image limit. */
-async function renderHighResCrop(pdf, pageNumber, pageDiv, bbox) {
+async function renderHighResCrop(pdf, pageNumber, pageDiv, bbox, viewRotation) {
   const [nx, ny, nw, nh] = bbox;
   try {
     const page = await pdf.getPage(pageNumber);
-    const rotation = (page.rotate + (pdfViewer.pagesRotation || 0)) % 360;
+    const rotation = (page.rotate + viewRotation) % 360;
     const baseVp = page.getViewport({ scale: 1, rotation });
     const rawW = Math.max(1, baseVp.width * nw);
     const rawH = Math.max(1, baseVp.height * nh);
@@ -2692,7 +2969,8 @@ container.addEventListener('pointerdown', (e) => {
   closePopover(true);
   cancelAreaDraft();
   const sh = viewerShell.getBoundingClientRect();
-  areaDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sh, pdf: S.pdf, load: S.loadToken };
+  areaDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sh,
+    pdf: S.pdf, load: S.loadToken, rotation: pdfViewer.pagesRotation || 0 };
   const box = $('crop-box');
   box.style.cssText = `left:${e.clientX - sh.left}px;top:${e.clientY - sh.top}px;width:0;height:0`;
   box.classList.remove('hidden');
@@ -2760,7 +3038,7 @@ window.addEventListener('pointerup', async (e) => {
   draftBox.classList.add('is-loading');
   draftBox.classList.remove('hidden');
   pendingAreaCrop = drag;
-  const dataUrl = await renderHighResCrop(drag.pdf, best.page, best.pageDiv, bbox);
+  const dataUrl = await renderHighResCrop(drag.pdf, best.page, best.pageDiv, bbox, drag.rotation);
   // Resolving pdf.js work can take long enough for another gesture or book
   // to cancel this preview. Do not offer old pixels as the new selection.
   if (pendingAreaCrop !== drag || S.pdf !== drag.pdf || S.loadToken !== drag.load) return;
@@ -2777,7 +3055,7 @@ window.addEventListener('pointerup', async (e) => {
   draftBox.classList.remove('hidden');
 
   const anchor = { x: (best.ix0 + best.ix1) / 2, top: best.iy0, bottom: best.iy1 };
-  areaDraft = { page: best.page, bbox, dataUrl, anchor };
+  areaDraft = { page: best.page, bbox: quarterTurnRect(bbox, -drag.rotation), dataUrl, anchor };
   placeFloating($('area-toolbar'), anchor);
 });
 
@@ -2901,7 +3179,7 @@ function itemAnchor(it) {
   const div = pageView(it.page)?.div;
   if (!div || !it.rects?.length) return null;
   const pr = div.getBoundingClientRect();
-  const r = it.rects[0];
+  const r = displayedRect(it.rects[0]);
   return { x: pr.left + (r[0] + r[2] / 2) * pr.width, top: pr.top + r[1] * pr.height, bottom: pr.top + (r[1] + r[3]) * pr.height };
 }
 
@@ -2945,11 +3223,11 @@ function findPageHits(e, { includeNative = false } = {}) {
   const pad = 0.008;
   const matches = (it) => {
     if (it.page !== n || !Array.isArray(it.rects) || !it.rects.length) return false;
-    if (it.rects.some((r) => x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad)) {
+    if (it.rects.map(displayedRect).some((r) => x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad)) {
       return true;
     }
     if (isEditableAnchor(it) && String(it.comment || '').trim()) {
-      const last = it.rects[it.rects.length - 1];
+      const last = displayedRect(it.rects[it.rects.length - 1]);
       const bx = pr.left + (last[0] + last[2]) * pr.width;
       const by = pr.top + last[1] * pr.height;
       if (e.clientX >= bx - 6 && e.clientX <= bx + 20 && e.clientY >= by - 16 && e.clientY <= by + 10) {
@@ -3657,20 +3935,22 @@ for (const c of document.querySelectorAll('#notes-filter .fchip[data-filter]')) 
 }
 
 function goToItem(it) {
-  if (!S.pdf || !it) return;
+  const pdf = S.pdf;
+  if (!pdf || !it) return;
   pushNavHistory();
   goToPage(it.page);
   requestAnimationFrame(() => {
+    if (S.pdf !== pdf) return;
     const div = pageView(it.page)?.div;
     if (div && it.rects?.length) {
-      const top = div.offsetTop + Math.min(...it.rects.map((r) => r[1])) * div.clientHeight;
+      const top = div.offsetTop + Math.min(...it.rects.map(r => displayedRect(r)[1])) * div.clientHeight;
       container.scrollTop = Math.max(0, top - container.clientHeight * 0.3);
     }
     S.activeId = it.id;
     renderPageHighlights(it.page);
     flashItem(it.id);
     setTimeout(() => {
-      if (S.activeId === it.id && S.popId !== it.id) {
+      if (S.pdf === pdf && S.activeId === it.id && S.popId !== it.id) {
         S.activeId = null;
         renderPageHighlights(it.page);
       }
@@ -3794,6 +4074,13 @@ function noteCard(it) {
   const isNative = it.source === 'pdf_native';
   const card = el('div', `card${it.id === S.activeId ? ' active' : ''}${isNative ? ' native-card' : ''}`);
   card.dataset.id = it.id;
+  const pdf = S.pdf;
+  const currentItem = () => {
+    if (S.pdf !== pdf || !card.isConnected) return null;
+    const live = isNative ? S.nativeAnnots.find(item => item.id === it.id) : itemById(it.id);
+    return live && live.edit_version === it.edit_version ? live : null;
+  };
+  const jump = () => goToItem(currentItem());
   const head = el('div', 'card-head');
 
   if (it.kind === 'qa') {
@@ -3828,13 +4115,13 @@ function noteCard(it) {
     if (it.image) {
       const shot = el('img', 'qa-shot');
       shot.alt = 'Captured region';
-      shot.addEventListener('click', () => goToItem(it));
+      shot.addEventListener('click', jump);
       loadCaptureThumb(shot, it.image);
       card.append(shot);
     }
     if (it.quote) {
       const q = el('div', 'card-quote c-blue muted', it.quote);
-      q.addEventListener('click', () => goToItem(it));
+      q.addEventListener('click', jump);
       card.append(q);
     }
     if (it.answer) {
@@ -3854,7 +4141,7 @@ function noteCard(it) {
     if (it.image) {
       const shot = el('img', 'qa-shot');
       shot.alt = 'Area capture';
-      shot.addEventListener('click', () => goToItem(it));
+      shot.addEventListener('click', jump);
       loadCaptureThumb(shot, it.image);
       card.append(shot);
     }
@@ -3862,13 +4149,13 @@ function noteCard(it) {
     if (it.kind === 'ai_note' && it.image) {
       const shot = el('img', 'qa-shot');
       shot.alt = 'AI capture';
-      shot.addEventListener('click', () => goToItem(it));
+      shot.addEventListener('click', jump);
       loadCaptureThumb(shot, it.image);
       card.append(shot);
     }
     if (it.kind === 'highlight' || (it.kind === 'ai_note' && it.quote)) {
       const q = el('div', `card-quote c-${COLORS.includes(it.color) ? it.color : 'yellow'}`, it.quote || '(Highlight)');
-      q.addEventListener('click', () => goToItem(it));
+      q.addEventListener('click', jump);
       card.append(q);
       if (it.kind === 'highlight' && !isNative && !it.rects?.length && S.unanchorable.has(it.id)) card.append(el('div', 'warn', T().unanchorable));
     }
@@ -3896,18 +4183,21 @@ function noteCard(it) {
   }
 
   const actions = el('div', 'card-actions');
-  actions.append(actionBtn(T().jump, () => goToItem(it)));
+  actions.append(actionBtn(T().jump, jump));
   if (itemCanBecomeQuestion(it)) {
-    const ask = actionBtn(T().annotateBtn, () => useItemForQuestion(it, true, ask), T().annotateTitle, 'ask');
+    const ask = actionBtn(T().annotateBtn, () => useItemForQuestion(currentItem(), true, ask), T().annotateTitle, 'ask');
     ask.classList.add('strong');
-    const add = actionBtn(T().addTrayBtn, () => useItemForQuestion(it, false, add), T().addTrayTitle);
+    const add = actionBtn(T().addTrayBtn, () => useItemForQuestion(currentItem(), false, add), T().addTrayTitle);
     actions.append(ask, add);
   }
-  if (it.kind === 'qa' && it.answer) actions.append(actionBtn(T().copyAns, () => copyText(it.answer)));
+  if (it.kind === 'qa' && it.answer) actions.append(actionBtn(T().copyAns, () => { const live = currentItem(); if (live) copyText(live.answer); }));
   else if (it.quote || it.comment || it.question || (isAreaAnchor(it) && it.image)) {
-    actions.append(actionBtn(T().copy, () => copyItemContent(it)));
+    actions.append(actionBtn(T().copy, () => copyItemContent(currentItem())));
   }
-  if (!isNative) actions.append(actionBtn(T().del, () => deleteItems([it.id])));
+  if (!isNative) actions.append(actionBtn(T().del, () => {
+    const live = currentItem();
+    if (live) deleteItems([live.id], live.edit_version);
+  }));
   card.append(actions);
   return card;
 }
@@ -4578,10 +4868,7 @@ stage.addEventListener('drop', async (e) => {
     const f = [...(e.dataTransfer.files || [])].find((x) => /\.pdf$/i.test(x.name) || x.type === 'application/pdf');
     if (!f) return toast(T().onlyPdfSupported);
     if (f.size > 300 * 1024 * 1024) return toast(T().fileTooLarge);
-    showLoading(T().importing(f.name));
-    const doc = await importDroppedPdf(f);
-    hideLoading();
-    await openDoc(doc);
+    await requestDocument(() => importDroppedPdf(f), { loading: T().importing(f.name) });
   } catch (err) {
     hideLoading();
     toast(err.message);
@@ -4615,6 +4902,7 @@ async function sendStateNow() {
   }
 
   S.cid = currentConversation();
+  const pdf = S.pdf;
   const payload = {
     cid: S.cid,
     question_flows: 2,
@@ -4628,7 +4916,10 @@ async function sendStateNow() {
     ...(window.__pdfReaderM1?.getStateParams?.() || {}),
   };
 
-  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(() => true, () => false);
+  stateWrite = stateWrite.then(() => {
+    if (S.pdf !== pdf || payload.cid !== currentConversation()) return false;
+    return api('/api/state', payload).then(() => true, () => false);
+  });
   return stateWrite;
 }
 
@@ -4640,21 +4931,17 @@ function reportState({ immediate = false } = {}) {
 }
 
 async function handleOpenRequest(req) {
-  if (!req?.doc) return;
+  if (!req?.doc || (req.seq && req.seq < lastOpenIntentAt)) return;
   if (req.doc.missing) return toast(`${T().fileMoved}: ${req.doc.path}`);
-  await openDoc(req.doc, { page: req.page || 0 });
+  await requestDocument(() => req.doc, { page: req.page || 0, requestedAt: req.seq });
 }
 
 async function handleNavRequest(req) {
-  if (!req) return;
+  if (!req || (req.seq && req.seq < lastOpenIntentAt)) return;
   if (req.doc_id && (!S.doc || req.doc_id !== S.doc.id)) {
-    try {
-      await openDocById(req.doc_id, req.page || 1);
-    } catch {
-      return;
-    }
+    if (!await openDocById(req.doc_id, req.page || 1, req.seq)) return;
   }
-  if (!S.pdf || (req.doc_id && S.doc?.id !== req.doc_id)) return;
+  if (!S.pdf || (req.doc_id && S.doc?.id !== req.doc_id) || (req.seq && req.seq < lastOpenIntentAt)) return;
   const requestingPdf = S.pdf;
   const targetPage = clamp(req.page || S.page || 1, 1, S.pages);
   pushNavHistory();
@@ -4683,9 +4970,9 @@ async function handleNavRequest(req) {
       }
     }
     if (!rects || !rects.length) {
-      rects = [[0.06, 0.06, 0.88, 0.14]];
+      rects = [documentRect([0.06, 0.06, 0.88, 0.14])];
     }
-    const top = div.offsetTop + Math.min(...rects.map((r) => r[1])) * div.clientHeight;
+    const top = div.offsetTop + Math.min(...rects.map(r => displayedRect(r)[1])) * div.clientHeight;
     container.scrollTo({ top: Math.max(0, top - container.clientHeight * 0.28), behavior: 'smooth' });
     if (req.spotlight !== false) showSpotlight(targetPage, rects);
   };
@@ -4703,6 +4990,7 @@ async function poll() {
     window.__pdfReaderM1?.refreshQuestionDestinations?.();
     const { pdf, sig, libSig } = S;
     const epoch = mirrorEpoch;
+    const revision = offsetRevision;
     const docId = S.doc?.id || '';
     const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
@@ -4736,15 +5024,16 @@ async function poll() {
     }
     window.__pdfReaderM1?.onPollUpdate?.(r, wasPending !== S.markdownPending);
     if (r.doc && S.doc && r.doc.id === docId) {
-      const offsetChanged = Number(r.doc.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
-      S.doc = { ...S.doc, ...r.doc };
+      const updated = mergeDocMetadata(r.doc, revision);
+      const offsetChanged = Number(updated.pdf_offset || 0) !== Number(S.doc.pdf_offset || 0);
+      S.doc = updated;
       if (offsetChanged) {
         updatePageUI();
         if (drawerOpen()) renderDrawer();
         window.__pdfReaderM1?.onDocMetaChanged?.();
       }
     }
-    if (r.libSig && (!docId || r.doc?.id === docId)) S.libSig = r.libSig;
+    if (r.libSig && revision === offsetRevision && (!docId || r.doc?.id === docId)) S.libSig = r.libSig;
     if (S.sig !== sig) return;
     if (S.doc && r.items && r.sig !== S.sig) {
       S.items = r.items;
@@ -4764,6 +5053,7 @@ async function poll() {
 // ---------------------------------------------------------------------------
 
 async function boot() {
+  const bootstrapGeneration = openGeneration;
   window.__pdfReaderBridge = {
     get doc() { return S.doc; },
     get page() { return S.page; },
@@ -4826,27 +5116,22 @@ async function boot() {
     S.navSeq = r.navRequest?.seq || 0;
     if (r.libSig) S.libSig = r.libSig;
     bootUi = r.uiVersion || '';
-    if (req && !file && !docParam && Date.now() - req.seq < 10000) await handleOpenRequest(req);
-  } catch {}
-  try {
-    if (!S.doc && file) await openPath(file, pageParam);
-    else if (!S.doc && docParam) await openDocById(docParam, pageParam);
-  } catch (err) {
-    toast(err.message);
-  }
-  if (!S.doc) {
-    const last = S.library.find((d) => !d.missing);
-    if (last) {
-      try {
-        await openDocById(last.id);
-      } catch {
-        showEmpty();
-      }
-    } else {
-      showEmpty();
+    if (req && !file && !docParam && openGeneration === bootstrapGeneration && Date.now() - req.seq < 10000) {
+      await handleOpenRequest(req);
     }
-  }
+  } catch {}
   setInterval(poll, 1500);
+  let fallbackGeneration = openGeneration;
+  if (!S.doc && openGeneration === bootstrapGeneration && (file || docParam)) {
+    const attempt = file ? openPath(file, pageParam) : openDocById(docParam, pageParam);
+    fallbackGeneration = openGeneration;
+    await attempt;
+  }
+  if (!S.doc && !pendingOpen && fallbackGeneration === openGeneration) {
+    const last = S.library.find((d) => !d.missing);
+    if (last) await openDocById(last.id);
+    if (!S.doc && !pendingOpen) showEmpty();
+  }
 }
 
 boot().catch((err) => {

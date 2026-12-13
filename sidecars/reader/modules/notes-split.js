@@ -55,6 +55,8 @@ const DEFAULT_WIDTH_PCT = 44;
 const MIN_WIDTH_PCT = 30;
 const MAX_WIDTH_PCT = 65;
 const AUTOSAVE_DEBOUNCE_MS = 800;
+// Match Python's Unicode code point limit, not UTF-16 code units.
+const MAX_PAGE_NOTE_CHARS = 20_000;
 
 const NS = {
   open: false,
@@ -85,6 +87,7 @@ const NS = {
   // UI / timers
   syncStatus: 'idle', // 'idle' | 'saving' | 'draft' | 'synced' | 'external' | 'conflict' | 'error'
   saveTimer: null,
+  leaveWarning: false,
   resizing: false,
   loadSeq: 0,
   widthPct: DEFAULT_WIDTH_PCT,
@@ -174,14 +177,44 @@ function setSyncStatus(status) {
   renderStatusBar();
 }
 
+function pageNoteTooLong(text) {
+  if (text.length <= MAX_PAGE_NOTE_CHARS) return false;
+  let count = 0;
+  for (const _ of text) {
+    if (++count > MAX_PAGE_NOTE_CHARS) return true;
+  }
+  return false;
+}
+
+function pageNoteLengthMessage() {
+  return tr('Not saved · page notes are limited to 20,000 characters',
+    '未保存 · 单页笔记最多 20,000 字符');
+}
+
+function warnUnsavedNotes(event) {
+  // This only warns; unload events cannot reliably finish an autosave.
+  if (!(NS.pageDirty || NS.bookDirty || NS.saving)) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+
 function renderStatusBar() {
+  const shouldWarn = Boolean(NS.pageDirty || NS.bookDirty || NS.saving);
+  if (shouldWarn !== NS.leaveWarning) {
+    if (shouldWarn) window.addEventListener?.('beforeunload', warnUnsavedNotes);
+    else window.removeEventListener?.('beforeunload', warnUnsavedNotes);
+    NS.leaveWarning = shouldWarn;
+  }
   const badge = $('ns-status-badge');
   const confirmBtn = $('ns-confirm-btn');
   const hint = $('ns-shortcut-hint');
   if (badge) {
     badge.className = 'ns-status';
     let text = '';
-    if (NS.syncStatus === 'pending') {
+    if (NS.tab === 'page' && NS.pageDirty && pageNoteTooLong(NS.pageText)) {
+      text = pageNoteLengthMessage();
+      badge.classList.add('is-conflict');
+    } else if (NS.syncStatus === 'pending') {
       text = tr('Saved locally · Markdown pending', '已保存到本地 · Markdown 待同步');
       badge.classList.add('is-draft');
     } else if (NS.syncStatus === 'dirty') {
@@ -451,6 +484,7 @@ async function loadBookNotes(docId, { external = false, discard = false } = {}) 
 async function writePageSnapshot() {
   const b = bridge();
   const { page, pageNoteId: id, pageText: text } = NS;
+  if (pageNoteTooLong(text)) return false;
   if (text.trim()) {
     const payload = { kind: 'note', page, comment: text };
     if (id) {
@@ -462,6 +496,12 @@ async function writePageSnapshot() {
     NS.pageNoteId = saved.id;
     NS.pageEditVersion = saved.edit_version;
     b.afterItemsChanged?.();
+    if (saved.comment !== text) {
+      // A stale bridge may still truncate. Keep the full editor text dirty
+      // and use the returned ID/version for a later corrected write.
+      throw new Error(tr('The saved note differs from your text. Your draft is still open.',
+        '保存结果与输入不同，完整草稿仍保留在编辑器中。'));
+    }
   } else if (id) {
     if (!await b.deleteItems([id], NS.pageEditVersion)) return false;
     NS.pageNoteId = null;
@@ -580,7 +620,8 @@ function onTextareaInput() {
   }
   renderLivePreview();
   if (!NS.externalConflict && !NS.saving) setSyncStatus('dirty');
-  scheduleAutosave();
+  if (NS.tab === 'page' && pageNoteTooLong(NS.pageText)) clearSaveTimer();
+  else scheduleAutosave();
 }
 
 function onTextareaKeydown(e) {

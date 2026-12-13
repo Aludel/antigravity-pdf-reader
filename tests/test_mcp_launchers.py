@@ -1,13 +1,18 @@
 """Launcher regressions with isolated distribution metadata, never the user's PDFs or notes."""
+import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,3 +105,53 @@ class TestLaunchers(unittest.TestCase):
                     [str(Path(p).resolve()) for p in shlex.split(output.split("pip install -r ")[-1])],
                     [str(requirements.resolve())],
                 )
+
+
+
+@unittest.skipUnless(os.name == "posix" and NODE and BASH and shutil.which("which"), "requires Node and POSIX launchers")
+class TestGatewayInterpreter(unittest.TestCase):
+    def test_both_launchers_use_the_validated_fallback_in_the_worker(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory(prefix="reader-gateway-python-") as path:
+            root = Path(path)
+            fixtures = root / "bin"
+            fixtures.mkdir()
+            for name in ("dirname", "which"):
+                (fixtures / name).symlink_to(shutil.which(name))
+            (fixtures / "python3").symlink_to(sys.executable)
+            bad_python = fixtures / "invalid-python3"
+            bad_python.write_text("#!/bin/sh\nexit 73\n", encoding="utf-8")
+            bad_python.chmod(0o700)
+            pdf_path = root / "sample.pdf"
+            with pymupdf.open() as book:
+                book.new_page().add_text_annot((96, 96), "Fixture native comment")
+                book.save(pdf_path)
+            for binary, entry in ((NODE, "mcp-launcher.mjs"), (BASH, "run-mcp-server.sh")):
+                with self.subTest(entry=entry):
+                    env = {**os.environ, "HOME": str(root), "PATH": str(fixtures),
+                           "PDF_READER_PYTHON": str(bad_python), "PDF_READER_NODE": NODE,
+                           "PDF_READER_NOTES_DIR": str(root / entry / "notes"),
+                           "PDF_READER_RUN_DIR": str(root / entry / "run"), "PDF_READER_HOST": "standalone"}
+                    args = {"path": str(pdf_path), "launch_browser": False}
+                    result = subprocess.run([binary, ROOT / "bin" / entry, "--call", "pdf_open", "--args", json.dumps(args)],
+                                            cwd=root, env=env, capture_output=True, text=True, timeout=25)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    opened = json.loads(result.stdout)
+                    self.assertTrue(opened["reader_url"], opened.get("reader_warning"))
+                    uri = urlsplit(opened["reader_url"])
+                    url = f"{uri.scheme}://{uri.netloc}"
+                    with urllib.request.urlopen(url + "/healthz", timeout=4) as response:
+                        pid = json.load(response)["pid"]
+                    try:
+                        with urllib.request.urlopen(url + "/preload.js", timeout=4) as response:
+                            token = re.search(r"'x-pdf-reader-token': '([a-f0-9]+)'", response.read().decode()).group(1)
+                        request = urllib.request.Request(url + "/api/doc/native-annots",
+                                                         data=json.dumps({"doc": opened["doc_id"],
+                                                                          "fp": hashlib.sha256(pdf_path.read_bytes()).hexdigest()}).encode(),
+                                                         headers={"x-pdf-reader-token": token, "Content-Type": "application/json"})
+                        with urllib.request.urlopen(request, timeout=4) as response:
+                            data = json.load(response)
+                        self.assertEqual([item["comment"] for item in data.get("items", [])], ["Fixture native comment"], data)
+                    finally:
+                        os.kill(pid, signal.SIGTERM)

@@ -11,6 +11,7 @@ export const M1State = {
   trayItems: [],
   traySig: '0:0',
   trayPrompt: '',
+  trayPromptReady: false,
   aiConfig: {
     hostAgent: null,
     maxImages: 8,
@@ -32,6 +33,7 @@ export function setDoc(doc) {
     M1State.trayItems = [];
     M1State.traySig = '0:0';
     M1State.trayPrompt = '';
+    M1State.trayPromptReady = false;
     M1State.activeTask = null;
     M1State.activeTasks = [];
   }
@@ -61,6 +63,7 @@ export function setTray(items, sig) {
 
 export function setTrayPrompt(prompt) {
   M1State.trayPrompt = String(prompt || '');
+  M1State.trayPromptReady = true;
 }
 
 export function setAiConfig(cfg) {

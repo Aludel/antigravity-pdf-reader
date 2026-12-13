@@ -10,7 +10,7 @@
  * Storage architecture:
  * - Zero-IPC fast paths in Node: static files, /preload.js, /vendor/*,
  *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture,
- *   and /api/state (atomic state.json + context_capture.png).
+ *   and /api/state (atomic, versioned viewer state and context capture).
  * - Storage mutations & bundle reads delegate to ONE lazily-spawned persistent
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
  */
@@ -18,10 +18,10 @@
 import { knowledgeLinkRoutes } from './knowledge-link-routes.mjs';
 import { MAX_PNG_BYTES, MAX_STORED_PNG_BYTES, PdfUploads, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
-  renameSync, statSync, unlinkSync, writeFileSync,
+  closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
+  realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -37,16 +37,16 @@ const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', '
 const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
 const CAPTURES_DIR = join(DATA_DIR, 'captures');
 // Shared with server/mcp_server.py and loader.js; not the release version.
-const READER_PROTOCOL = 3;
+const READER_PROTOCOL = 4;
 const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
 // Only adopt the shared runtime directory when the spawning MCP launcher
 // has the same protocol. Old entry points use the private bootstrap path.
 const compatibleRunDir = FORCE_STANDALONE && process.env.PDF_READER_GATEWAY_PROTOCOL === String(READER_PROTOCOL)
   ? process.env.PDF_READER_GATEWAY_RUN_DIR : '';
 const RUN_DIR = compatibleRunDir || process.env.PDF_READER_RUN_DIR
-  || (IS_WHEEL_LAYOUT ? join(DATA_DIR, 'run') : join(PLUGIN_ROOT, 'run'));
-const STATE_FILE = join(RUN_DIR, 'state.json');
-const CONTEXT_CAPTURE_FILE = join(RUN_DIR, 'context_capture.png');
+  || join(DATA_DIR, 'run');
+const STATE_FILE = join(RUN_DIR, `state-v${READER_PROTOCOL}.json`);
+const CONTEXT_CAPTURE_FILE = join(RUN_DIR, `context_capture-v${READER_PROTOCOL}.png`);
 
 const MAX_SINGLE_CAPTURE_BYTES = 12 * 1024 * 1024;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
@@ -73,7 +73,7 @@ if (!FORCE_STANDALONE) {
 const IS_STANDALONE = !SidecarApp;
 // Do not send PDF-open or navigation commands to a still-running old reader.
 const STANDALONE_FILE = join(RUN_DIR, `standalone-v${READER_PROTOCOL}.json`);
-const requestSuffix = IS_STANDALONE ? `-standalone-v${READER_PROTOCOL}` : '';
+const requestSuffix = `-${IS_STANDALONE ? 'standalone' : 'sidecar'}-v${READER_PROTOCOL}`;
 const OPEN_REQUEST_FILE = join(RUN_DIR, `open_request${requestSuffix}.json`);
 const NAV_REQUEST_FILE = join(RUN_DIR, `nav_request${requestSuffix}.json`);
 const STANDALONE_TOKEN = randomBytes(16).toString('hex');
@@ -115,7 +115,56 @@ const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
 
-mkdirSync(RUN_DIR, { recursive: true });
+// Resolve the deepest existing parent, including symlinks, before creating a new
+// notes root. This mirrors pathlib.Path.resolve() in the MCP process.
+function canonicalNotesRoot() {
+  let current = resolve(NOTES_ROOT);
+  const suffix = [];
+  for (;;) {
+    try {
+      const path = join(realpathSync.native(current), ...suffix);
+      return IS_WIN ? path.toLowerCase() : path;
+    } catch (err) {
+      const parent = dirname(current);
+      if (err?.code !== 'ENOENT' || parent === current) throw err;
+      suffix.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
+const LIBRARY_SCOPE = createHash('sha256').update(canonicalNotesRoot(), 'utf8').digest('hex');
+
+function claimRuntimeScope() {
+  const marker = join(RUN_DIR, 'library-scope');
+  const owner = join(marker, 'owner');
+  const matches = () => {
+    try { return readFileSync(owner, 'utf8') === LIBRARY_SCOPE; } catch { return false; }
+  };
+  if (matches()) return;
+  const message = `Reader runtime directory ${RUN_DIR} cannot be used by this notes library. `
+    + 'Choose a different PDF_READER_RUN_DIR, or close all readers and move the old runtime directory aside.';
+  try {
+    mkdirSync(RUN_DIR, { recursive: true, mode: 0o700 });
+    if (!lstatSync(marker, { throwIfNoEntry: false })) {
+      const tmp = mkdtempSync(join(RUN_DIR, '.reader-scope-'));
+      try {
+        const staged = join(tmp, 'scope');
+        mkdirSync(staged, { mode: 0o700 });
+        writeFileSync(join(staged, 'owner'), LIBRARY_SCOPE, { mode: 0o600 });
+        try { renameSync(staged, marker); } catch (err) {
+          if (!lstatSync(marker, { throwIfNoEntry: false })) throw err;
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    }
+  } catch (err) {
+    throw new Error(message, { cause: err });
+  }
+  if (!matches()) throw new Error(message);
+}
+claimRuntimeScope();
 
 // ---------------------------------------------------------------------------
 // low-level fs & time helpers
@@ -240,7 +289,6 @@ class StoreWorker {
   constructor() {
     this.child = null;
     this.nextId = 1;
-    this.buf = '';
     this.pending = new Map();
     this.closing = false;
   }
@@ -261,15 +309,15 @@ class StoreWorker {
       },
     });
     this.child = child;
-    this.buf = '';
+    let buf = '';
 
     child.stdout.setEncoding('utf-8');
     child.stdout.on('data', (chunk) => {
-      this.buf += chunk;
+      buf += chunk;
       let nl;
-      while ((nl = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, nl).trim();
-        this.buf = this.buf.slice(nl + 1);
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
         if (!line) continue;
         let msg;
         try {
@@ -278,8 +326,8 @@ class StoreWorker {
           console.error('[pdf-reader][py-store] non-JSON stdout:', clip(line, 300));
           continue;
         }
-        const entry = this.pending.get(msg.id);
-        if (!entry) continue;
+        const entry = this.pending.get(msg?.id);
+        if (entry?.child !== child) continue;
         this.pending.delete(msg.id);
         clearTimeout(entry.timer);
         if (msg.ok) entry.resolve(msg.result);
@@ -296,12 +344,20 @@ class StoreWorker {
     const onDown = (reason) => {
       if (this.child === child) this.child = null;
       for (const [id, entry] of this.pending) {
+        if (entry.child !== child) continue;
         clearTimeout(entry.timer);
         entry.reject(new Error(reason));
         this.pending.delete(id);
       }
     };
 
+    // A broken pipe is reported asynchronously on stdin, not by throwing
+    // from write(). Fail these calls; a later explicit request can start a
+    // new worker, but replaying a mutation could duplicate an unknown outcome.
+    child.stdin.on('error', (err) => {
+      onDown(`Python store worker input failed: ${err.message}`);
+      if (child.exitCode === null && !child.killed) child.kill();
+    });
     child.on('error', (err) => onDown(`Python store worker failed: ${err.message}`));
     child.on('exit', (code, signal) => {
       onDown(`Python store worker exited (code=${code}, signal=${signal})`);
@@ -324,7 +380,7 @@ class StoreWorker {
         this.pending.delete(id);
         rejectCall(new Error(`Storage RPC timeout: ${method}`));
       }, timeoutMs);
-      this.pending.set(id, { resolve: resolveCall, reject: rejectCall, timer });
+      this.pending.set(id, { child, resolve: resolveCall, reject: rejectCall, timer });
       try {
         child.stdin.write(payload, 'utf-8');
       } catch (err) {
@@ -379,6 +435,7 @@ function publicDoc(d) {
     path: d.path,
     pages: d.pages || 0,
     last_page: d.last_page || 1,
+    ...(d.last_page_intent && { last_page_intent: d.last_page_intent }),
     pdf_offset: Number(d.pdf_offset) || 0,
     page_labels: d.page_labels || null,
     opened_at: d.opened_at || '',
@@ -852,16 +909,15 @@ api('/api/poll', async (d) => {
       out.sig = res.sig;
       out.doc = res.doc;
     }
-    const traySig = String(sigs?.traySig || '0:0');
-    out.traySig = traySig;
+    // Only advertise a version for the active edition facing this browser.
+    // Contents are fetched separately through the same edition-bound tray API.
+    if (d.tray_fp && d.tray_fp === sigs?.trayFp) {
+      out.trayFp = sigs.trayFp;
+      out.traySig = sigs.traySig;
+    }
     out.mdSig = String(sigs?.mdSig || '0:0');
     out.draftSig = String(sigs?.draftSig || '0:0');
     out.activeTasks = Array.isArray(sigs?.activeTasks) ? sigs.activeTasks : [];
-    if (d.traySig !== undefined && d.traySig !== traySig) {
-      const tr = await worker.call('tray_list', { doc: docId });
-      out.tray = Array.isArray(tr?.items) ? tr.items : [];
-      out.traySig = tr.sig;
-    }
   }
   return out;
 });
@@ -988,9 +1044,10 @@ async function writeReaderState(d) {
     }
   }
 
-  const trayPrompt = d.tray_prompt !== undefined
+  const trayFp = doc?.fp || '';
+  const trayPrompt = !trayFp ? '' : d.tray_prompt !== undefined && d.tray_prompt_fp === trayFp
     ? clip(String(d.tray_prompt || ''), 4000)
-    : (prev.doc_id && doc?.id && prev.doc_id === doc.id ? String(prev.tray_prompt || '') : '');
+    : (prev.doc_id === doc.id && prev.tray_prompt_fp === trayFp ? String(prev.tray_prompt || '') : '');
 
   const state = {
     updated_at: localISO(),
@@ -1011,6 +1068,7 @@ async function writeReaderState(d) {
     annotation_sent: explicitQuestions ? 0 : Math.max(prev.annotation_sent || 0, sent),
     annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0,
     tray_prompt: trayPrompt,
+    tray_prompt_fp: trayFp,
     // Legacy heartbeats cannot re-enable an old grant or reveal tray drafts.
     question_flows: explicitQuestions ? 2 : 1,
   };
@@ -1104,13 +1162,17 @@ api('/api/doc', async (d) => {
 api('/api/doc/meta', async (d) => {
   const patch = {};
   if (d.pages != null) patch.pages = parseInt(d.pages, 10) || 0;
-  if (d.last_page != null) patch.last_page = parseInt(d.last_page, 10) || 1;
+  if (d.last_page != null) {
+    if (typeof d.fp !== 'string' || !d.fp) return jsonError(400, 'Reading position requires a PDF edition.');
+    patch.last_page = parseInt(d.last_page, 10) || 1;
+  }
   if (d.meta_title != null) patch.meta_title = String(d.meta_title);
   if (d.pdf_offset != null) patch.pdf_offset = parseInt(d.pdf_offset, 10) || 0;
   if (d.page_labels !== undefined) patch.page_labels = d.page_labels;
   const res = await worker.call('update_doc', {
     doc: String(d.doc || ''),
     ...(d.fp ? { fp: String(d.fp) } : {}),
+    ...(patch.last_page !== undefined && d.last_page_intent !== undefined && { last_page_intent: d.last_page_intent }),
     patch,
   });
   const doc = cacheDoc(res?.doc);
@@ -1163,9 +1225,10 @@ api('/api/doc/ocr', async (d) => {
 
 api('/api/doc/native-annots', async (d) => {
   const doc = await requireDoc(d.doc);
-  const res = await worker.call('read_native_annots', { doc: doc.id }, 60000);
+  const res = await worker.call('read_native_annots', { doc: doc.id, fp: d.fp }, 60000);
   return {
     ok: true,
+    document_changed: Boolean(res?.document_changed),
     items: Array.isArray(res?.items) ? res.items : [],
   };
 });
@@ -1245,7 +1308,7 @@ api('/api/export', async (d) => {
     return { ...res, ok: true, path: outPath, format: 'annotated_pdf' };
   }
 
-  const res = await worker.call('write_markdown', { doc: doc.id });
+  const res = await worker.call('write_markdown', { doc: doc.id, fp: d.fp || doc.fp });
   const md = String(res?.original && res.markdown_pending ? res.original : res?.path || '');
   if (res?.markdown_pending && (!res.original || !existsSync(res.original))) {
     return { ok: true, format, markdown_pending: true, markdown_revision: res.markdown_revision,
@@ -1284,14 +1347,29 @@ api('/api/reveal', async (d) => {
 
 // --- M1 Capture Tray APIs ---
 
+function trayEdition(d) {
+  if (typeof d.fp !== 'string' || !/^[0-9a-f]{64}$/.test(d.fp)) {
+    throw new Error('PDF edition is required. Reopen the book before using the tray.');
+  }
+  return d.fp;
+}
+
+function trayVersion(d) {
+  if (typeof d.expected_sig !== 'string' || !/^db:[0-9]+$/.test(d.expected_sig)) {
+    throw new Error('A tray version is required. Review the current selection.');
+  }
+  return d.expected_sig;
+}
+
 api('/api/tray/list', async (d) => {
+  const fp = trayEdition(d);
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_list', {
-    doc: doc.id,
+    doc: doc.id, fp,
     selected_only: Boolean(d.selected_only),
   });
   const st = readJson(STATE_FILE, {}) || {};
-  const trayPrompt = st.doc_id === doc.id ? String(st.tray_prompt || '') : '';
+  const trayPrompt = st.doc_id === doc.id && st.tray_prompt_fp === fp ? String(st.tray_prompt || '') : '';
   return {
     ok: true,
     items: Array.isArray(res?.items) ? res.items : [],
@@ -1301,16 +1379,20 @@ api('/api/tray/list', async (d) => {
 });
 
 api('/api/tray/add', async (d) => {
+  const fp = trayEdition(d);
   const doc = await requireDoc(d.doc);
   let imageBase64 = d.image_base64 || d.image_data_url || '';
   if (imageBase64) {
     const pngBuf = decodePngDataUrl(imageBase64, MAX_STORED_PNG_BYTES);
-    imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
+    if (!pngBuf) throw new Error('Invalid PNG capture');
+    imageBase64 = pngBuf.toString('base64');
   }
+  const kind = String(d.kind || 'area').trim().toLowerCase();
+  if (kind === 'area' && !imageBase64) throw new Error('Area capture requires a PNG');
   const res = await worker.call('tray_add', {
-    doc: doc.id, fp: d.fp || '',
+    doc: doc.id, fp,
     page: parseInt(d.page, 10) || 1,
-    kind: String(d.kind || 'area'),
+    kind,
     quote: String(d.quote || ''),
     ...(d.bbox !== undefined ? { bbox: d.bbox } : {}),
     ...(imageBase64 ? { image_base64: imageBase64 } : {}),
@@ -1325,7 +1407,7 @@ api('/api/tray/add', async (d) => {
 
 api('/api/tray/update', async (d) => {
   const doc = await requireDoc(d.doc);
-  const params = { doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig };
+  const params = { doc: doc.id, fp: trayEdition(d), id: String(d.id || ''), expected_sig: trayVersion(d) };
   if (d.selected !== undefined) params.selected = Boolean(d.selected);
   if (d.sort_order !== undefined && d.sort_order !== null) params.sort_order = parseInt(d.sort_order, 10);
   const res = await worker.call('tray_update', params);
@@ -1335,7 +1417,7 @@ api('/api/tray/update', async (d) => {
 api('/api/tray/remove', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_remove', {
-    doc: doc.id, id: String(d.id || ''), expected_sig: d.expected_sig,
+    doc: doc.id, fp: trayEdition(d), id: String(d.id || ''), expected_sig: trayVersion(d),
   });
   return { ok: Boolean(res?.ok), removed: Boolean(res.removed), items: res.items, sig: res.sig };
 });
@@ -1343,9 +1425,9 @@ api('/api/tray/remove', async (d) => {
 api('/api/tray/clear', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_clear', {
-    doc: doc.id,
+    doc: doc.id, fp: trayEdition(d),
     only_selected: Boolean(d.only_selected),
-    expected_sig: d.expected_sig,
+    expected_sig: trayVersion(d),
   });
   return { ok: true, removed: Number(res?.removed || 0), items: res.items, sig: res.sig };
 });
@@ -1353,9 +1435,9 @@ api('/api/tray/clear', async (d) => {
 api('/api/tray/handoff', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_handoff', {
-    doc: doc.id, fp: d.fp || '', request_token: d.request_token,
+    doc: doc.id, fp: trayEdition(d), expected_sig: trayVersion(d), request_token: d.request_token,
     prompt: String(d.prompt || ''),
-    ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
+    tray_ids: d.tray_ids,
     ...(d.ttl_seconds ? { ttl_seconds: parseInt(d.ttl_seconds, 10) } : {}),
   });
   return {
@@ -1639,7 +1721,9 @@ function startStandaloneServer() {
       }
       const u = new URL(req.url || '/', `http://${host}`);
       if (req.method === 'GET' && u.pathname === '/healthz') {
-        const body = Buffer.from(JSON.stringify({ ok: true, mode: 'standalone', pid: process.pid, gateway_protocol: READER_PROTOCOL }), 'utf-8');
+        const body = Buffer.from(JSON.stringify({
+          ok: true, mode: 'standalone', pid: process.pid, gateway_protocol: READER_PROTOCOL, library_scope: LIBRARY_SCOPE,
+        }), 'utf-8');
         res.writeHead(200, { 'Content-Type': MIME['.json'], 'Content-Length': body.length });
         res.end(body);
         return;
@@ -1717,6 +1801,7 @@ function startStandaloneServer() {
         pid: process.pid,
         port: actualPort,
         gateway_protocol: READER_PROTOCOL,
+        library_scope: LIBRARY_SCOPE,
         url,
         started_at: localISO(),
       });

@@ -658,6 +658,8 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
   background: color-mix(in srgb, var(--reading-bg) 85%, transparent);
   z-index: 8;
 }
+.loading.read-error { padding: 16px; text-align: center; }
+.loading.read-error p { margin: 0; max-width: 30em; }
 .spinner {
   width: 22px;
   height: 22px;

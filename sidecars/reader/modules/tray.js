@@ -6,12 +6,13 @@
 import { on } from './bus.js';
 import { M1State, setTray, setTrayPrompt, tr } from './state.js';
 import { trayApi, fetchCaptureObjectUrl } from './api.js';
-import { currentChat, chatIsCurrent, questionEnter, confirmQuestionDelivery } from './question-delivery.js';
+import { currentChat, chatIsCurrent, questionEnter, confirmQuestionDelivery, sendQuestionToChat } from './question-delivery.js';
 
 const thumbCache = new Map();
 let initialized = false;
 let busy = false;
-let documentEpoch = 0;
+let previewEpoch = 0;
+let pendingList = null;
 let manualCopyCurrent = null;
 
 function getBridge() {
@@ -72,6 +73,7 @@ function openPreviewModal(item) {
   const img = document.getElementById('tray-preview-img');
   const quote = document.getElementById('tray-preview-quote');
   if (!modal) return;
+  const preview = ++previewEpoch;
   if (title) {
     title.textContent = tr(
       `Page ${item.page} · ${item.kind === 'area' ? 'Area Capture' : 'Text Excerpt'}`,
@@ -89,10 +91,11 @@ function openPreviewModal(item) {
       img.classList.remove('hidden');
       img.removeAttribute('src');
       ensureThumbUrl(item.image_rel).then((u) => {
+        if (preview !== previewEpoch) return;
         if (u) img.src = u;
         else img.classList.add('hidden');
       }).catch(() => {
-        img.classList.add('hidden');
+        if (preview === previewEpoch) img.classList.add('hidden');
       });
     } else {
       img.classList.add('hidden');
@@ -112,8 +115,9 @@ function openPreviewModal(item) {
 }
 
 function closePreviewModal() {
-  const modal = document.getElementById('tray-preview-modal');
-  if (modal) modal.classList.add('hidden');
+  ++previewEpoch;
+  document.getElementById('tray-preview-modal')?.classList.add('hidden');
+  document.getElementById('tray-preview-img')?.removeAttribute('src');
 }
 
 export function renderChatAction() {
@@ -145,7 +149,7 @@ export function renderTray() {
 
   const items = M1State.trayItems;
   const renderedSig = M1State.traySig;
-  const renderedDoc = M1State.doc?.id;
+  const renderedDoc = M1State.doc;
   revokeUnusedThumbs(items);
 
   if (!items.length) {
@@ -177,17 +181,16 @@ export function renderTray() {
     cb.title = tr(`Include material from page ${item.page}`, `勾选第 ${item.page} 页材料`);
     cb.setAttribute('aria-label', cb.title);
     cb.addEventListener('change', async () => {
-      const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || docId !== renderedDoc || busy) return;
+      if (!renderedDoc?.fp || M1State.doc !== renderedDoc || busy) return;
       const selected = cb.checked;
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.update(docId, item.id, { selected, expected_sig: renderedSig });
-        if (!M1State.doc || M1State.doc.id !== docId) return;
+        const res = await trayApi.update(renderedDoc, item.id, { selected, expected_sig: renderedSig });
+        if (M1State.doc !== renderedDoc) return;
         setTray(res.items, res.sig);
       } catch (err) {
-        await recoverTray(docId, err);
+        await recoverTray(renderedDoc, err);
       } finally {
         busy = false;
         renderTray();
@@ -234,16 +237,15 @@ export function renderTray() {
     rm.setAttribute('aria-label', rm.title);
     rm.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const docId = M1State.doc ? M1State.doc.id : '';
-      if (!docId || docId !== renderedDoc || busy) return;
+      if (!renderedDoc?.fp || M1State.doc !== renderedDoc || busy) return;
       busy = true;
       renderTray();
       try {
-        const res = await trayApi.remove(docId, item.id, renderedSig);
-        if (!M1State.doc || M1State.doc.id !== docId) return;
+        const res = await trayApi.remove(renderedDoc, item.id, renderedSig);
+        if (M1State.doc !== renderedDoc) return;
         setTray(res.items, res.sig);
       } catch (err) {
-        await recoverTray(docId, err);
+        await recoverTray(renderedDoc, err);
       } finally {
         busy = false;
         renderTray();
@@ -279,12 +281,12 @@ function selectorForTrayControl(node) {
   return ['.tray-cb', '.tray-thumb', '.tray-rm'].find(selector => node.matches(selector));
 }
 
-async function recoverTray(docId, error) {
-  if (M1State.doc?.id !== docId) return;
+async function recoverTray(doc, error) {
+  if (M1State.doc !== doc) return;
   const message = error.message || String(error);
   toast(message);
-  const refreshed = await refreshTray(docId);
-  if (!refreshed && M1State.doc?.id === docId) {
+  const refreshed = await refreshTray(doc, { afterWrite: true });
+  if (!refreshed && M1State.doc === doc) {
     toast(message + ' ' + tr(
       'Collector refresh failed. Reload before retrying.',
       '多选收集栏刷新失败，请重新加载后再试。',
@@ -292,28 +294,47 @@ async function recoverTray(docId, error) {
   }
 }
 
-export async function refreshTray(docId) {
-  if (!docId) {
-    setTray([], '0:0');
-    return true;
-  }
+export async function refreshTray(doc, { afterWrite = false } = {}) {
+  if (!doc?.fp || M1State.doc !== doc) return false;
+  if (!afterWrite && pendingList?.doc === doc) return pendingList.result;
+  // A write conflict needs a fresh read, not a poll sent before the write.
+  const pending = { doc };
+  pendingList = pending;
+  pending.result = readTray(pending);
   try {
-    const res = await trayApi.list(docId);
-    if (M1State.doc && M1State.doc.id === docId) {
-      if (typeof res.tray_prompt === 'string' && !M1State.trayPrompt && res.tray_prompt) {
-        setTrayPrompt(res.tray_prompt);
-      }
-      setTray(res.items || [], res.sig || '0:0');
-    }
+    return await pending.result;
+  } finally {
+    if (pendingList === pending) pendingList = null;
+  }
+}
+
+async function readTray(pending) {
+  const { doc } = pending;
+  try {
+    const res = await trayApi.list(doc);
+    if (M1State.doc !== doc || pendingList !== pending) return false;
+    // The SQLite version tracks materials, not the edition-scoped draft.
+    // A faster write may have already supplied newer items; recover the saved
+    // prompt independently, but never override local input or initialize twice.
+    const restorePrompt = !M1State.trayPromptReady && typeof res.tray_prompt === 'string';
+    if (restorePrompt) setTrayPrompt(res.tray_prompt);
+    if (!setTray(res.items || [], res.sig || '0:0') && restorePrompt) renderTray();
     return true;
   } catch {
     return false;
   }
 }
 
+export function getTrayDraftState() {
+  // An opening heartbeat must not replace the edition's saved draft with
+  // an empty input while the initial tray fetch is still in flight.
+  return M1State.trayPromptReady && M1State.doc?.fp
+    ? { tray_prompt: M1State.trayPrompt, tray_prompt_fp: M1State.doc.fp } : {};
+}
+
 export async function addToTray(payload) {
   const doc = M1State.doc;
-  if (!doc?.id) return null;
+  if (!doc?.fp) return null;
   try {
     // Establish private draft mode before creating even the first item in a
     // newly upgraded reader, including when initial state I/O is delayed.
@@ -322,7 +343,7 @@ export async function addToTray(payload) {
       return null;
     }
     if (M1State.doc !== doc) return null;
-    const res = await trayApi.add(doc.id, { ...payload, fp: doc.fp });
+    const res = await trayApi.add(doc, payload);
     if (M1State.doc !== doc) return null;
     setTray(res.items || [], res.sig || '0:0');
     toast(tr('Added to your chat question. Not sent.', '已加入对话材料，尚未发送。'));
@@ -365,22 +386,25 @@ async function handleSendToChat() {
   renderTray();
   try {
     const prompt = M1State.trayPrompt.trim();
-    const docId = M1State.doc.id;
-    const fp = M1State.doc.fp;
+    const doc = M1State.doc;
     const sig = M1State.traySig;
-    const epoch = documentEpoch;
-    const current = () => documentEpoch === epoch && M1State.doc?.id === docId && M1State.doc.fp === fp &&
-      M1State.traySig === sig && M1State.trayPrompt.trim() === prompt && chatIsCurrent(chat);
+    const current = () => M1State.doc === doc && M1State.traySig === sig && M1State.trayPrompt.trim() === prompt && chatIsCurrent(chat);
     const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
     if (!await confirmHandoff(chat, selected.length)) return;
     if (!current()) return changed();
     const ids = selected.map(it => it.id);
-    const identity = JSON.stringify([docId, fp, prompt, ids, chat?.id]);
+    const identity = JSON.stringify([doc.id, doc.fp, sig, prompt, ids, chat?.id]);
     if (pendingHandoff?.identity !== identity) {
       const random = crypto.getRandomValues(new Uint8Array(32));
       pendingHandoff = { identity, token: 'ho_' + Array.from(random, b => b.toString(16).padStart(2, '0')).join('') };
     }
-    const res = await trayApi.handoff(docId, prompt, ids, fp, pendingHandoff.token);
+    let res;
+    try {
+      res = await trayApi.handoff(doc, prompt, ids, sig, pendingHandoff.token);
+    } catch (err) {
+      await recoverTray(doc, err);
+      return;
+    }
     pendingHandoff = null;
     const handoffId = res.handoff_id;
     if (!current()) return changed();
@@ -395,16 +419,10 @@ async function handleSendToChat() {
     );
     const hint = prompt ? `${instruction}\n\n${prompt}` : instruction;
     if (chat) {
-      try {
-        await chat.send.call(chat.agent, hint, chat.id);
-      } catch {
-        if (M1State.doc?.id === docId) toast(tr(
-          'Delivery unconfirmed. Check your chat before retrying.',
-          '未能确认发送结果，请先检查当前对话，避免重复发送。',
-        ));
-        return;
-      }
-      if (documentEpoch === epoch) toast(tr('Sent to chat. Read the answer there.', '已发送，请在对话中查看回答。'));
+      const delivered = await sendQuestionToChat(chat, hint);
+      if (current()) toast(delivered
+        ? tr('Sent to chat. Read the answer there.', '已发送，请在对话中查看回答。')
+        : tr('Delivery unconfirmed. Check your chat before retrying.', '未能确认发送结果，请先检查当前对话，避免重复发送。'));
       return;
     }
     await copyChatPrompt(hint, current, tr(
@@ -420,19 +438,19 @@ async function handleSendToChat() {
 }
 
 async function handleClearTray(onlySelected) {
-  const docId = M1State.doc ? M1State.doc.id : '';
-  if (busy || !docId) return;
+  const renderedDoc = M1State.doc;
+  if (busy || !renderedDoc?.fp) return;
   busy = true;
   renderTray();
   try {
-    const res = await trayApi.clear(docId, onlySelected, M1State.traySig);
-    if (M1State.doc && M1State.doc.id === docId) {
+    const res = await trayApi.clear(renderedDoc, onlySelected, M1State.traySig);
+    if (M1State.doc === renderedDoc) {
       if (!setTray(res.items, res.sig)) return;
       if (!res.items.length) setTrayPrompt('');
       getBridge()?.reportState?.();
     }
   } catch (err) {
-    await recoverTray(docId, err);
+    await recoverTray(renderedDoc, err);
   } finally {
     busy = false;
     renderTray();
@@ -494,13 +512,14 @@ export function initTray() {
   on('state:lang', renderTray);
   on('state:ai-config', renderTray);
   on('state:doc', ({ doc, changed }) => {
-    renderTray();
     if (changed) {
-      documentEpoch++;
+      pendingList = null;
+      closePreviewModal();
       promptDialog?.close();
       document.getElementById('handoff-review')?.close('cancel');
     }
-    if (changed && doc && doc.id) refreshTray(doc.id);
+    renderTray();
+    if (changed && doc) refreshTray(doc);
   });
 
   renderTray();
