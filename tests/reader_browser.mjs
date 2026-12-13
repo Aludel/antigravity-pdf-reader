@@ -583,7 +583,7 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   // and zooming only responds to the bottom HUD buttons (− / +).
   const beforePan = await page.evaluate(() => ({
     scale: document.querySelector('.kg-hud-scale')?.textContent,
-    tf: document.querySelector('.kg-viewport')?.style.transform,
+    tf: new DOMMatrix(document.querySelector('.kg-viewport').style.transform).toJSON(),
   }));
   await page.locator('.kg-frame').evaluate(el => {
     el.dispatchEvent(new WheelEvent('wheel', { deltaX: 48, deltaY: 32, bubbles: true, cancelable: true }));
@@ -591,13 +591,14 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   });
   const afterPan = await page.evaluate(() => ({
     scale: document.querySelector('.kg-hud-scale')?.textContent,
-    tf: document.querySelector('.kg-viewport')?.style.transform,
+    tf: new DOMMatrix(document.querySelector('.kg-viewport').style.transform).toJSON(),
   }));
   assert.equal(afterPan.scale, beforePan.scale, 'Wheel scroll & pinch must never change Knowledge Map zoom');
-  assert.notEqual(afterPan.tf, beforePan.tf, 'Two-finger wheel scroll must pan the Knowledge Map canvas');
+  assert.equal(afterPan.tf.e, beforePan.tf.e - 48);
+  assert.equal(afterPan.tf.f, beforePan.tf.f - 32);
   await page.locator('.kg-hud-btn').filter({ hasText: '+' }).click();
   const afterZoomIn = await page.innerText('.kg-hud-scale');
-  assert.notEqual(afterZoomIn, beforePan.scale, 'Bottom HUD + button must zoom in');
+  assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
   await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
   // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle.
   await page.locator('.kg-secondary-btn').click();
@@ -645,6 +646,12 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   // Expanding to modal mode closes on jump so the PDF is unobstructed.
   await page.click('.kg-dock-toggle');
   assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
+  const wideHandle = page.locator('.kg-sheet-resizer');
+  assert.ok(await wideHandle.isVisible());
+  const wideHeight = (await page.locator('.kg-details').boundingBox()).height;
+  await wideHandle.press('ArrowDown');
+  assert.ok((await page.locator('.kg-details').boundingBox()).height < wideHeight - 30);
+  await wideHandle.press('Home');
   await page.click('.kg-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await page.click('#btn-more');

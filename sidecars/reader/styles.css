@@ -2165,8 +2165,37 @@ body.kg-resizing .kg-resizer::after {
   grid-template-columns: minmax(0, 1fr) minmax(264px, 312px);
 }
 .kg-sheet-resizer {
-  display: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  height: 12px;
+  cursor: ns-resize;
+  border-top: 1px solid var(--ag-border);
+  background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
+  touch-action: none;
 }
+.kg-sheet-resizer::before {
+  content: "";
+  width: 34px;
+  height: 3.5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ag-fg-muted) 38%, transparent);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+.kg-sheet-resizer:hover::before,
+.kg-sheet-resizer:focus-visible::before,
+body.kg-sheet-resizing .kg-sheet-resizer::before {
+  width: 46px;
+  background: color-mix(in srgb, var(--ag-accent) 75%, transparent);
+}
+
+.kg-dialog:not(.kg-details-collapsed) .kg-body {
+  grid-template-rows: minmax(0, 1fr) 12px minmax(0, min(var(--kg-sheet-height, 100%), 100% - 12px));
+}
+.kg-stage-wrap { grid-row: 1 / -1; grid-column: 1; }
+.kg-sheet-resizer { grid-row: 2; grid-column: 2; }
+.kg-details { grid-row: 3; grid-column: 2; }
 body.kg-sheet-resizing,
 body.kg-sheet-resizing * {
   cursor: ns-resize !important;
@@ -3136,32 +3165,7 @@ body.kg-sheet-resizing * {
   }
   .kg-stage-wrap {
     flex: 1 1 0;
-    min-height: 110px;
-  }
-  .kg-sheet-resizer {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    height: 12px;
-    cursor: ns-resize;
-    border-top: 1px solid var(--ag-border);
-    background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
-    touch-action: none;
-  }
-  .kg-sheet-resizer::before {
-    content: "";
-    width: 34px;
-    height: 3.5px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--ag-fg-muted) 38%, transparent);
-    transition: background 0.14s ease, width 0.14s ease;
-  }
-  .kg-sheet-resizer:hover::before,
-  .kg-sheet-resizer:focus-visible::before,
-  body.kg-sheet-resizing .kg-sheet-resizer::before {
-    width: 46px;
-    background: color-mix(in srgb, var(--ag-accent) 75%, transparent);
+    min-height: min(110px, 30%);
   }
   .kg-details {
     flex: 0 1 auto;
@@ -3190,32 +3194,7 @@ body.kg-sheet-resizing * {
   }
   .kg-stage-wrap {
     flex: 1 1 0;
-    min-height: 110px;
-  }
-  .kg-sheet-resizer {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    height: 12px;
-    cursor: ns-resize;
-    border-top: 1px solid var(--ag-border);
-    background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
-    touch-action: none;
-  }
-  .kg-sheet-resizer::before {
-    content: "";
-    width: 34px;
-    height: 3.5px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--ag-fg-muted) 38%, transparent);
-    transition: background 0.14s ease, width 0.14s ease;
-  }
-  .kg-sheet-resizer:hover::before,
-  .kg-sheet-resizer:focus-visible::before,
-  body.kg-sheet-resizing .kg-sheet-resizer::before {
-    width: 46px;
-    background: color-mix(in srgb, var(--ag-accent) 75%, transparent);
+    min-height: min(110px, 30%);
   }
   .kg-details {
     flex: 0 1 auto;

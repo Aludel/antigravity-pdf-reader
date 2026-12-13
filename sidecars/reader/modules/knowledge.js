@@ -714,9 +714,10 @@ export async function openKnowledge(initialize = false) {
   let sheetDrag = null;
   const applySheetHeight = px => {
     const bh = body.clientHeight || 0;
-    if (bh < 200) return;
-    const minH = 84;
-    const maxH = Math.max(minH, Math.round(bh - 110));
+    const stacked = getComputedStyle(body).display === 'flex';
+    const reserve = stacked ? Math.min(110, bh * 0.3) : 0;
+    const maxH = Math.max(0, bh - sheetResizer.offsetHeight - reserve);
+    const minH = Math.min(84, maxH * 0.65);
     const clamped = Math.max(minH, Math.min(maxH, Math.round(px)));
     body.style.setProperty('--kg-sheet-height', `${clamped}px`);
   };
@@ -1415,6 +1416,9 @@ export async function openKnowledge(initialize = false) {
     const cancelEdit = seed.candidate ? () => inspect() : showCard;
     const formHead = el('div', 'kg-form-head');
     formHead.append(el('h3', 'kg-sec-title', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
+    if (seed.candidate) {
+      formHead.append(button(tr('Back to results', '返回结果'), cancelEdit, 'kg-ghost-btn'));
+    }
     form.append(formHead);
     const name = field(form, tr('Name', '名称'), 'name', sample.name);
     name.required = true;
