@@ -59,7 +59,8 @@ doc.save(sys.argv[1])
   const [output] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(10000) });
   const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 1180, height: 800 } });
+  const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', err => { errors.push(err.message); console.error(err.message); });
@@ -396,6 +397,20 @@ with pymupdf.open(sys.argv[1]) as doc:
   assert.match(await page.getAttribute('#btn-auto-annotate', 'title'), /30/);
   assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
   assert.equal(readerState().annotation_until, beforeDisconnect);
+  // Reopening the reader while disconnected must not turn the pending marker into a false "off".
+  const reopened = await context.newPage();
+  reopened.setDefaultTimeout(8000);
+  try {
+    await reopened.route('**/api/annotation-mode', route => route.abort());
+    await reopened.route('**/api/state', route => route.abort());
+    await reopened.goto(page.url());
+    await reopened.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+    assert.match(await reopened.getAttribute('#btn-auto-annotate', 'title'), /30/);
+    assert.equal(await reopened.evaluate(() => window.__pdfReaderBridge.autoAnnotate), false);
+    assert.equal(readerState().annotation_until, beforeDisconnect);
+  } finally {
+    await reopened.close();
+  }
   await page.evaluate(() => window.reconnect());
   await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
   assert.equal(readerState().annotation_fp, '');

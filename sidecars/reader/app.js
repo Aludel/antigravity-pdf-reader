@@ -1702,6 +1702,12 @@ function setAnnotationMode(mode, enabled) {
 
 async function readAnnotationMode() {
   try {
+    // A new or reloaded tab may itself be offline. Preserve a pending opt-out
+    // until the server confirms it, even if this first lookup fails.
+    if (!modeSaving && !revoking && localStorage.getItem(MODE_KEY) === 'revoking') {
+      revoking = true;
+      setAnnotationMode({ revision: S.annotationMode }, true);
+    }
     const mode = await api('/api/annotation-mode', {});
     if (modeSaving) return;
     const saved = localStorage.getItem(MODE_KEY);
@@ -1787,11 +1793,12 @@ async function setActiveContext(ctx) {
     updated_at: new Date().toISOString(),
   };
   renderContextChip();
-  await reportState({ immediate: true, sendActiveContext: true, includeImageUpload: Boolean(ctx.dataUrl) });
+  const published = await reportState({ immediate: true, sendActiveContext: true, includeImageUpload: Boolean(ctx.dataUrl) });
   // In standalone mode, also put a concise hint on clipboard so user can paste or just ask
   if (window.__PDF_READER_STANDALONE__) {
     const ref = `[PDF: ${cleanTitle(S.doc.name)}, ${T().shortPage(page, bp)}]${ctx.quote ? ` "${ctx.quote.slice(0, 140)}"` : ' [Area capture pinned]'}`;
-    const instruction = S.autoAnnotate ? (S.lang === 'zh'
+    const canAnnotate = published && S.autoAnnotate && !revoking && S.annotationSession && S.cid === currentConversation();
+    const instruction = canAnnotate ? (S.lang === 'zh'
       ? '请先调用 pdf_current()，按 annotation_request 将本次完整回答写回 PDF 批注。'
       : 'Call pdf_current() and follow annotation_request to save the full answer as a PDF annotation.') : '';
     copyText(ref + (instruction ? '\n' + instruction : ''), true).catch(() => {});
