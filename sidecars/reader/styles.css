@@ -1811,3 +1811,7 @@ body.ns-resizing .split-resizer {
   display: grid; gap: 6px; margin-bottom: 8px; width: 100%; padding: 14px;
   overflow-wrap: anywhere; background: var(--ag-card); border-radius: 12px;
 }
+
+.kg-ai label { display: block; cursor: pointer; overflow-wrap: anywhere; }
+.kg-ai input { margin-right: 8px; accent-color: var(--ag-accent); }
+.kg-ai small { color: var(--ag-fg-2); }

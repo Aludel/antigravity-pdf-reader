@@ -19,6 +19,19 @@ const requests = [];
 const provider = createServer(async (req, res) => {
   let source = '';
   for await (const chunk of req) source += chunk;
+  const prompt = JSON.parse(source).messages?.[0]?.content?.[0]?.text;
+  if (prompt?.startsWith('PDF_GRAPH:')) {
+    const { pages } = JSON.parse(prompt.split('\n').at(-1));
+    const graph = pages[0].page === 1 ? {
+      nodes: [{ name: '向量', origin: 'concept', summary: '多个分量', page: 2, quote: '偏导数组成的向量' },
+        { name: '虚构', origin: 'concept', page: 2, quote: 'not in this book' }],
+      edges: [{ source: '向量', target: '梯度', relation: 'requires', weight: 3,
+        reason: '用向量定义梯度', page: 2, quote: '梯度是指由各个偏导数组成的向量' }],
+    } : { nodes: [], edges: [] };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(graph) } }] }));
+    return;
+  }
   requests.push(JSON.parse(source));
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
@@ -580,6 +593,15 @@ with pymupdf.open() as doc:
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
+  await page.click('.kg-ai summary');
+  await page.click('.kg-generate');
+  await page.waitForSelector('.kg-accept-graph');
+  assert.equal(await page.locator('.kg-ai label').count(), 2);
+  assert.equal(await page.locator('.kg-node').count(), 4);
+  await page.click('.kg-accept-graph');
+  await page.locator('.kg-details h2').filter({ hasText: '向量' }).waitFor();
+  assert.equal(await page.locator('.kg-node').count(), 5);
+  assert.match(await page.innerText('.kg-connection'), /梯度/);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {
