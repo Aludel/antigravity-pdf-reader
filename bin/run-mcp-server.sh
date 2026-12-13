@@ -21,11 +21,11 @@ candidates=(
 fallback=""
 for py in "${candidates[@]}"; do
   [[ -n "${py}" && -x "${py}" ]] || continue
-  "${py}" -c "import mcp" >/dev/null 2>&1 || continue
-  if "${py}" -c "import pymupdf" >/dev/null 2>&1 || "${py}" -c "import fitz" >/dev/null 2>&1; then
+  engine=$("${py}" "${SCRIPT_DIR}/check-python.py" 2>/dev/null) || continue
+  if [[ "${engine}" == "pymupdf" ]]; then
     exec "${py}" "${SERVER}" "$@"
   fi
-  if [[ -z "${fallback}" ]] && "${py}" -c "import pypdf" >/dev/null 2>&1; then
+  if [[ -z "${fallback}" && "${engine}" == "pypdf" ]]; then
     fallback="${py}"
   fi
 done
@@ -34,5 +34,5 @@ if [[ -n "${fallback}" ]]; then
   exec "${fallback}" "${SERVER}" "$@"
 fi
 
-echo "pdf-reader: No Python 3 with 'mcp' and 'pymupdf' (or 'pypdf') found. Install with: pip install mcp pymupdf" >&2
+echo "pdf-reader: No Python 3 with 'mcp' and 'pymupdf' (or 'pypdf') found. Install with: pip install -r requirements.txt" >&2
 exit 1

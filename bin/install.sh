@@ -204,4 +204,4 @@ case "${TARGET}" in
     ;;
 esac
 
-echo "Done! Ensure Python dependencies are installed: pip install mcp pymupdf"
+echo "Done! Ensure Python dependencies are installed: pip install -r requirements.txt"

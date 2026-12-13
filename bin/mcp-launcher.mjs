@@ -8,7 +8,7 @@
  *   - DeepSeek Harness (`dsh` via `@deepseek-ai/dsh-mcp-client` or `.dsh/mcp.json`)
  *
  * Locates a Python 3 interpreter with `mcp` + `pymupdf` (or `pypdf`), falling back
- * to `uv run --with mcp --with pymupdf` if available, and forwards stdio cleanly.
+ * to `uv run --with-requirements requirements.txt` if available, and forwards stdio cleanly.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -29,11 +29,6 @@ for (const key of ['PDF_READER_NOTES_DIR', 'PDF_READER_PYTHON']) {
   if (!env[key] || /^\$\{user_config\./.test(env[key]) || !env[key].trim()) {
     delete env[key];
   }
-}
-
-function hasModule(py, mod) {
-  const r = spawnSync(py, ['-c', `import ${mod}`], { stdio: 'ignore', timeout: 5000 });
-  return r.status === 0;
 }
 
 function which(bin) {
@@ -62,14 +57,13 @@ const seen = new Set();
 for (const py of candidates) {
   if (seen.has(py) || !existsSync(py)) continue;
   seen.add(py);
-  if (!hasModule(py, 'mcp')) continue;
-  if (hasModule(py, 'pymupdf') || hasModule(py, 'fitz')) {
+  const probe = spawnSync(py, [join(__dirname, 'check-python.py')], { encoding: 'utf8', timeout: 8000 });
+  if (probe.status !== 0) continue;
+  if (probe.stdout.trim() === 'pymupdf') {
     chosen = py;
     break;
   }
-  if (!fallback && hasModule(py, 'pypdf')) {
-    fallback = py;
-  }
+  if (!fallback && probe.stdout.trim() === 'pypdf') fallback = py;
 }
 
 const extraArgs = process.argv.slice(2);
@@ -94,10 +88,10 @@ if (chosen || fallback) {
 } else {
   const uv = which('uv') || (!IS_WIN && existsSync(join(HOME, '.local', 'bin', 'uv')) ? join(HOME, '.local', 'bin', 'uv') : '');
   if (uv) {
-    launch(uv, ['run', '--with', 'mcp', '--with', 'pymupdf', 'python3', SERVER, ...extraArgs]);
+    launch(uv, ['run', '--no-project', '--python', '>=3.10', '--with-requirements', join(PLUGIN_ROOT, 'requirements.txt'), 'python3', SERVER, ...extraArgs]);
   } else {
     process.stderr.write(
-      "pdf-reader: Could not find Python 3 with 'mcp' and 'pymupdf' (or 'uv'). Run: pip install mcp pymupdf\n",
+      "pdf-reader: Could not find Python 3 with 'mcp' and 'pymupdf' (or 'uv'). Run: pip install -r requirements.txt\n",
     );
     process.exit(1);
   }
