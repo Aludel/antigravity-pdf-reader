@@ -182,6 +182,10 @@ try {
   await a.keyboard.press('k');
   const link = a.locator('.annotationLayer a[href^="#"]').first();
   await link.waitFor();
+  // PDF.js deliberately disables annotation links during text selection.
+  // Start this independent hover check with no selection or selection overlay.
+  await a.evaluate(() => document.getSelection()?.removeAllRanges());
+  await a.locator('.pdfViewer .textLayer.selecting').first().waitFor({ state: 'detached' });
   await link.hover();
   await a.waitForTimeout(420); // Exceeds the normal 350 ms preview delay.
   assert.equal(await a.locator('#link-peek-canvas').evaluate(el => el.width * el.height), 0);
