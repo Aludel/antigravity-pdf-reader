@@ -26,6 +26,7 @@ On-disk layout:
 from __future__ import annotations
 
 import base64
+import binascii
 import contextlib
 import datetime as dt
 import errno
@@ -37,9 +38,11 @@ import secrets
 import tempfile
 import shutil
 import sqlite3
+import stat
 import sys
 import time
 import urllib.parse
+import zlib
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -126,6 +129,9 @@ DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ITEM_ID_RE = re.compile(r"^[a-z]{2}_[A-Za-z0-9_]{6,60}$")
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 MAX_CAPTURE_BYTES = 12 * 1024 * 1024
+PNG_DATA_URL_PREFIX = "data:image/png;base64,"
+MAX_CAPTURE_BASE64_CHARS = 4 * ((MAX_CAPTURE_BYTES + 2) // 3)
+MAX_SINGLE_CAPTURE_SIDE = 2400  # Same ceiling as the MCP PDF crop renderer.
 
 STRING_FIELDS = [
     ("quote", 4000),
@@ -2309,6 +2315,123 @@ def _freeze_tray_snapshot(
     }
 
 
+def _is_capture_png(image: bytes) -> bool:
+    """Verify the PNG chunk framing and checksums without decompressing the image."""
+    view = memoryview(image)
+    if (len(view) < 57 or view[:16] != PNG_SIG + bytes((0, 0, 0, 13)) + b"IHDR"
+            or not int.from_bytes(view[16:20], "big") or not int.from_bytes(view[20:24], "big")):
+        return False
+    offset, has_data = 8, False
+    while offset + 12 <= len(view):
+        size = int.from_bytes(view[offset:offset + 4], "big")
+        chunk_end = offset + 8 + size
+        if chunk_end + 4 > len(view):
+            return False
+        if zlib.crc32(view[offset + 4:chunk_end]) != int.from_bytes(view[chunk_end:chunk_end + 4], "big"):
+            return False
+        kind = view[offset + 4:offset + 8]
+        if kind == b"IEND":
+            return has_data and size == 0 and chunk_end + 4 == len(view)
+        has_data = has_data or kind == b"IDAT"
+        offset = chunk_end + 4
+    return False
+
+
+def _single_annotation_input(selection: Any, doc: dict) -> tuple[dict, bytes | None]:
+    """Validate only the confirmed material; never consult the capture tray or live selection."""
+    if not isinstance(selection, dict):
+        raise PdfError("Single selection must be an object.")
+    kind = selection.get("kind")
+    if kind not in ("selection", "area"):
+        raise PdfError("Single selection kind must be 'selection' or 'area'.")
+    fields = {"kind", "page", "bbox", "quote" if kind == "selection" else "image_data_url"}
+    if selection.keys() - fields:
+        raise PdfError("Unexpected single selection field; no image paths are accepted.")
+    page = selection.get("page")
+    if type(page) is not int or not 1 <= page <= _resolve_doc_page_count(doc):
+        raise PdfError("Selection page is out of range.")
+    bbox = selection.get("bbox")
+    if kind == "area" or bbox is not None:
+        if (not isinstance(bbox, list) or len(bbox) != 4
+                or any(type(v) not in (int, float) or not 0 <= v <= 1 for v in bbox)):
+            raise PdfError("Invalid selection rectangle.")
+        x, y, w, h = bbox
+        # Permit numerical rounding at the edges of a normalized PDF rectangle.
+        if w <= 0 or h <= 0 or x + w > 1 + 1e-9 or y + h > 1 + 1e-9:
+            raise PdfError("Selection rectangle is outside the page.")
+        bbox = [float(x), float(y), min(float(w), 1 - x), min(float(h), 1 - y)]
+        if min(bbox[2:]) <= 0:
+            raise PdfError("Invalid selection rectangle.")
+
+    quote, image = "", None
+    if kind == "selection":
+        raw_quote = selection.get("quote")
+        if not isinstance(raw_quote, str) or len(raw_quote) > 4000 or not raw_quote.strip():
+            raise PdfError("Provide a nonempty selection of at most 4000 characters.")
+        quote = raw_quote.strip()
+    else:
+        url = selection.get("image_data_url")
+        if not isinstance(url, str) or not url.startswith(PNG_DATA_URL_PREFIX):
+            raise PdfError("An area selection requires a PNG data URL.")
+        if len(url) > len(PNG_DATA_URL_PREFIX) + MAX_CAPTURE_BASE64_CHARS:
+            raise PdfError("Capture image exceeds 12 MiB.")
+        try:
+            image = base64.b64decode(url[len(PNG_DATA_URL_PREFIX):], validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise PdfError("Capture image is not valid base64.") from exc
+        if len(image) > MAX_CAPTURE_BYTES:
+            raise PdfError("Capture image exceeds 12 MiB.")
+        if not _is_capture_png(image):
+            raise PdfError("Capture is not a valid PNG image.")
+        width = int.from_bytes(image[16:20], "big")
+        height = int.from_bytes(image[20:24], "big")
+        if max(width, height) > MAX_SINGLE_CAPTURE_SIDE:
+            raise PdfError(f"Capture exceeds {MAX_SINGLE_CAPTURE_SIDE} pixels on its longest side.")
+    return {"kind": kind, "page": page, "quote": quote, "bbox": bbox}, image
+
+
+@contextlib.contextmanager
+def _stage_single_capture(conn: sqlite3.Connection, task_id: str, capture_id: str, image: bytes):
+    """Only the reader RPC can stage a single capture; call under the captures lock."""
+    path = CAPTURES_DIR / f"{capture_id}.png"
+    owned = False
+    try:
+        # The generated name cannot replace another file. No reader can use it
+        # until the owning task is committed after the complete write.
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        owned = True
+        with os.fdopen(fd, "wb") as f:
+            f.write(image)
+        yield f".pdfnotes/captures/{capture_id}.png"
+    except BaseException:
+        if owned:
+            # Do not delete a capture owned by a task whose commit already landed.
+            with contextlib.suppress(sqlite3.Error, OSError):
+                if not pdf_db.get_ai_task_ro(conn, task_id):
+                    path.unlink(missing_ok=True)
+        raise
+
+
+def _verify_single_capture(entry: dict) -> None:
+    """Check the retained snapshot before retrying or linking it to an annotation."""
+    if not entry["image_rel"]:
+        return
+    rel = entry["image_rel"]
+    if not re.fullmatch(r"\.pdfnotes/captures/tr_[a-f0-9]{32}\.png", rel):
+        raise PdfError("The submitted capture is unavailable. Select the material again.")
+    try:
+        flags = (os.O_RDONLY | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(os.open(NOTES_ROOT / rel, flags), "rb") as f:
+            st = os.fstat(f.fileno())
+            image = f.read(MAX_CAPTURE_BYTES + 1) if stat.S_ISREG(st.st_mode) and st.st_size <= MAX_CAPTURE_BYTES else b""
+    except OSError:
+        image = b""
+    if (not image or len(image) > MAX_CAPTURE_BYTES
+            or hashlib.sha256(image).hexdigest() != entry.get("image_sha256")):
+        raise PdfError("The submitted capture is unavailable. Select the material again.")
+
+
 def handoff_storage_id(token: str) -> str:
     """Only store the digest. A task listing must never reveal a usable bearer token."""
     if not re.fullmatch(r"ho_[0-9a-f]{64}", token):
@@ -2375,7 +2498,8 @@ def tray_handoff(
 
 def annotation_consent_active(state: dict, doc_id: str, fp: str) -> bool:
     """An offline or closed reader cannot renew its 30-second automatic writeback lease."""
-    return (isinstance(state, dict) and bool(fp) and state.get("doc_id") == doc_id
+    return (isinstance(state, dict) and state.get("question_flows") != 2
+            and bool(fp) and state.get("doc_id") == doc_id
             and state.get("annotation_enabled") is True and state.get("annotation_fp") == fp
             and bool(state.get("annotation_session")) and bool(state.get("annotation_revision"))
             and type(state.get("annotation_until")) is int and state["annotation_until"] > time.time() * 1000)
@@ -2409,6 +2533,9 @@ def ai_task_create(
     retry_of: str | None = None,
     requested_fp: str | None = None,
     annotation_binding: dict | None = None,
+    single_selection: dict | None = None,
+    single_destination: str | None = None,
+    stage_capture=None,
 ) -> dict:
     doc = _require_doc(doc_id)
     check_annotation_binding(annotation_binding, doc_id, doc["fp"])
@@ -2418,19 +2545,39 @@ def ai_task_create(
     tgt_mode = str(target_mode or "pdf_annotation").strip().lower()
     if tgt_mode not in TASK_TARGET_MODES:
         raise PdfError(f"Unsupported target_mode: {tgt_mode}")
+    selection, image, image_digest = None, None, None
+    if single_selection is not None:
+        if stage_capture is None:
+            raise PdfError("Confirm the single selection in the reader.")
+        if (tgt_mode != "pdf_annotation" or tray_ids is not None or anchor_page or anchor_bbox is not None
+                or anchor_quote or annotation_binding is not None):
+            raise PdfError("Single selection cannot be combined with tray, anchor or automatic annotation fields.")
+        if not isinstance(requested_fp, str) or not requested_fp or not idempotency_key:
+            raise PdfError("Single selection requires a document fingerprint and submission key.")
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 8000:
+            raise PdfError("Provide a nonempty question of at most 8000 characters.")
+        if retry_of and ex_mode != "direct":
+            raise PdfError("Only direct annotation errors can be retried.")
+        ttl_seconds = min(ttl_seconds, MCP_TASK_TTL_SECONDS)
+    if requested_fp is not None and (requested_fp != doc["fp"] or not _verified_book(doc)):
+        raise PdfError("PDF changed. Reopen before submitting.")
+    if single_selection is not None:
+        selection, image = _single_annotation_input(single_selection, doc)
+        image_digest = hashlib.sha256(image).hexdigest() if image is not None else None
     clean_bbox = None
     if anchor_bbox is not None:
         cleaned = clean_rects([anchor_bbox])
         if not cleaned:
             raise PdfError("Invalid anchor_bbox")
         clean_bbox = cleaned[0]
-    if requested_fp is not None and (requested_fp != doc["fp"] or not _verified_book(doc)):
-        raise PdfError("PDF changed. Reopen before submitting.")
     # A retry must describe the original input, even for an implicit tray/anchor
     # that cannot be reconstructed after the user clears their selection.
     owner = str(owner_id or "").strip() if ex_mode == "direct" else None
     content_digest = _request_digest(doc["fp"], prompt, tray_ids, anchor_page, clean_bbox, anchor_quote)
-    if annotation_binding is not None:
+    if selection is not None:
+        content_digest = _request_digest("single_selection", doc["fp"], prompt, selection, image_digest,
+                                         single_destination)
+    elif annotation_binding is not None:
         content_digest = _request_digest(content_digest, annotation_binding)
     request_digest = _request_digest(content_digest, owner, retry_of)
     if idempotency_key:
@@ -2444,8 +2591,9 @@ def ai_task_create(
     eff_owner = (owner or f"gw_{os.getpid()}_{secrets.token_hex(3)}") if ex_mode == "direct" else None
     expected_fp = str(doc.get("fp") or "")
     with FileLock(CAPTURES_DIR / ".captures"):
-        conn = _open_rw()
-        try:
+        with contextlib.closing(_open_rw()) as conn, contextlib.ExitStack() as captures:
+            if selection is not None and not _verified_book(doc):
+                raise PdfError("PDF changed. Reopen before submitting.")
             # The captures lock serializes lookup, snapshot and insertion across workers.
             if idempotency_key:
                 existing = pdf_db.get_ai_task_ro(conn, task_id)
@@ -2470,8 +2618,27 @@ def ai_task_create(
                 if snap.get("content_digest") != content_digest:
                     raise PdfError("Retry request changed. Submit a new selection instead.")
                 for entry in snap["tray_items"]:
-                    if entry["image_rel"] and not (NOTES_ROOT / entry["image_rel"]).is_file():
+                    if selection is not None:
+                        _verify_single_capture(entry)
+                    elif entry["image_rel"] and not (NOTES_ROOT / entry["image_rel"]).is_file():
                         raise PdfError("Retry capture is no longer available")
+            elif selection is not None:
+                capture_id = "tr_" + secrets.token_hex(16)
+                image_rel = captures.enter_context(stage_capture(conn, task_id, capture_id, image)) if image is not None else ""
+                entry = {**selection, "id": capture_id, "image_rel": image_rel,
+                         "book_page": format_book_page(selection["page"], doc)}
+                if image_digest is not None:
+                    entry["image_sha256"] = image_digest
+                snap = {
+                    "input_mode": "single_selection",
+                    "doc_id": doc["id"],
+                    "doc_name": doc.get("name") or "",
+                    "source_fp": expected_fp,
+                    "prompt": prompt,
+                    "anchor": {k: selection[k] for k in ("page", "bbox", "quote")},
+                    "tray_items": [entry],
+                    "content_digest": content_digest,
+                }
             else:
                 snap = _freeze_tray_snapshot(
                     conn, doc, tray_ids, str(prompt or ""), int(anchor_page or 0),
@@ -2480,6 +2647,8 @@ def ai_task_create(
                 snap["content_digest"] = content_digest
                 if annotation_binding is not None:
                     snap["annotation_binding"] = annotation_binding
+            if selection is not None and not _verified_book(doc):
+                raise PdfError("PDF changed. Reopen before submitting.")
             anchor = snap["anchor"]
             task = pdf_db.ai_task_create_rw(
                 conn,
@@ -2504,8 +2673,6 @@ def ai_task_create(
                 expected_source_fp=expected_fp,
             )
             return {"task": task}
-        finally:
-            conn.close()
 
 
 def ai_task_get(task_id: str) -> dict | None:
@@ -2649,6 +2816,10 @@ def ai_task_complete(
         if binding is not None and (req_page or quote or bbox is not None):
             raise PdfError("Automatic answers must use the original annotation anchor.")
         tray_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
+        if snap.get("input_mode") == "single_selection":
+            if req_page or quote or bbox is not None:
+                raise PdfError("Single-selection answers must use the confirmed annotation anchor.")
+            _verify_single_capture(tray_items[0])
         eff_page = req_page or int(task.get("anchor_page") or 0)
         if eff_page <= 0 and tray_items:
             eff_page = int(tray_items[0].get("page") or 1)
@@ -3040,11 +3211,21 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         )
 
     if method == "ai_task_create":
+        selection_fields = {}
+        if "single_selection" in p:
+            if (not isinstance(p["single_selection"], dict)
+                    or any(k in ("tray_ids", "annotation_binding", "auto_annotate") or k.startswith("anchor_")
+                           for k in p)):
+                raise PdfError("Single selection cannot be combined with tray, anchor or automatic annotation fields.")
+            selection_fields = {
+                "single_selection": p["single_selection"], "single_destination": p.get("single_destination"),
+                "stage_capture": _stage_single_capture,
+            }
         return ai_task_create(
             str(p.get("doc") or ""),
             execution_mode=str(p.get("execution_mode") or "mcp"),
             target_mode=str(p.get("target_mode") or "pdf_annotation"),
-            prompt=str(p.get("prompt") or ""),
+            prompt=p.get("prompt") if selection_fields else str(p.get("prompt") or ""),
             tray_ids=p.get("tray_ids"),
             anchor_page=int(p.get("anchor_page") or 0),
             anchor_bbox=p.get("anchor_bbox"),
@@ -3055,6 +3236,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             retry_of=p.get("retry_of"), requested_fp=p.get("fp"),
             annotation_binding=p.get("annotation_binding"),
             ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
+            **selection_fields,
         )
 
     if method == "ai_task_update":

@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import hashlib
 import http.client
 import importlib
@@ -2670,7 +2671,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.store.write_json_atomic(self.store.STATE_FILE, state)
         args = self.srv.pdf_current(include_capture=False)["annotation_request"]["begin_args"]
         tid = self.srv.pdf_add_note(**args)["task_id"]
-        for changes in ({"annotation_enabled": False}, {"annotation_until": 1},
+        for changes in ({"annotation_enabled": False}, {"annotation_until": 1}, {"question_flows": 2},
                         {"annotation_revision": "restored-anchor"}, {"annotation_session": "new-grant"},
                         {"conversation_id": "chat-b"}, {"doc_id": self.doc_b["id"]}):
             with self.subTest(changes=changes):
@@ -4418,6 +4419,172 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(json.loads(archived.read_text("utf-8")), data["pending"])
         self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
         self.assertEqual(log.read_text("utf-8"), "replacement")
+
+    def test_single_annotation_pins_text_independently_of_tray_or_live_opt_in(self):
+        store = self.store
+        doc = store.register_doc(str(_build_sample_pdf(self.root / "single-text.pdf")))
+        store.tray_add(doc["id"], 1, kind="selection", quote="Unconfirmed tray draft")
+        before = store.tray_list(doc["id"])
+        self._set_active_doc(self.doc_b["id"], tray_prompt="Independent chat draft")
+        selection = {"kind": "selection", "page": 2, "quote": "Multi-head projections", "bbox": [.1, .2, .4, .05]}
+        req = dict(doc=doc["id"], fp=doc["fp"], execution_mode="mcp", idempotency_key="single-text",
+                   single_selection=selection, prompt="Why are several heads needed?")
+        task = store._dispatch_rpc("ai_task_create", req)["task"]
+        self.assertEqual(task["snapshot"]["input_mode"], "single_selection")
+        self.assertNotIn("annotation_binding", task["snapshot"])
+        self.assertFalse(store.load_items(doc["id"]))
+        self.assertTrue(store._dispatch_rpc("ai_task_create", req)["replayed"])
+        frozen = self.srv.pdf_current(task_id=task["id"], include_capture=False)
+        self.assertEqual(frozen["prompt"], req["prompt"])
+        self.assertEqual(len(frozen["capture_tray"]), 1)
+        self.assertEqual(tuple(frozen["anchor"][k] for k in ("page", "quote", "bbox")),
+                         (2, selection["quote"], selection["bbox"]))
+        self.assertEqual(store.tray_list(doc["id"]), before)
+        for override in ({"page": 1}, {"quote": "Different excerpt"}, {"bbox": [.3, .3, .4, .4]}):
+            with self.subTest(override=override), self.assertRaisesRegex(self.db.PdfError, "confirmed annotation anchor"):
+                self.srv.pdf_add_note(source_task_id=task["id"], comment="Answer", **override)
+        self.assertEqual(self.srv.pdf_add_note(source_task_id=task["id"], begin_generation=True)["status"], "streaming")
+        result = self.srv.pdf_add_note(source_task_id=task["id"], comment="Complete answer")
+        duplicate = self.srv.pdf_add_note(source_task_id=task["id"], comment="Duplicate answer")
+        self.assertEqual(result["note_id"], duplicate["note_id"])
+        self.assertEqual(len(store.load_items(doc["id"])), 1)
+        [note] = store.load_items(doc["id"])
+        self.assertEqual((note["page"], note["quote"], note["rects"], note["comment"]),
+                         (2, selection["quote"], [selection["bbox"]], "Complete answer"))
+        self.assertFalse(store.load_items(self.doc_b["id"]))
+        self.assertEqual(store.tray_list(doc["id"]), before)
+
+    def test_single_annotation_png_is_immutable_replay_is_idempotent_and_retry_reuses_file(self):
+        import base64
+
+        doc, store = self.doc_a, self.store
+        url = "data:image/png;base64," + self.TINY_PNG_B64
+        area = {"kind": "area", "page": 1, "bbox": [.1, .2, .4, .3], "image_data_url": url}
+        req = dict(doc=doc["id"], fp=doc["fp"], execution_mode="mcp", prompt="Explain the figure",
+                   single_selection=area, idempotency_key="single-crop")
+        task = store._dispatch_rpc("ai_task_create", req)["task"]
+        result = self.srv.pdf_current(task_id=task["id"])
+        self.assertEqual(len(result), 2)
+        metadata, inline = json.loads(result[0]), result[1]
+        self.assertEqual(inline.data, base64.b64decode(self.TINY_PNG_B64))
+        self.assertEqual(len(metadata["capture_tray"]), 1)
+        [entry] = metadata["capture_tray"]
+        path = store.NOTES_ROOT / entry["image_rel"]
+        self.assertEqual(entry["image_sha256"], hashlib.sha256(inline.data).hexdigest())
+        self.assertNotIn("image_data_url", json.dumps(task["snapshot"]))
+        self.assertTrue(store._dispatch_rpc("ai_task_create", req)["replayed"])
+        again = self.srv.pdf_add_note(source_task_id=task["id"], comment="Answer anchored to the crop")
+        self.assertTrue(again["ok"])
+        self.assertEqual(store.load_items(doc["id"])[0]["image"], entry["image_rel"])
+        self.assertTrue(path.is_file())
+        self.assertEqual(store.tray_list(doc["id"])["items"], [])
+
+        direct = {**req, "execution_mode": "direct", "owner_id": "gw-single", "single_destination": "mock-model"}
+        first = store._dispatch_rpc("ai_task_create", direct)["task"]
+        store.ai_task_fail(first["id"], "fixture_failure", owner_id="gw-single")
+        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+        retry = {**direct, "retry_of": first["id"], "idempotency_key": "single-retry"}
+        for change in ({"prompt": "Different question"}, {"single_destination": "other-model"},
+                       {"single_selection": {**area, "bbox": [.2, .2, .4, .3]}}):
+            with self.subTest(change=change), self.assertRaisesRegex(self.db.PdfError, "Retry request changed"):
+                store._dispatch_rpc("ai_task_create", {**retry, **change})
+        reused = store._dispatch_rpc("ai_task_create", retry)["task"]
+        self.assertEqual(reused["snapshot"], first["snapshot"])
+        self.assertTrue(store._dispatch_rpc("ai_task_create", retry)["replayed"])
+        self.assertEqual(len(list(store.CAPTURES_DIR.glob("*.png"))), 2)
+        [direct_entry] = reused["snapshot"]["tray_items"]
+        (store.NOTES_ROOT / direct_entry["image_rel"]).write_bytes(b"unavailable")
+        store.ai_task_fail(reused["id"], "fixture_failure", owner_id="gw-single")
+        with self.assertRaisesRegex(self.db.PdfError, "capture is unavailable"):
+            store._dispatch_rpc("ai_task_create", {**retry, "retry_of": reused["id"], "idempotency_key": "clean-retry"})
+        self.assertTrue(path.is_file())
+
+    def test_single_annotation_rejects_invalid_input_and_cleans_failed_capture(self):
+        store, doc = self.store, self.doc_a
+        url = "data:image/png;base64," + self.TINY_PNG_B64
+        area = {"kind": "area", "page": 1, "bbox": [.1, .2, .4, .3], "image_data_url": url}
+        req = dict(doc=doc["id"], fp=doc["fp"], execution_mode="mcp", prompt="Question",
+                   single_selection=area, idempotency_key="reject-invalid")
+        for change in ({"single_selection": None}, {"tray_ids": []}, {"anchor_page": 1},
+                       {"annotation_binding": None}, {"auto_annotate": False}, {"fp": ""}, {"fp": self.doc_b["fp"]},
+                       {"prompt": " "}, {"idempotency_key": None}):
+            with self.subTest(change=change), self.assertRaises(self.db.PdfError):
+                store._dispatch_rpc("ai_task_create", {**req, **change})
+        for change in ({"page": "1"}, {"page": 2}, {"page": True}, {"bbox": [.9, .1, .2, .1]},
+                       {"bbox": [0, 0, True, .1]}, {"bbox": None}, {"image_rel": "not-from-the-reader.png"},
+                       {"image_data_url": "data:image/png;base64,invalid@base64"},
+                       {"image_data_url": url[:-12]}, {"image_data_url": "data:image/jpeg;base64," + self.TINY_PNG_B64}):
+            with self.subTest(change=change), self.assertRaises(self.db.PdfError):
+                store._dispatch_rpc("ai_task_create", {**req, "single_selection": {**area, **change}})
+        with patch.object(self.db, "ai_task_create_rw", side_effect=self.db.PdfError("fixture commit failed")):
+            with self.assertRaisesRegex(self.db.PdfError, "fixture commit failed"):
+                store._dispatch_rpc("ai_task_create", req)
+        self.assertEqual(list(store.CAPTURES_DIR.glob("*.png")), [])
+        self.assertEqual(list(store.CAPTURES_DIR.glob("*.tmp")), [])
+        self.assertEqual(store.ai_task_list(doc["id"], active_only=False), [])
+
+        stage = store._stage_single_capture
+
+        @contextlib.contextmanager
+        def replace_during_capture(*args):
+            with stage(*args) as saved:
+                replacement = self.pdf_a.with_suffix(".replace")
+                replacement.write_bytes(self.pdf_b.read_bytes())
+                replacement.replace(self.pdf_a)
+                yield saved
+
+        with patch.object(store, "_stage_single_capture", side_effect=replace_during_capture):
+            with self.assertRaisesRegex(self.db.PdfError, "PDF changed"):
+                store._dispatch_rpc("ai_task_create", req)
+        self.assertEqual(list(store.CAPTURES_DIR.glob("*.png")), [])
+        self.assertEqual(store.ai_task_list(doc["id"], active_only=False), [])
+
+    def test_single_annotation_caps_png_dimensions_before_storing(self):
+        import base64
+        import pymupdf
+
+        store, doc = self.store, self.doc_a
+
+        def area_png(width, height):
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height), 0)
+            pixmap.clear_with(255)
+            return "data:image/png;base64," + base64.b64encode(pixmap.tobytes("png")).decode("ascii")
+
+        def submit(key, width, height):
+            return store._dispatch_rpc("ai_task_create", dict(doc=doc["id"], fp=doc["fp"], prompt="Explain",
+                single_selection={"kind": "area", "page": 1, "bbox": [.1, .1, .6, .1],
+                                  "image_data_url": area_png(width, height)}, idempotency_key=key))
+
+        side = store.MAX_SINGLE_CAPTURE_SIDE
+        accepted = submit("accepted-dimensions", side, 16)["task"]
+        self.assertEqual(accepted["status"], "queued")
+        for width, height in ((side + 1, 16), (16, side + 1)):
+            with self.subTest(width=width, height=height), self.assertRaisesRegex(self.db.PdfError, "2400 pixels"):
+                submit("excessive-dimensions", width, height)
+        self.assertEqual(len(list(store.CAPTURES_DIR.glob("*.png"))), 1)
+        self.assertEqual(len(store.ai_task_list(doc["id"])), 1)
+
+    def test_single_annotation_respects_cancellation_expiry_and_pdf_replacement(self):
+        store, doc = self.store, self.doc_a
+        req = dict(doc=doc["id"], fp=doc["fp"], execution_mode="mcp", prompt="Explain",
+                   single_selection={"kind": "selection", "page": 1, "quote": "Alpha"})
+        cancelled = store._dispatch_rpc("ai_task_create", {**req, "idempotency_key": "cancel",
+                                                          "ttl_seconds": 2 * store.MCP_TASK_TTL_SECONDS})["task"]
+        self.assertLessEqual(cancelled["expires_at"], int(store.time.time()) + store.MCP_TASK_TTL_SECONDS)
+        expired = store._dispatch_rpc("ai_task_create", {**req, "idempotency_key": "expire"})["task"]
+        replaced = store._dispatch_rpc("ai_task_create", {**req, "idempotency_key": "replace"})["task"]
+        store.ai_task_cancel(cancelled["id"], doc_id=doc["id"])
+        with contextlib.closing(store._open_rw()) as conn, conn:
+            conn.execute("UPDATE ai_tasks SET expires_at=0 WHERE id=?", (expired["id"],))
+        for task in (cancelled, expired):
+            with self.subTest(task=task["id"]), self.assertRaises(self.db.PdfError):
+                self.srv.pdf_add_note(source_task_id=task["id"], comment="Should not save")
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        with self.assertRaisesRegex(self.db.PdfError, "PDF changed"):
+            store._dispatch_rpc("ai_task_create", {**req, "idempotency_key": "stale-reader"})
+        result = self.srv.pdf_add_note(source_task_id=replaced["id"], comment="Different edition")
+        self.assertTrue(result.get("document_changed"))
+        self.assertFalse(store.load_items(doc["id"]))
 
     def test_submission_replay_and_retry_after_tray_cleanup(self) -> None:
         doc = self.doc_a["id"]

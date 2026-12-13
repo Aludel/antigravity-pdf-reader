@@ -20,6 +20,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -673,6 +674,128 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     }
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('single annotation HTTP route confirms direct destination and sends only its frozen crop', async t => {
+  const py = findPython('pymupdf, pydantic');
+  if (!py) {
+    t.skip('Python with pymupdf + pydantic not available in this environment');
+    return;
+  }
+  const root = mkdtempSync(join(tmpdir(), 'pdf-reader-single-annot-'));
+  const notes = join(root, 'notes');
+  const runDir = join(root, 'run');
+  const pdf = join(root, 'sample.pdf');
+  const mkPdf = spawnSync(py, ['-c',
+    'import sys,pymupdf; d=pymupdf.open(); d.new_page(); d.new_page(); d.save(sys.argv[1])', pdf],
+  { encoding: 'utf-8', timeout: 8000 });
+  assert.equal(mkPdf.status, 0, mkPdf.stderr);
+
+  const sent = [];
+  const provider = http.createServer(async (req, res) => {
+    let json = '';
+    for await (const chunk of req) json += chunk;
+    sent.push(JSON.parse(json));
+    if (sent.length === 1) {
+      res.writeHead(503).end('Fixture temporarily unavailable');
+    } else {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(
+        'data: {"choices":[{"delta":{"content":"A complete answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+    }
+  });
+  let child;
+  t.after(async () => {
+    provider.close();
+    provider.closeAllConnections();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+      child.kill();
+      await exited;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  provider.listen(0, '127.0.0.1');
+  await once(provider, 'listening');
+  const recipient = '127.0.0.1:' + provider.address().port;
+  child = spawn(process.execPath, [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone'], {
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: runDir, PDF_READER_PYTHON: py,
+      PDF_READER_AI_PROVIDER: 'openai', OPENAI_BASE_URL: 'http://' + recipient, OPENAI_API_KEY: 'fixture',
+      PDF_READER_AI_MODEL: 'fixture-model' },
+    stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  const [output] = await once(child.stdout, 'data', { signal: AbortSignal.timeout(10000) });
+  const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const port = Number(new URL(url).port);
+  const preload = await httpRequest(port, '/preload.js', {});
+  const key = preload.body.match(/'x-pdf-reader-token': '([a-f0-9]+)'/)[1];
+  async function post(path, payload) {
+    const res = await httpRequest(port, path, { 'x-pdf-reader-token': key, Origin: url }, payload);
+    assert.equal(res.status, 200, res.body);
+    return JSON.parse(res.body);
+  }
+  const { doc } = await post('/api/open', { path: pdf });
+  const book = { doc: doc.id, fp: doc.fp };
+  const state = { doc: doc.id, page: 1, tray_prompt: 'Separate draft for chat' };
+  const prior = await post('/api/annotation-mode', {});
+  const grant = await post('/api/annotation-mode', { enabled: true, expected: prior.revision });
+  const oldState = { ...state, cid: 'old-chat', auto_annotate: true, annotation_mode: grant.revision,
+    annotation_fp: doc.fp, annotation_sent: Date.now() };
+  const active = await post('/api/state', oldState);
+  assert.ok(active.annotation_until > Date.now());
+  assert.equal((await post('/api/state', { ...state, question_flows: 2 })).ok, true);
+  const retired = await post('/api/annotation-mode', {});
+  assert.equal(retired.enabled, false);
+  assert.notEqual(retired.revision, grant.revision);
+  assert.equal((await post('/api/annotation-mode', { enabled: true, expected: retired.revision })).ok, false);
+  assert.equal((await post('/api/state', { ...oldState, annotation_sent: Date.now() })).revoked, true);
+  assert.equal((await post('/api/ai/annotate', { ...book, auto_annotate: true,
+    annotation_session: active.annotation_session, cid: 'old-chat' })).ok, false);
+  await post('/api/state', state);
+  assert.equal(JSON.parse(readFileSync(join(runDir, 'state.json'), 'utf8')).question_flows, 2);
+  const tray = await post('/api/tray/add', { ...book, kind: 'selection', page: 1, quote: 'Draft tray excerpt' });
+  assert.equal(tray.ok, true);
+  const request = { ...book, execution_mode: 'direct', idempotency_key: 'direct-crop-key',
+    recipient, provider: 'openai', model: 'fixture-model', prompt: 'Explain the formula',
+    single_selection: { kind: 'area', page: 2, bbox: [.1, .2, .3, .4],
+      image_data_url: 'data:image/png;base64,' + TINY_PNG_B64 } };
+  for (const mixed of [{ model: 'unconfirmed-model' }, { tray_ids: [tray.item.id] }, { auto_annotate: false }]) {
+    assert.equal((await post('/api/ai/annotate', { ...request, ...mixed })).ok, false);
+  }
+  assert.equal(sent.length, 0);
+  const first = await post('/api/ai/annotate', request);
+  const same = await post('/api/ai/annotate', request);
+  assert.equal(first.ok, true, first.error);
+  assert.equal(same.task_id, first.task_id);
+  assert.equal(first.task.snapshot.input_mode, 'single_selection');
+  assert.equal(first.task.snapshot.tray_items.length, 1);
+  assert.equal(first.task.anchor_page, 2);
+
+  async function waitForTerminal(id) {
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline) {
+      const result = await post('/api/ai/task-status', { doc: doc.id, id });
+      if (['error', 'done', 'cancelled'].includes(result.status)) return result;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail('Direct task did not settle');
+  }
+  assert.equal((await waitForTerminal(first.task_id)).status, 'error');
+  assert.equal(sent.length, 1);
+  const retry = await post('/api/ai/annotate', { ...request, idempotency_key: 'direct-crop-retry', retry_of: first.task_id });
+  assert.equal(retry.ok, true, retry.error);
+  assert.equal((await waitForTerminal(retry.task_id)).status, 'done');
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0], sent[1]);
+  assert.equal(sent[0].model, request.model);
+  const [text, image] = sent[0].messages[0].content;
+  assert.match(text.text, /Explain the formula/);
+  assert.doesNotMatch(text.text, /Draft tray excerpt|Separate draft for chat/);
+  assert.equal(image.image_url.url, request.single_selection.image_data_url);
+  assert.deepEqual(await post('/api/tray/list', book), { ok: true, items: [tray.item], sig: tray.sig, tray_prompt: state.tray_prompt });
+  const snapshot = await post('/api/doc', { doc: doc.id });
+  assert.equal(snapshot.items.length, 1);
+  assert.equal(snapshot.items[0].page, 2);
+  assert.equal(snapshot.items[0].comment, 'A complete answer');
 });
 
 test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) => {
