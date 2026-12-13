@@ -5,7 +5,7 @@
 
 import { on, emit } from './bus.js';
 import { M1State, setTray, setTrayPrompt, tr } from './state.js';
-import { trayApi, fetchCaptureObjectUrl } from './api.js';
+import { apiPost, trayApi, fetchCaptureObjectUrl } from './api.js';
 
 const thumbCache = new Map();
 let initialized = false;
@@ -227,6 +227,13 @@ export function renderTray() {
     if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
   }
 
+  const native = document.getElementById('tray-native');
+  if (native) {
+    native.classList.toggle('hidden', !M1State.aiConfig.nativeDraft || !currentChat() || !imgCount);
+    native.disabled = launching || busy || imgCount > 8;
+    native.textContent = tr(`Attach PNG (${imgCount})`, `挂到输入框 (${imgCount})`);
+    native.title = tr('Paste only checked images into the unsent draft', '仅粘贴勾选的图片，不发送');
+  }
   const copy = document.getElementById('tray-copy-chat');
   if (copy) {
     copy.disabled = launching || busy || !selectedCount;
@@ -315,7 +322,7 @@ export async function addToTray(payload) {
   }
 }
 
-function confirmHandoff(conversation, count) {
+function confirmHandoff(conversation, count, native = false) {
   const dialog = document.getElementById('handoff-review');
   const label = conversation ? tr('Send', '发送') : tr('Copy', '复制');
   document.getElementById('handoff-title').textContent = tr(
@@ -329,12 +336,52 @@ function confirmHandoff(conversation, count) {
     '持有此令牌且能访问本机 PDF Reader MCP 的人，可在 24 小时内读取所选材料。',
   );
   document.getElementById('handoff-cancel').textContent = tr('Cancel', '取消');
-  document.getElementById('handoff-confirm').textContent = label;
+  const confirm = document.getElementById('handoff-confirm');
+  const opt = document.getElementById('native-opt-in');
+  const check = opt.querySelector('input');
+  opt.hidden = !native;
+  check.checked = false;
+  confirm.disabled = native;
+  check.onchange = () => { confirm.disabled = !check.checked; };
+  confirm.textContent = native ? tr('Paste images', '粘贴图片') : label;
+  if (native) {
+    document.getElementById('handoff-title').textContent = tr(
+      `Attach ${count} PNGs to the Antigravity draft?`, `将 ${count} 张图片挂到 Antigravity 草稿？`);
+    document.getElementById('handoff-warning').textContent = tr(
+      'Only checked images. No text or automatic send. Uses macOS Accessibility and replaces the clipboard, leaving the last image. Keep this conversation in front. Check thumbnails before sending.',
+      '只粘贴勾选的图片，不含问题文字，不自动发送。需要 macOS 辅助功能权限，剪贴板将被替换并保留最后一张图。请保持当前会话在前台，发送前核对缩略图。');
+    opt.querySelector('span').textContent = tr('Enable for this operation only', '仅本次启用自动挂载');
+  }
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => {
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true });
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm' && (!native || check.checked)), { once: true });
   });
+}
+
+async function attachImages() {
+  const conversation = currentChat();
+  const { id: doc, fp } = M1State.doc || {};
+  const sig = M1State.traySig;
+  const ids = M1State.trayItems.filter(it => it.selected !== false && it.image_rel).map(it => it.id);
+  if (!conversation || !doc || !fp || !ids.length || ids.length > 8 || busy || launching || !M1State.aiConfig.nativeDraft) return;
+  busy = true;
+  renderTray();
+  try {
+    if (!await confirmHandoff(conversation, ids.length, true)) return;
+    if (currentChat() !== conversation || doc !== M1State.doc?.id || fp !== M1State.doc.fp || sig !== M1State.traySig) {
+      return toast(tr('Selection or conversation changed', '会话或截图选择已变化，请重试'));
+    }
+    toast(tr('Preparing images…', '正在准备图片，首次使用需编译本地助手…'));
+    await apiPost('/api/tray/native-draft', { doc, fp, sig, conversation, ids, confirm: true });
+    toast(tr(`Check for ${ids.length} images before sending. Nothing was sent.`,
+      `请核对输入框中是否有 ${ids.length} 张图片。尚未发送。`));
+  } catch (err) {
+    toast(err.message || String(err));
+  } finally {
+    busy = false;
+    renderTray();
+  }
 }
 
 async function handleSendToChat(sendNow) {
@@ -468,6 +515,7 @@ export function initTray() {
       }
     });
   }
+  document.getElementById('tray-native')?.addEventListener('click', attachImages);
   btnChat?.addEventListener('click', () => handleSendToChat(true));
   document.getElementById('tray-copy-chat')?.addEventListener('click', () => handleSendToChat(false));
   if (btnAi) btnAi.addEventListener('click', () => handleWriteAiNote());

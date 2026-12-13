@@ -38,3 +38,5 @@ You have full control over all locally stored data at all times:
 For privacy or security questions, please open an issue at <https://github.com/Aludel/antigravity-pdf-reader/issues> or see [SECURITY.md](SECURITY.md).
 
 **Optional AI graph generation.** Confirming the displayed provider and model sends the whole indexed book text, cached OCR and recent generated concept names in batches to the configured direct provider. This may incur charges. No request is made by indexing alone. Closing the panel stops subsequent batches, but does not recall requests already sent.
+
+**Optional macOS draft attachment.** The embedded Antigravity reader can invoke a locally compiled Accessibility helper after per-operation confirmation. It pastes checked PNGs into the current draft without submitting it. The system clipboard is overwritten. Clipboard history, Universal Clipboard and the host may retain the images. OS permission persists until revoked. See [setup and limitations](docs/native-draft.md).

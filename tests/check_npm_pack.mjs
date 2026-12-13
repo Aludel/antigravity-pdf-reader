@@ -12,6 +12,7 @@ for (const path of files) {
 }
 for (const path of [
   ...readdirSync('server').filter(f => f.endsWith('.py')).map(f => 'server/' + f),
+  'sidecars/reader/native-draft.mjs', 'sidecars/reader/attach-macos.swift',
   'sidecars/reader/vendor/pdfjs/build/pdf.min.mjs',
   'sidecars/reader/vendor/pdfjs/build/pdf.worker.min.mjs',
   'sidecars/reader/vendor/katex/katex.min.js',

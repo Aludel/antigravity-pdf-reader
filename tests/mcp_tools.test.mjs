@@ -160,6 +160,8 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
   assert.match(html, /id=["']split-resizer["']/, 'index.html must contain #split-resizer');
 
   const jsFiles = [
+    'sidecars/reader/native-draft.mjs',
+    'sidecars/reader/modules/graph-ai.js',
     'sidecars/reader/main.mjs',
     'sidecars/reader/loader.js',
     'sidecars/reader/app.js',
@@ -672,4 +674,16 @@ test('focus groups direct neighbors with one card per concept and preserves dire
   assert.equal(groups.size, 3);
   assert.deepEqual(['a', 'c', 'd'].map(id => groups.get(id).side), [-1, 1, 0]);
   assert.equal(groups.get('a').links.length, 2);
+});
+
+test('native draft validates the exact selected PNG set and version before launching a helper', async () => {
+  const { selectedImages } = await import('../sidecars/reader/native-draft.mjs');
+  const items = ['aaaa','bbbb','cccc'].map(id => ({ id, selected: id !== 'bbbb', image_rel: '.pdfnotes/captures/tr_' + id + '.png' }));
+  const tray = { sig: 'db:7', items: [...items, { id: 'text', selected: true }] };
+  const req = { sig: tray.sig, fp: 'book', ids: ['aaaa','cccc'] };
+  assert.deepEqual(selectedImages(req, tray), [items[0], items[2]]);
+  assert.throws(() => selectedImages({ ...req, sig: 'db:6' }, tray));
+  assert.throws(() => selectedImages({ ...req, ids: ['aaaa','bbbb'] }, tray));
+  items[0].image_rel = '../private.png';
+  assert.throws(() => selectedImages(req, tray));
 });

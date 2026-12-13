@@ -68,6 +68,7 @@ export function setTrayPrompt(prompt) {
 export function setAiConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
   M1State.aiConfig = {
+    nativeDraft: cfg.nativeDraft === true,
     directAvailable: Boolean(cfg.directAvailable && cfg.recipient),
     recipient: cfg.recipient || null,
     provider: cfg.provider || null,

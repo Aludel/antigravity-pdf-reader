@@ -1230,6 +1230,16 @@ api('/api/tray/clear', async (d) => {
   return { ok: true, removed: Number(res?.removed || 0), items: res.items, sig: res.sig };
 });
 
+api('/api/tray/native-draft', async d => {
+  if (!IS_MAC || IS_STANDALONE) throw new Error('Requires the macOS Antigravity sidecar.');
+  const { attachDraft } = await import('./native-draft.mjs');
+  return attachDraft(d, async () => {
+    const doc = await getDocCached(d.doc, { refresh: true });
+    if (!doc?.fp || doc.fp !== d.fp) throw new Error('PDF changed. Reopen the reader.');
+    return worker.call('tray_list', { doc: doc.id });
+  }, resolveCapturePath);
+});
+
 api('/api/tray/handoff', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_handoff', {
@@ -1454,6 +1464,7 @@ api('/api/ai/config', () => {
   const cfg = detectDirectAiProvider();
   return {
     ok: true,
+    nativeDraft: IS_MAC && !IS_STANDALONE,
     directAvailable: Boolean(cfg),
     provider: cfg ? cfg.provider : null,
     recipient: cfg?.recipient || null,
