@@ -610,7 +610,15 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   });
   assert.ok(editFit.detInside && editFit.saveVisible, `Edit form should stay inside dialog without clipping: ${JSON.stringify(editFit)}`);
   const sheetHandle = await page.locator('.kg-sheet-resizer').boundingBox();
-  if (sheetHandle && sheetHandle.height > 0) {
+  assert.ok(sheetHandle && sheetHandle.height > 0, 'Docked editor should have a visible resize handle');
+  {
+    await page.fill('.kg-edit-form [name="name"]', 'Unsaved name');
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + editFit.h - 24, { steps: 6 });
+    await page.mouse.up();
+    assert.equal(await page.inputValue('.kg-edit-form [name="name"]'), 'Unsaved name');
+    await page.locator('.kg-sheet-resizer').press('Home');
     await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
     await page.mouse.down();
     await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + 110, { steps: 6 });

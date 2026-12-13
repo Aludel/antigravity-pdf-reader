@@ -468,8 +468,8 @@ export async function openKnowledge(initialize = false) {
   const sheetResizer = el('div', 'kg-sheet-resizer');
   sheetResizer.setAttribute('role', 'separator');
   sheetResizer.setAttribute('aria-orientation', 'horizontal');
-  sheetResizer.setAttribute('aria-label', tr('Drag up or down to resize details panel', '上下拖动调整详情面板高度，向下拉可收起'));
-  sheetResizer.title = tr('Drag up/down to resize (double-click to reset)', '上下拖动调整高度，拉到底部收起（双击重置）');
+  sheetResizer.setAttribute('aria-label', tr('Drag up or down to resize details panel', '上下拖动调整详情面板高度'));
+  sheetResizer.title = tr('Drag up/down to resize (double-click to reset)', '上下拖动调整高度（双击重置）');
   sheetResizer.tabIndex = 0;
   const details = el('section', 'kg-details');
   const stats = el('span', 'kg-stats');
@@ -721,7 +721,7 @@ export async function openKnowledge(initialize = false) {
     body.style.setProperty('--kg-sheet-height', `${clamped}px`);
   };
   sheetResizer.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || !detailsOpen) return;
+    if (sheetDrag || e.button !== 0 || !detailsOpen) return;
     e.preventDefault();
     const curH = details.getBoundingClientRect().height;
     sheetDrag = { id: e.pointerId, startY: e.clientY, startH: curH, lastH: curH };
@@ -740,13 +740,13 @@ export async function openKnowledge(initialize = false) {
     sheetDrag = null;
     document.body.classList.remove('kg-sheet-resizing');
     try { if (e?.pointerId !== undefined) sheetResizer.releasePointerCapture(e.pointerId); } catch {}
-    if (finalH < 64) {
-      if (details.querySelector('.kg-edit-form') && selected) showCard();
+    if (e.type === 'pointerup' && finalH < 64 && !details.querySelector('.kg-edit-form, .kg-results')) {
       setDetailsOpen(false);
     }
   };
   sheetResizer.addEventListener('pointerup', endSheetDrag);
   sheetResizer.addEventListener('pointercancel', endSheetDrag);
+  sheetResizer.addEventListener('lostpointercapture', endSheetDrag);
   sheetResizer.addEventListener('dblclick', () => resetSheetHeight());
   sheetResizer.addEventListener('keydown', e => {
     if (!detailsOpen) return;
@@ -1415,14 +1415,6 @@ export async function openKnowledge(initialize = false) {
     const cancelEdit = seed.candidate ? () => inspect() : showCard;
     const formHead = el('div', 'kg-form-head');
     formHead.append(el('h3', 'kg-sec-title', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
-    const closeFormBtn = button('', () => {
-      if (selected && !seed.candidate) showCard();
-      setDetailsOpen(false);
-    }, 'kg-tuck-details');
-    closeFormBtn.append(cardIcon('chevron'));
-    closeFormBtn.title = tr('Collapse panel', '收起面板');
-    closeFormBtn.setAttribute('aria-label', closeFormBtn.title);
-    formHead.append(closeFormBtn);
     form.append(formHead);
     const name = field(form, tr('Name', '名称'), 'name', sample.name);
     name.required = true;
