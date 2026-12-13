@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Local <code>pdf.js</code> context canvas &amp; 15-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
+  <strong>Local <code>pdf.js</code> context canvas &amp; 18-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 ---
 
 > **Release and source versions**
-> The v2.0.0 downloads predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. These sections describe the development source. Install the reader and MCP server from the same revision. Before trying the migration, back up your notes folder including the hidden `.pdfnotes` directory.
+> The v2.0.0 downloads include 14 MCP tools and predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. The development source described below has 18 tools. Install the reader and MCP server from the same revision.
 
 [Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese) · [Per-PDF book project guide](docs/book-project.md) (Chinese)
 
@@ -79,7 +79,12 @@
 
 ## 🚀 Installation
 
-Before upgrading to schema 3.4, close older reader and MCP processes and back up the notes directory, including the hidden .pdfnotes folder. Older tray entries without an edition fingerprint stay in the database but are hidden. Select the material again from the current PDF. The reader and annotated PDF export omit marks known to belong to other editions. Export also skips and counts marks with no verifiable edition. Direct annotations accept up to 12 MiB per PNG and 32 MiB in total.
+### Before switching development builds
+
+Close the reader and all MCP processes, then back up your entire notes directory, including the hidden `.pdfnotes` folder. Check `TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py). A build targeting 3.3 cannot upgrade to or open a 3.4 database.
+
+- **PDF edition checks** require [schema 3.4 support (#43)](https://github.com/Aludel/antigravity-pdf-reader/pull/43). In these builds, the reader hides tray entries and plugin annotations with missing or mismatched edition fingerprints but keeps the records. Reselect the material from the current PDF. Annotated PDF exports skip those annotations and report how many were omitted.
+- **Direct AI annotations:** Builds with [transfer limits (#44)](https://github.com/Aludel/antigravity-pdf-reader/pull/44) check the selected PNGs before sending: up to 12 MiB per image and 32 MiB per request. The 32 MiB limit does not apply to the entire stored tray.
 
 ### Prerequisites (All Hosts)
 
