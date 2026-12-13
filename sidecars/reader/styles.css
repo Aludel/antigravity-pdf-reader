@@ -1760,8 +1760,49 @@ body.ns-resizing .split-resizer {
   .ns-merge-columns textarea { height: 23vh; }
 }
 
-/* ---------------- Book knowledge map (Celestial Constellation & Roadmap UI) ---------------- */
+/* ---------------- Book knowledge map (Dockable Left Sidebar, Obsidian Physics Constellation & Roadmap UI) ---------------- */
+body.kg-resizing,
+body.kg-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+.kg-resizer {
+  position: relative;
+  flex: 0 0 6px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  background: var(--ag-border);
+  transition: background 0.15s ease;
+  z-index: 11;
+}
+.kg-resizer::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 2px;
+  height: 30px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ag-fg-muted) 42%, transparent);
+  transition: background 0.15s ease, height 0.15s ease;
+}
+.kg-resizer:hover,
+.kg-resizer:focus-visible,
+body.kg-resizing .kg-resizer {
+  background: color-mix(in srgb, var(--ag-accent) 42%, transparent);
+}
+.kg-resizer:hover::after,
+.kg-resizer:focus-visible::after,
+body.kg-resizing .kg-resizer::after {
+  background: var(--ag-accent);
+  height: 46px;
+}
+
 .kg-dialog {
+  container-type: inline-size;
+  container-name: kg-panel;
   width: min(1280px, 95vw);
   height: min(860px, 92vh);
   max-width: none;
@@ -1774,6 +1815,20 @@ body.ns-resizing .split-resizer {
   box-shadow: 0 24px 64px rgba(4, 10, 26, 0.34), 0 4px 16px rgba(4, 10, 26, 0.14);
   overflow: hidden;
   font-size: 13px;
+}
+.kg-dialog.kg-docked {
+  position: relative;
+  inset: auto;
+  margin: 0;
+  flex: 0 0 var(--kg-dock-width, 46%);
+  width: var(--kg-dock-width, 46%);
+  min-width: 280px;
+  height: 100%;
+  border: 0;
+  border-right: 1px solid var(--ag-border);
+  border-radius: 0;
+  box-shadow: none;
+  z-index: 10;
 }
 .kg-dialog[open] { display: flex; flex-direction: column; }
 .kg-dialog::backdrop {
@@ -1823,6 +1878,12 @@ body.ns-resizing .split-resizer {
   flex-wrap: wrap;
   margin-left: auto;
 }
+.kg-win-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
 .kg-search {
   width: clamp(148px, 16vw, 210px);
   height: 30px;
@@ -1854,7 +1915,8 @@ body.ns-resizing .split-resizer {
 .kg-dialog button:not(.kg-node):hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--ag-accent) 55%, var(--ag-border));
 }
-.kg-dialog .kg-bar-tools > button {
+.kg-dialog .kg-bar-tools > button,
+.kg-dialog .kg-win-controls > button {
   height: 30px;
   padding: 0 11px;
   font-size: 12px;
@@ -1888,6 +1950,7 @@ body.ns-resizing .split-resizer {
   filter: brightness(1.06);
   border-color: transparent;
 }
+.kg-dialog button.kg-dock-toggle,
 .kg-dialog button.kg-close {
   width: 30px;
   padding: 0;
@@ -1895,9 +1958,11 @@ body.ns-resizing .split-resizer {
   border-color: transparent;
   background: transparent;
   color: var(--ag-fg-muted);
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1;
 }
+.kg-dialog button.kg-close { font-size: 18px; }
+.kg-dialog button.kg-dock-toggle:hover,
 .kg-dialog button.kg-close:hover { background: var(--ag-hover); color: var(--ag-fg); border-color: transparent; }
 
 .kg-error:not(:empty) {
@@ -1934,7 +1999,8 @@ body.ns-resizing .split-resizer {
   color: var(--ag-accent);
   background: var(--reading-bg);
 }
-.kg-frame.is-dragging { cursor: grabbing; }
+.kg-frame.is-dragging,
+.kg-frame.is-node-dragging { cursor: grabbing; }
 .kg-frame:has(.kg-focused) { overflow: auto; cursor: default; display: flex; }
 
 .kg-defs { position: absolute; width: 0; height: 0; pointer-events: none; overflow: hidden; }
@@ -2059,19 +2125,38 @@ body.ns-resizing .split-resizer {
   font-weight: 550;
 }
 
-/* Celestial floating star nodes (no heavy boxy rectangle!; anchored precisely at star center) */
+/* Celestial floating star nodes (GPU translate3d locked to live SVG physics with zero lag) */
 .kg-stars .kg-node {
+  left: 0;
+  top: 0;
   width: auto;
   min-width: 92px;
   max-width: 168px;
   padding: 2px 6px 4px;
   gap: 0;
-  transform: translate(-50%, -39px);
+  transform: translate3d(calc(var(--kg-x, 0px) - 50%), calc(var(--kg-y, 0px) - 39px), 0);
+  will-change: transform;
+  cursor: grab;
+  touch-action: none;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
   color: #edf5ff;
+  transition: opacity 0.2s ease;
   --kg-ring-scale: 2.35;
+}
+.kg-stars .kg-node.is-dragging-node {
+  cursor: grabbing;
+  z-index: 6;
+}
+.kg-stars .kg-node.is-dragging-node .kg-star-svg {
+  transform: scale(1.18);
+}
+.kg-stars .kg-node.is-dragging-node .kg-node-label {
+  background: rgba(18, 42, 82, 0.96);
+  border-color: #7dd3fc;
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.36), 0 8px 24px rgba(4, 12, 32, 0.6);
 }
 .kg-stars .kg-node[data-stage="2"] { --kg-ring-scale: 2.8; }
 .kg-stars .kg-node[data-stage="2"][data-mentions="2"] { --kg-ring-scale: 3.0; }
@@ -2155,8 +2240,10 @@ body.ns-resizing .split-resizer {
   color: #fef3c7;
 }
 .kg-stars .kg-node:hover {
-  transform: translate(-50%, -39px) scale(1.07);
   z-index: 3;
+}
+.kg-stars .kg-node:hover .kg-star-svg {
+  transform: scale(1.1);
 }
 .kg-stars .kg-node:hover .kg-node-label {
   background: rgba(14, 28, 58, 0.92);
@@ -2668,6 +2755,23 @@ body.ns-resizing .split-resizer {
 .kg-dialog .kg-graph-footer button.kg-accept-graph { background: var(--ag-accent); border-color: transparent; color: var(--ag-accent-fg); font-weight: 600; }
 .kg-dialog .kg-graph-footer button.kg-discard { color: var(--ag-fg-2); background: transparent; border-color: transparent; }
 
+@container kg-panel (max-width: 740px) {
+  .kg-bar { padding: 8px 10px; gap: 6px; }
+  .kg-brand { order: 1; }
+  .kg-win-controls { order: 2; margin-left: auto; }
+  .kg-bar-tools { order: 3; margin-left: 0; width: 100%; gap: 5px; }
+  .kg-search { flex: 1 1 120px; width: auto; height: 28px; }
+  .kg-dialog .kg-bar-tools > button { height: 28px; padding: 0 9px; font-size: 11.5px; }
+  .kg-dialog .kg-win-controls > button { width: 28px; height: 28px; padding: 0; }
+  .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 52%) minmax(0, 1fr); }
+  .kg-dialog:has(.kg-results) .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(170px, 38%) minmax(0, 1fr); }
+  .kg-details { border-left: 0; border-top: 1px solid var(--ag-border); padding: 14px 14px 20px; }
+}
+@container kg-panel (max-width: 460px) {
+  .kg-legend { display: none; }
+  .kg-hud { right: 8px; bottom: 8px; }
+  .kg-dialog .kg-bar-tools > button { padding: 0 7px; }
+}
 @media (max-width: 780px) {
   .kg-body, .kg-dialog:has(.kg-results) .kg-body { grid-template-columns: 1fr; grid-template-rows: 42% 58%; }
   .kg-bar { max-height: 30vh; overflow-y: auto; }

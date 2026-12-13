@@ -364,13 +364,87 @@ function weightDots(weight) {
   return '●'.repeat(w) + '○'.repeat(3 - w);
 }
 
+function starEdgePath(a, b, idx, relation) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const curve = Math.min(44, dist * 0.14) * (idx % 2 ? 1 : -1);
+  const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
+  const my = (a.y + b.y) / 2 + (dx / dist) * curve;
+  if (relation === 'requires') {
+    const midX = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
+    const midY = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
+    const c1x = (a.x + mx) / 2;
+    const c1y = (a.y + my) / 2;
+    const c2x = (mx + b.x) / 2;
+    const c2y = (my + b.y) / 2;
+    return `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${c1x.toFixed(1)} ${c1y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)} Q${c2x.toFixed(1)} ${c2y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  }
+  return `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+}
+
+const KG_DOCK_WIDTH_KEY = 'pdf_reader_kg_dock_width_pct';
+const KG_DEFAULT_WIDTH_PCT = 46;
+const KG_MIN_WIDTH_PCT = 24;
+const KG_MAX_WIDTH_PCT = 82;
+let activePanel = null;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function loadDockWidthPct() {
+  try {
+    const raw = window.localStorage?.getItem(KG_DOCK_WIDTH_KEY);
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return clamp(n, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
+    }
+  } catch {}
+  return KG_DEFAULT_WIDTH_PCT;
+}
+
+function saveDockWidthPct(pct) {
+  try {
+    window.localStorage?.setItem(KG_DOCK_WIDTH_KEY, String(Math.round(pct * 10) / 10));
+  } catch {}
+}
+
+export function isKnowledgeOpen() {
+  return Boolean(activePanel?.isOpen());
+}
+
+export function closeKnowledge() {
+  activePanel?.close();
+}
+
 export async function openKnowledge(initialize = false) {
   const bridge = window.__pdfReaderBridge;
   const doc = bridge.doc;
   if (!doc || !doc.fp) return bridge.toast(tr('Open a PDF first', '请先打开 PDF'));
+  if (activePanel?.isOpen()) {
+    if (activePanel.docId === doc.id && activePanel.fp === doc.fp) {
+      if (initialize) activePanel.inspect();
+      else activePanel.close();
+      return;
+    }
+    activePanel.close();
+  }
+  const stageEl = document.getElementById('stage');
+  let docked = Boolean(stageEl);
+  let dockWidthPct = loadDockWidthPct();
+  let ignoreCloses = 0;
+
   const dialog = el('dialog', 'kg-dialog');
   dialog.id = 'knowledge-map';
   dialog.setAttribute('aria-label', tr('Knowledge map', '知识导图'));
+  const resizer = el('div', 'kg-resizer hidden');
+  resizer.id = 'kg-resizer';
+  resizer.setAttribute('role', 'separator');
+  resizer.setAttribute('aria-orientation', 'vertical');
+  resizer.setAttribute('aria-label', tr('Resize knowledge map sidebar', '拖动调整知识导图宽度'));
+  resizer.tabIndex = 0;
+
   const bar = el('header', 'kg-bar');
   const body = el('div', 'kg-body');
   const stageWrap = el('div', 'kg-stage-wrap');
@@ -388,17 +462,50 @@ export async function openKnowledge(initialize = false) {
   stageWrap.append(frame, legend, hud);
   body.append(stageWrap, details);
   dialog.append(createStarDefs(), bar, error, body);
-  document.body.append(dialog);
+  if (stageEl) stageEl.prepend(dialog, resizer);
+  else document.body.append(dialog);
+
+  let sim = null;
+  function stopSim() {
+    if (sim?.raf) {
+      cancelAnimationFrame(sim.raf);
+      sim.raf = 0;
+    }
+  }
+
+  function applyDockWidth(pct) {
+    if (!stageEl) return;
+    const sw = stageEl.clientWidth || 0;
+    let clamped = clamp(pct, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
+    if (sw >= 540) {
+      const minPct = Math.max(KG_MIN_WIDTH_PCT, (290 / sw) * 100);
+      const maxPct = Math.min(KG_MAX_WIDTH_PCT, ((sw - 220) / sw) * 100);
+      if (maxPct >= minPct) clamped = clamp(clamped, minPct, maxPct);
+    }
+    dockWidthPct = clamped;
+    stageEl.style.setProperty('--kg-dock-width', `${dockWidthPct.toFixed(1)}%`);
+  }
+
   const stop = on('state:doc', ({ doc: d }) => {
     if (d?.id !== doc.id || d?.fp !== doc.fp) dialog.close();
   });
   let frameResize = null;
   dialog.addEventListener('close', () => {
+    if (ignoreCloses > 0) {
+      ignoreCloses -= 1;
+      return;
+    }
+    stopSim();
     stop();
     frameResize?.disconnect();
+    stageEl?.classList.remove('kg-dock-open');
+    document.body.classList.remove('kg-resizing');
+    document.getElementById('btn-knowledge')?.classList.remove('active');
+    resizer.remove();
     dialog.remove();
-  }, { once: true });
-  dialog.showModal();
+    if (activePanel?.dialog === dialog) activePanel = null;
+  });
+
   const current = () => dialog.open && bridge.doc?.id === doc.id && bridge.doc?.fp === doc.fp;
   let data = { nodes: [], edges: [], revision: 0 };
   let selected = null;
@@ -409,6 +516,8 @@ export async function openKnowledge(initialize = false) {
   let canvasSize = { width: 0, height: 0 };
   let view = { x: 0, y: 0, scale: 1 };
   let userMoved = false;
+  const savedPositions = new Map();
+  let suppressClickId = null;
 
   const types = {
     concept: tr('Concept', '概念'),
@@ -454,13 +563,101 @@ export async function openKnowledge(initialize = false) {
   const scanBtn = button(tr('Initialize', '初始化'), () => inspect(), 'kg-scan');
   scanBtn.title = tr('Initialize PDF', 'PDF 初始化');
   const addBtn = button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add');
+  const dockBtn = button('', () => setDocked(!docked), 'kg-dock-toggle');
   const closeBtn = button('×', () => dialog.close(), 'kg-close');
   closeBtn.title = tr('Close (Esc)', '关闭 (Esc)');
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
   const barTools = el('div', 'kg-bar-tools');
-  barTools.append(search, mode, focus, filter, scanBtn, addBtn, closeBtn);
-  bar.append(brand, barTools);
+  barTools.append(search, mode, focus, filter, scanBtn, addBtn);
+  const winControls = el('div', 'kg-win-controls');
+  if (stageEl) winControls.append(dockBtn);
+  winControls.append(closeBtn);
+  bar.append(brand, barTools, winControls);
+
+  function setDocked(nextDocked) {
+    const target = Boolean(nextDocked && stageEl);
+    if (dialog.open) {
+      ignoreCloses += 1;
+      dialog.close();
+    }
+    docked = target;
+    dialog.classList.toggle('kg-docked', docked);
+    resizer.classList.toggle('hidden', !docked);
+    stageEl?.classList.toggle('kg-dock-open', docked);
+    if (docked) {
+      applyDockWidth(dockWidthPct);
+      dialog.show();
+    } else {
+      dialog.showModal();
+    }
+    dockBtn.textContent = docked ? '⤢' : '◧';
+    dockBtn.title = docked ? tr('Expand to full overlay', '放大为全屏视图') : tr('Dock to left sidebar', '停靠到左边栏');
+    dockBtn.setAttribute('aria-label', dockBtn.title);
+    requestAnimationFrame(() => {
+      if (current() && !focused && !userMoved && canvasSize.width) fitView();
+    });
+  }
+
+  // Left-sidebar resizer (drag, double-click reset, keyboard arrows)
+  let resizing = false;
+  resizer.addEventListener('pointerdown', e => {
+    if (!docked || e.button !== 0 || !stageEl) return;
+    e.preventDefault();
+    resizing = true;
+    document.body.classList.add('kg-resizing');
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
+  });
+  resizer.addEventListener('pointermove', e => {
+    if (!resizing || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    applyDockWidth(pct);
+  });
+  const endDockResize = e => {
+    if (!resizing) return;
+    resizing = false;
+    document.body.classList.remove('kg-resizing');
+    try {
+      if (e?.pointerId !== undefined) resizer.releasePointerCapture(e.pointerId);
+    } catch {}
+    saveDockWidthPct(dockWidthPct);
+  };
+  resizer.addEventListener('pointerup', endDockResize);
+  resizer.addEventListener('pointercancel', endDockResize);
+  resizer.addEventListener('dblclick', () => {
+    if (!docked) return;
+    applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+    saveDockWidthPct(dockWidthPct);
+  });
+  resizer.addEventListener('keydown', e => {
+    if (!docked) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      applyDockWidth(dockWidthPct + 2);
+      saveDockWidthPct(dockWidthPct);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      applyDockWidth(dockWidthPct - 2);
+      saveDockWidthPct(dockWidthPct);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+      saveDockWidthPct(dockWidthPct);
+    }
+  });
+
+  setDocked(docked);
+  document.getElementById('btn-knowledge')?.classList.add('active');
+  activePanel = {
+    dialog,
+    docId: doc.id,
+    fp: doc.fp,
+    isOpen: () => dialog.open,
+    close: () => dialog.close(),
+    inspect: () => inspect(),
+  };
 
   // Floating zoom / fit HUD for Star & Route canvas
   const zoomOutBtn = button('−', () => zoomAt(view.scale / 1.2), 'kg-hud-btn');
@@ -487,10 +684,24 @@ export async function openKnowledge(initialize = false) {
     if (focused || !canvasSize.width || !canvasSize.height) return applyTransform();
     const fw = frame.clientWidth || 720;
     const fh = frame.clientHeight || 520;
-    const scale = Math.max(0.48, Math.min(1.12, Math.min((fw - 44) / canvasSize.width, (fh - 56) / canvasSize.height)));
+    let minX = 0, maxX = canvasSize.width, minY = 0, maxY = canvasSize.height;
+    if (stars && sim?.nodes?.length) {
+      minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+      for (const n of sim.nodes) {
+        if (n.x < minX) minX = n.x;
+        if (n.x > maxX) maxX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.y > maxY) maxY = n.y;
+      }
+      const padX = 112, padY = 92;
+      minX -= padX; maxX += padX; minY -= padY; maxY += padY;
+    }
+    const bw = Math.max(260, maxX - minX);
+    const bh = Math.max(220, maxY - minY);
+    const scale = Math.max(0.45, Math.min(1.12, Math.min((fw - 36) / bw, (fh - 44) / bh)));
     view.scale = scale;
-    view.x = (fw - canvasSize.width * scale) / 2;
-    view.y = (fh - canvasSize.height * scale) / 2;
+    view.x = (fw - bw * scale) / 2 - minX * scale;
+    view.y = (fh - bh * scale) / 2 - minY * scale;
     userMoved = false;
     applyTransform();
   }
@@ -602,6 +813,8 @@ export async function openKnowledge(initialize = false) {
   }
 
   function drawFocus() {
+    stopSim();
+    sim = null;
     canvasSize = { width: 0, height: 0 };
     const around = neighborhood(data.edges, selected.id);
     const groups = [[], [], []];
@@ -677,6 +890,8 @@ export async function openKnowledge(initialize = false) {
     }
     frame.setAttribute('aria-label', stars ? tr('Stars', '星图') : tr('Route', '路线图'));
     if (!visible.length) {
+      stopSim();
+      sim = null;
       canvasSize = { width: 0, height: 0 };
       const empty = el('div', 'kg-empty-wrap');
       empty.append(brandMark(), el('p', 'kg-empty', nodes.length
@@ -688,8 +903,34 @@ export async function openKnowledge(initialize = false) {
       return;
     }
 
+    stopSim();
+    sim = null;
     const layout = stars ? constellationLayout(visible, edges, rank) : routeLayout(visible, rank);
     const { positions: ordered, width, height } = layout;
+    if (stars) {
+      // Preserve dragged positions across redraws; seed brand-new nodes near a neighbor or baseline.
+      const simNodes = visible.map(n => {
+        let pos = savedPositions.get(n.id);
+        if (!pos) {
+          const linked = edges.find(e => (e.source === n.id && savedPositions.has(e.target))
+            || (e.target === n.id && savedPositions.has(e.source)));
+          if (linked) {
+            const peer = savedPositions.get(linked.source === n.id ? linked.target : linked.source);
+            const base = ordered.get(n.id);
+            const ang = Math.atan2(base.y - height / 2, base.x - width / 2);
+            pos = { x: peer.x + Math.cos(ang) * 185, y: peer.y + Math.sin(ang) * 155 };
+          } else {
+            pos = { ...ordered.get(n.id) };
+          }
+          savedPositions.set(n.id, pos);
+        }
+        return { id: n.id, x: pos.x, y: pos.y, vx: 0, vy: 0, pinned: false, el: null };
+      });
+      const byId = new Map(simNodes.map(n => [n.id, n]));
+      sim = { nodes: simNodes, byId, edges: [], alpha: 0, raf: 0, lastTime: 0, dragging: null };
+      for (const sn of simNodes) ordered.set(sn.id, sn);
+    }
+
     canvasSize = { width, height };
     graph.style.width = width + 'px';
     graph.style.height = height + 'px';
@@ -726,20 +967,7 @@ export async function openKnowledge(initialize = false) {
       if (!a || !b || (!stars && e.relation !== 'requires')) continue;
       let d;
       if (stars) {
-        const dx = b.x - a.x, dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const curve = Math.min(44, dist * 0.14) * (idx % 2 ? 1 : -1);
-        const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
-        const my = (a.y + b.y) / 2 + (dx / dist) * curve;
-        if (e.relation === 'requires') {
-          const midX = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
-          const midY = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
-          const c1x = (a.x + mx) / 2, c1y = (a.y + my) / 2;
-          const c2x = (mx + b.x) / 2, c2y = (my + b.y) / 2;
-          d = `M${a.x} ${a.y} Q${c1x.toFixed(1)} ${c1y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)} Q${c2x.toFixed(1)} ${c2y.toFixed(1)} ${b.x} ${b.y}`;
-        } else {
-          d = `M${a.x} ${a.y} Q${mx.toFixed(1)} ${my.toFixed(1)} ${b.x} ${b.y}`;
-        }
+        d = starEdgePath(a, b, idx, e.relation);
       } else {
         const x1 = a.x + 86, x2 = b.x - 86;
         const ctrl = Math.max(36, Math.abs(x2 - x1) * 0.44);
@@ -747,6 +975,7 @@ export async function openKnowledge(initialize = false) {
       }
       const stroke = stars ? relationStroke(e.relation) : 'currentColor';
       const litEndpoints = (nodeById.get(e.source)?.stage || 0) > 0 || (nodeById.get(e.target)?.stage || 0) > 0;
+      const boundEls = [];
       if (stars) {
         const aura = svg('path', {
           d, fill: 'none', class: 'kg-edge-glow',
@@ -757,6 +986,7 @@ export async function openKnowledge(initialize = false) {
         aura.dataset.target = e.target;
         lines.append(aura);
         edgeEls.push(aura);
+        boundEls.push(aura);
       }
       const path = svg('path', {
         d,
@@ -774,6 +1004,7 @@ export async function openKnowledge(initialize = false) {
       if (e.relation !== 'requires') path.setAttribute('stroke-dasharray', e.relation === 'related' ? '3 5' : '6 4');
       lines.append(path);
       edgeEls.push(path);
+      boundEls.push(path);
       if (stars && e.relation === 'requires' && litEndpoints) {
         const flow = svg('path', {
           d, fill: 'none', class: 'kg-edge-flow',
@@ -784,6 +1015,10 @@ export async function openKnowledge(initialize = false) {
         flow.dataset.target = e.target;
         lines.append(flow);
         edgeEls.push(flow);
+        boundEls.push(flow);
+      }
+      if (stars && sim) {
+        sim.edges.push({ a, b, idx, relation: e.relation, weight: e.weight || 2, els: boundEls });
       }
     }
     graph.append(lines);
@@ -798,6 +1033,7 @@ export async function openKnowledge(initialize = false) {
     }
 
     function setHover(id) {
+      if (sim?.dragging && id !== sim.dragging.id) return;
       graph.classList.toggle('kg-has-hover', Boolean(id));
       const lit = id ? adjacent.get(id) : null;
       for (const [nid, nodeEl] of nodeEls.entries()) {
@@ -808,11 +1044,155 @@ export async function openKnowledge(initialize = false) {
       }
     }
 
+    function updateStarDOM() {
+      if (!sim) return;
+      for (const sn of sim.nodes) {
+        if (!sn.el) continue;
+        sn.el.style.setProperty('--kg-x', `${sn.x.toFixed(1)}px`);
+        sn.el.style.setProperty('--kg-y', `${sn.y.toFixed(1)}px`);
+      }
+      for (const se of sim.edges) {
+        const d = starEdgePath(se.a, se.b, se.idx, se.relation);
+        for (const edgeEl of se.els) edgeEl.setAttribute('d', d);
+      }
+    }
+
+    function wakeSim(heat = 0.85) {
+      if (!sim || !stars || focused) return;
+      sim.alpha = Math.max(sim.alpha, heat);
+      if (sim.raf) return;
+      const activeSim = sim;
+      activeSim.lastTime = performance.now();
+      const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      const tick = now => {
+        if (sim !== activeSim || !current()) {
+          activeSim.raf = 0;
+          return;
+        }
+        const dt = Math.min(2, Math.max(0.5, (now - activeSim.lastTime) / 16.67));
+        activeSim.lastTime = now;
+        const sNodes = activeSim.nodes;
+        const nCount = sNodes.length;
+        const alpha = activeSim.alpha;
+
+        // 1. Pairwise soft repulsion keeps stars airy & clears space when dragging through a cluster.
+        if (nCount >= 2 && nCount <= 180) {
+          const cutoff2 = 320 * 320;
+          for (let i = 0; i < nCount; i += 1) {
+            const na = sNodes[i];
+            for (let j = i + 1; j < nCount; j += 1) {
+              const nb = sNodes[j];
+              const dx = nb.x - na.x;
+              const dy = nb.y - na.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < cutoff2) {
+                const dist = Math.sqrt(d2) || 0.5;
+                const force = (4800 / (d2 + 260)) * alpha * dt;
+                const fx = (dx / dist) * force;
+                const fy = (dy / dist) * force;
+                if (!na.pinned) { na.vx -= fx; na.vy -= fy; }
+                if (!nb.pinned) { nb.vx += fx; nb.vy += fy; }
+              }
+            }
+          }
+        }
+
+        // 2. Elastic edge springs (Hooke's law) so linked stars follow organically like Obsidian.
+        for (const se of activeSim.edges) {
+          const dx = se.b.x - se.a.x;
+          const dy = se.b.y - se.a.y;
+          const dist = Math.hypot(dx, dy) || 0.5;
+          const ideal = 195 - (se.weight - 1) * 18;
+          const k = (0.055 + se.weight * 0.018) * alpha * dt;
+          const pull = (dist - ideal) * k;
+          const fx = (dx / dist) * pull;
+          const fy = (dy / dist) * pull;
+          if (!se.a.pinned) { se.a.vx += fx; se.a.vy += fy; }
+          if (!se.b.pinned) { se.b.vx -= fx; se.b.vy -= fy; }
+        }
+
+        // 3. Soft live-centroid gravity keeps disconnected stars nearby without rubber-banding drags back.
+        if (nCount >= 2) {
+          let cx = 0, cy = 0;
+          for (const sn of sNodes) { cx += sn.x; cy += sn.y; }
+          cx /= nCount; cy /= nCount;
+          const cg = 0.0024 * alpha * dt;
+          for (const sn of sNodes) {
+            if (sn.pinned) continue;
+            sn.vx += (cx - sn.x) * cg;
+            sn.vy += (cy - sn.y) * cg;
+          }
+        }
+
+        // 4. Critically damped integration.
+        const damp = Math.pow(reducedMotion ? 0.65 : 0.82, dt);
+        let maxSpeed = 0;
+        for (const sn of sNodes) {
+          if (sn.pinned) {
+            sn.vx = 0;
+            sn.vy = 0;
+            savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+            continue;
+          }
+          sn.vx *= damp;
+          sn.vy *= damp;
+          const speed = Math.hypot(sn.vx, sn.vy);
+          if (speed > 32) {
+            sn.vx = (sn.vx / speed) * 32;
+            sn.vy = (sn.vy / speed) * 32;
+          }
+          sn.x += sn.vx * dt;
+          sn.y += sn.vy * dt;
+          if (speed > maxSpeed) maxSpeed = speed;
+          savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+        }
+
+        updateStarDOM();
+
+        if (activeSim.dragging) {
+          activeSim.alpha = Math.max(activeSim.alpha * Math.pow(0.99, dt), 0.55);
+          activeSim.raf = requestAnimationFrame(tick);
+        } else {
+          activeSim.alpha *= Math.pow(reducedMotion ? 0.84 : 0.955, dt);
+          if (activeSim.alpha > 0.015 || maxSpeed > 0.14) {
+            activeSim.raf = requestAnimationFrame(tick);
+          } else {
+            activeSim.alpha = 0;
+            activeSim.raf = 0;
+          }
+        }
+      };
+      activeSim.raf = requestAnimationFrame(tick);
+    }
+
+    function selectNode(n) {
+      selected = n;
+      focus.disabled = !selected;
+      for (const [nid, nodeEl] of nodeEls.entries()) {
+        nodeEl.setAttribute('aria-pressed', String(nid === selected?.id));
+      }
+      showCard();
+    }
+
     for (const n of visible) {
-      const b = button('', () => { selected = n; draw(); showCard(); }, 'kg-node');
-      const { x, y } = ordered.get(n.id);
-      b.style.left = x + 'px';
-      b.style.top = y + 'px';
+      const b = button('', () => {
+        if (suppressClickId === n.id) {
+          suppressClickId = null;
+          return;
+        }
+        selectNode(n);
+      }, 'kg-node');
+      const pos = ordered.get(n.id);
+      if (stars && sim) {
+        const sn = sim.byId.get(n.id);
+        sn.el = b;
+        b.style.setProperty('--kg-x', `${sn.x.toFixed(1)}px`);
+        b.style.setProperty('--kg-y', `${sn.y.toFixed(1)}px`);
+      } else {
+        b.style.left = pos.x + 'px';
+        b.style.top = pos.y + 'px';
+      }
+      b.dataset.id = n.id;
       b.dataset.stage = n.stage;
       b.dataset.mentions = Math.min(n.mentions || 0, 4);
       b.dataset.origin = n.origin;
@@ -823,6 +1203,79 @@ export async function openKnowledge(initialize = false) {
       if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
       b.addEventListener('mouseenter', () => setHover(n.id));
       b.addEventListener('mouseleave', () => setHover(null));
+
+      if (stars && sim) {
+        const sn = sim.byId.get(n.id);
+        let nodeDrag = null;
+        b.addEventListener('pointerdown', e => {
+          if (e.button !== 0 || !sim) return;
+          e.stopPropagation();
+          const rect = frame.getBoundingClientRect();
+          const gx = (e.clientX - rect.left - view.x) / view.scale;
+          const gy = (e.clientY - rect.top - view.y) / view.scale;
+          nodeDrag = {
+            pointerId: e.pointerId,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            grabDx: sn.x - gx,
+            grabDy: sn.y - gy,
+            vx: 0,
+            vy: 0,
+            moved: false,
+          };
+          try { b.setPointerCapture(e.pointerId); } catch {}
+        });
+        b.addEventListener('pointermove', e => {
+          if (!nodeDrag || e.pointerId !== nodeDrag.pointerId || !sim) return;
+          const dist = Math.hypot(e.clientX - nodeDrag.startClientX, e.clientY - nodeDrag.startClientY);
+          if (!nodeDrag.moved && dist >= 4.5) {
+            nodeDrag.moved = true;
+            sn.pinned = true;
+            sim.dragging = sn;
+            b.classList.add('is-dragging-node');
+            frame.classList.add('is-node-dragging');
+            setHover(n.id);
+          }
+          if (!nodeDrag.moved) return;
+          const rect = frame.getBoundingClientRect();
+          const gx = (e.clientX - rect.left - view.x) / view.scale;
+          const gy = (e.clientY - rect.top - view.y) / view.scale;
+          const nx = gx + nodeDrag.grabDx;
+          const ny = gy + nodeDrag.grabDy;
+          nodeDrag.vx = clamp(nx - sn.x, -14, 14);
+          nodeDrag.vy = clamp(ny - sn.y, -14, 14);
+          sn.x = nx;
+          sn.y = ny;
+          sn.vx = 0;
+          sn.vy = 0;
+          savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+          userMoved = true;
+          updateStarDOM();
+          wakeSim(0.9);
+        });
+        const finishNodeDrag = e => {
+          if (!nodeDrag || e.pointerId !== nodeDrag.pointerId) return;
+          const wasMoved = nodeDrag.moved;
+          const releaseVx = nodeDrag.vx;
+          const releaseVy = nodeDrag.vy;
+          nodeDrag = null;
+          try { b.releasePointerCapture(e.pointerId); } catch {}
+          if (wasMoved) {
+            sn.pinned = false;
+            sn.vx = releaseVx * 0.32;
+            sn.vy = releaseVy * 0.32;
+            if (sim?.dragging === sn) sim.dragging = null;
+            b.classList.remove('is-dragging-node');
+            frame.classList.remove('is-node-dragging');
+            suppressClickId = n.id;
+            setTimeout(() => { if (suppressClickId === n.id) suppressClickId = null; }, 50);
+            wakeSim(0.55);
+          }
+        };
+        b.addEventListener('pointerup', finishNodeDrag);
+        b.addEventListener('pointercancel', finishNodeDrag);
+      }
+
       graph.append(b);
       nodeEls.set(n.id, b);
     }
@@ -897,7 +1350,7 @@ export async function openKnowledge(initialize = false) {
 
   function jump(n) {
     if (!current()) return;
-    dialog.close();
+    if (!docked) dialog.close();
     bridge.locateEvidence(n);
   }
 

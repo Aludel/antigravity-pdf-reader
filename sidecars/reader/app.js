@@ -3664,6 +3664,10 @@ function closeTopmost() {
     window.__pdfReaderM1.closeNotesSplit();
     return true;
   }
+  if (window.__pdfReaderM1?.isKnowledgeOpen?.()) {
+    window.__pdfReaderM1.closeKnowledge();
+    return true;
+  }
   if (drawerOpen() && !stage.classList.contains('wide')) {
     closeDrawer();
     return true;
@@ -3686,7 +3690,7 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if ($('knowledge-map')?.open || $('handoff-review')?.open || $('pdf-export')?.open) return;
+  if ([...document.querySelectorAll('dialog[open]')].some((d) => d.matches(':modal'))) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
@@ -3747,7 +3751,8 @@ window.addEventListener('keydown', (e) => {
     if (closeTopmost()) stop();
     return;
   }
-  if (inField || mod || e.altKey || !S.pdf || document.querySelector('dialog[open]')) return;
+  if (inField || mod || e.altKey || !S.pdf || document.querySelector('dialog[open]:modal')) return;
+  if (e.target?.closest?.('#knowledge-map')) return;
   if (e.key === 'ArrowLeft') {
     stop();
     pdfViewer.previousPage();
