@@ -4,8 +4,20 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTaskCapture } from '../sidecars/reader/transfers.mjs';
-import { callDirectAiProvider, extractJsonObject, readAnswer } from '../sidecars/reader/direct-stream.mjs';
-import { knowledgeLinkRoutes } from '../sidecars/reader/knowledge-link-routes.mjs';
+import { extractJsonObject, readAnswer } from '../sidecars/reader/direct-stream.mjs';
+
+test('reader entry points cannot import a direct model transport', async () => {
+  const reader = new URL('../sidecars/reader/', import.meta.url);
+  const legacy = await import('../sidecars/reader/direct-stream.mjs');
+  assert.equal('callDirectAiProvider' in legacy, false);
+  for (const dir of [reader, new URL('modules/', reader)]) {
+    for (const file of await fs.readdir(dir)) {
+      if (!/\.m?js$/.test(file)) continue;
+      const source = await fs.readFile(new URL(file, dir), 'utf8');
+      assert.doesNotMatch(source, /direct-stream\.mjs|callDirectAiProvider/, file);
+    }
+  }
+});
 
 function sse(...frames) {
   const bytes = Buffer.from(': ping\r\n\r\n' + frames.map(frame =>
@@ -50,7 +62,7 @@ test('bounds non-streaming JSON including metadata before parsing', async () => 
   await assert.rejects(readAnswer(body, 'openai', () => {}), /too large/);
 });
 
-test('direct AI reads only approved bytes and rejects changed captures', async t => {
+test('legacy capture guard reads only approved bytes and rejects changed captures', async t => {
   const root = await fs.mkdtemp(join(tmpdir(), 'pdf-reader-capture-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const path = join(root, 'image.png');
@@ -90,186 +102,6 @@ test('direct AI reads only approved bytes and rejects changed captures', async t
     assert.equal(handle.fd, -1);
   }
 });
-test('link suggestion limits reach every provider envelope without changing other paths', async t => {
-  let request;
-  let provider;
-  t.mock.method(globalThis, 'fetch', async (url, opts) => {
-    request = { url, body: JSON.parse(opts.body) };
-    const json = provider === 'gemini'
-      ? { candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }] }
-      : provider === 'anthropic' ? { content: [{ type: 'text', text: 'answer' }], stop_reason: 'end_turn' }
-        : { choices: [{ message: { content: 'answer' }, finish_reason: 'stop' }] };
-    return Response.json(json);
-  });
-  const readCap = (body, name) => name === 'gemini' ? body.generationConfig?.maxOutputTokens
-    : name === 'openai' ? body.max_completion_tokens : body.max_tokens;
-  for (provider of ['gemini', 'openai', 'deepseek', 'anthropic']) {
-    const cfg = { provider, endpoint: 'http://127.0.0.1/local-mock', model: 'fixture', apiKey: 'fixture' };
-    const send = options => callDirectAiProvider(cfg, 'synthetic prompt', [], new AbortController().signal,
-      () => {}, options);
-    await send({ maxTokens: 1000, applyOutputLimit: true });
-    assert.equal(readCap(request.body, provider), 1000, provider);
-    await send({ maxTokens: 8192 });
-    assert.equal(readCap(request.body, provider), provider === 'anthropic' ? 8192 : undefined, provider);
-    await send({ assessmentTokens: 600 });
-    assert.equal(readCap(request.body, provider), 600, provider);
-    await send({});
-    assert.equal(readCap(request.body, provider), provider === 'anthropic' ? 2048 : undefined, provider);
-  }
-});
-
-test('link gateway retries the same SQLite receipt after an ambiguous worker result', async () => {
-  const cfg = { provider: 'openai', recipient: 'localhost', model: 'fixture', endpoint_id: 'fixture-endpoint' };
-  const scope = { doc: 'fixture', fp: 'fixture-edition' };
-  const handlers = new Map();
-  const calls = [];
-  const graph = { ok: true, nodes: [], edges: [], revision: 9, link_committed_revision: 8 };
-  let generations = 0;
-  const link = knowledgeLinkRoutes({
-    api: (route, handler) => handlers.set(route, handler),
-    requireDoc: async () => ({ id: scope.doc, fp: scope.fp, pages: 1 }),
-    detectDirectAiProvider: () => cfg,
-    callDirectAiProvider: async () => {
-      generations++;
-      return '{"edges":[]}';
-    },
-    worker: { async call(method, d) {
-      assert.equal(method, 'knowledge_links');
-      if (d.op === 'budget' || d.op === 'reserve') return { remaining: 4, limit: 5 };
-      if (d.op === 'prepare') return { candidates: [{ id: 'fixture-target' }], excerpts: [] };
-      if (d.op === 'validate') return [{ id: '1', explicit: true }, { id: '2', explicit: false }];
-      assert.equal(d.op, 'commit');
-      calls.push(d);
-      if (calls.length === 1) throw new Error('Storage RPC timeout: knowledge_links');
-      if (calls.length === 3) throw new Error('Graph changed in another window');
-      return graph;
-    } },
-  });
-  const settings = handlers.get('/api/knowledge/links');
-  const generate = handlers.get('/api/ai/knowledge-links');
-  const { grant } = await settings({ ...cfg, ...scope, op: 'arm', mode: 'auto', first: 1, last: 1 });
-  const { link_ai_request: request } = link.afterManualSave(
-    { op: 'add', fp: scope.fp, link_grant: grant },
-    { id: scope.doc }, { selected: 'fixture-new', revision: 7 });
-  const submission = { ...scope, grant, request };
-  await generate(submission);
-  const auto = { ...submission, op: 'accept_auto', ids: ['1'] };
-  await assert.rejects(settings(auto), /timeout/);
-  assert.deepEqual(await settings(auto), { ok: true, graph });
-  assert.deepEqual(calls[1], calls[0], 'same identity, staged selection and original revision');
-  assert.equal(generations, 1);
-  await assert.rejects(settings({ ...submission, op: 'accept', ids: ['2'] }), /changed in another window/);
-  assert.equal(calls[2].revision, graph.link_committed_revision,
-    'a later graph read must not rebase the remaining staged review');
-  assert.notEqual(calls[0].commit_id, calls[2].commit_id, 'auto and review decisions are scoped separately');
-  await settings({ ...submission, op: 'revoke' });
-  await assert.rejects(settings(auto), /off/);
-  assert.equal(calls.length, 3);
-});
-
-function linkExpiryFixture(callWorker, send) {
-  const cfg = { provider: 'openai', recipient: 'localhost', model: 'expiry-test', endpoint_id: 'loopback' };
-  const handlers = new Map();
-  const routes = knowledgeLinkRoutes({
-    api: (path, handler) => handlers.set(path, handler),
-    requireDoc: async id => ({ id, fp: id + '-edition', pages: 1 }),
-    detectDirectAiProvider: () => cfg,
-    callDirectAiProvider: send,
-    worker: { call: (_, fields) => callWorker(fields) },
-  });
-  const settings = handlers.get('/api/knowledge/links');
-  return {
-    settings,
-    generate: handlers.get('/api/ai/knowledge-links'),
-    async arm(doc) {
-      const fp = doc + '-edition';
-      return { doc, fp, ...await settings({ ...cfg, doc, fp, op: 'arm', mode: 'auto', first: 1, last: 1 }) };
-    },
-    stage({ doc, fp, grant }) {
-      const { link_ai_request: request } = routes.afterManualSave(
-        { op: 'add', fp, link_grant: grant }, { id: doc }, { selected: 'new-card', revision: 1 });
-      return { doc, fp, grant, request };
-    },
-  };
-}
-
-test('gateway expiry aborts only the expired grant without receiving a reader revoke', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
-  const timers = t.mock.method(globalThis, 'setTimeout', globalThis.setTimeout);
-  const clearing = t.mock.method(globalThis, 'clearTimeout', globalThis.clearTimeout);
-  let started;
-  const ready = new Promise(resolve => { started = resolve; });
-  const sends = [];
-  const operations = [];
-  const fixture = linkExpiryFixture(async ({ doc, op }) => {
-    operations.push([doc, op]);
-    if (op === 'budget' || op === 'reserve') return { remaining: 5 };
-    if (op === 'prepare') return { doc, candidates: [{ id: 'a' }] };
-    throw new Error('Expired provider replies must not reach validation or storage');
-  }, async (_, prompt, _images, signal) => new Promise(resolve => {
-    // Deliberately allow a late provider reply even after the signal is aborted.
-    const { doc } = JSON.parse(prompt.split('\n').at(-1));
-    sends.push({ doc, signal, finish: () => resolve('{"edges":[]}') });
-    if (sends.length === 2) started();
-  }));
-  const old = await fixture.arm('first');
-  t.mock.timers.tick(10_000);
-  const other = await fixture.arm('second');
-  const otherTimer = timers.mock.calls.at(-1).result;
-  t.mock.timers.tick(old.expires - Date.now() - 5_000);
-  const olderSubmission = fixture.stage(old);
-  const otherSubmission = fixture.stage(other);
-  const older = assert.rejects(fixture.generate(olderSubmission), /off/);
-  const newer = assert.rejects(fixture.generate(otherSubmission), /off/);
-  await ready;
-  const firstSignal = sends.find(p => p.doc === old.doc).signal;
-  const secondSignal = sends.find(p => p.doc === other.doc).signal;
-  t.mock.timers.tick(4_999);
-  assert.equal(firstSignal.aborted, false);
-  t.mock.timers.tick(1);
-  // There was no intervening HTTP or IPC action when the actual deadline passed.
-  assert.equal(firstSignal.aborted, true);
-  assert.match(firstSignal.reason.message, /expired/);
-  assert.equal(secondSignal.aborted, false);
-  await assert.rejects(fixture.settings({ ...olderSubmission, op: 'accept_auto', ids: ['1'] }), /off/);
-  assert.throws(() => fixture.generate(olderSubmission), /off/);
-  await fixture.settings({ ...otherSubmission, op: 'revoke' });
-  assert.equal(secondSignal.aborted, true);
-  assert.ok(clearing.mock.calls.some(({ arguments: args }) => args[0] === otherTimer));
-  for (const sent of sends) sent.finish();
-  await Promise.all([older, newer]);
-  assert.deepEqual(operations.map(([, op]) => op).sort(), ['budget', 'budget', 'prepare', 'prepare', 'reserve', 'reserve']);
-});
-
-test('expired link authorization is not reusable after delayed preflight, reservation or validation', async t => {
-  for (const phase of ['prepare', 'reserve', 'validate']) {
-    await t.test(phase, async t => {
-      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
-      const calls = [];
-      let postpone;
-      let entered;
-      const arrived = new Promise(resolve => { entered = resolve; });
-      const values = { budget: { remaining: 5 }, reserve: { remaining: 4 }, prepare: { candidates: [{ id: 'a' }] },
-        validate: [{ id: '1', explicit: true }] };
-      const fixture = linkExpiryFixture(async ({ op }) => {
-        calls.push(op);
-        if (op === phase) await new Promise(resolve => { postpone = resolve; entered(); });
-        return values[op];
-      }, async () => { calls.push('provider'); return '{"edges":[]}'; });
-      const armed = await fixture.arm('book');
-      t.mock.timers.tick(armed.expires - Date.now() - 1);
-      const staged = fixture.stage(armed);
-      const reply = assert.rejects(fixture.generate(staged), /off/);
-      await arrived;
-      t.mock.timers.tick(1);
-      postpone();
-      await reply;
-      await assert.rejects(fixture.settings({ ...staged, op: 'accept_auto', ids: ['1'] }), /off/);
-      assert.deepEqual(calls, ['budget', 'prepare', 'reserve', 'provider', 'validate'].slice(
-        0, { prepare: 2, reserve: 3, validate: 5 }[phase]));
-    });
-  }
-});
 
 test('flushes trailing SSE block at EOF and accepts OpenAI stop without [DONE]', async () => {
   const noTrailingBlank = new Response(
@@ -302,46 +134,6 @@ test('fires onHeartbeat for thinking and thought SSE chunks', async () => {
   );
   assert.equal(await readAnswer(claude, 'anthropic', () => {}, () => { beats++; }), 'ready');
   assert.equal(beats, 3);
-});
-
-test('custom OpenAI endpoint retries once with max_tokens on HTTP 400 max_completion_tokens error', async t => {
-  const seen = [];
-  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
-    const body = JSON.parse(opts.body);
-    seen.push(body);
-    if (seen.length === 1) {
-      return new Response(
-        JSON.stringify({ error: { message: 'Unsupported parameter: max_completion_tokens' } }),
-        { status: 400, headers: { 'content-type': 'application/json' } },
-      );
-    }
-    return Response.json({ choices: [{ message: { content: 'retried-ok' }, finish_reason: 'stop' }] });
-  });
-  const cfg = { provider: 'openai', endpoint: 'http://127.0.0.1:8000/v1/chat/completions', model: 'm', apiKey: 'k' };
-  const answer = await callDirectAiProvider(cfg, 'prompt', [], new AbortController().signal, () => {}, {
-    maxTokens: 1000, applyOutputLimit: true,
-  });
-  assert.equal(answer, 'retried-ok');
-  assert.equal(seen.length, 2);
-  assert.equal(seen[0].max_completion_tokens, 1000);
-  assert.equal(seen[0].max_tokens, undefined);
-  assert.equal(seen[1].max_tokens, 1000);
-  assert.equal(seen[1].max_completion_tokens, undefined);
-
-  // Official api.openai.com host must NOT retry on HTTP 400.
-  let officialCalls = 0;
-  t.mock.method(globalThis, 'fetch', async () => {
-    officialCalls++;
-    return new Response('max_completion_tokens', { status: 400 });
-  });
-  const officialCfg = { provider: 'openai', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'm', apiKey: 'k' };
-  await assert.rejects(
-    callDirectAiProvider(officialCfg, 'prompt', [], new AbortController().signal, () => {}, {
-      maxTokens: 1000, applyOutputLimit: true,
-    }),
-    /HTTP 400/,
-  );
-  assert.equal(officialCalls, 1);
 });
 
 test('extractJsonObject parses fenced JSON and prose-wrapped objects', () => {

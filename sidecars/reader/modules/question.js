@@ -1,7 +1,7 @@
 /* One selection, one reviewed destination, one annotation task. */
 import { on } from './bus.js';
 import { M1State, tr } from './state.js';
-import { startAiAnnotationTask, annotationTaskBusy, loadAiConfig, annotationNavigationWarning } from './ai-annot.js';
+import { startAiAnnotationTask, annotationTaskBusy } from './ai-annot.js';
 import { currentChat, chatIsCurrent, questionEnter } from './question-delivery.js';
 
 const el = (id) => document.getElementById(id);
@@ -14,19 +14,6 @@ let draft = null;
 let committing = false;
 let composing = false;
 
-function directDestination() {
-  const { directAvailable, recipient, provider, model, endpointId, endpointLabel } = M1State.aiConfig;
-  return directAvailable && recipient && provider && model && endpointId && endpointLabel
-    ? { recipient, provider, model, endpointId, endpointLabel } : null;
-}
-
-function sameProvider(expected) {
-  const live = directDestination();
-  return Boolean(live && expected && live.recipient === expected.recipient &&
-    live.model === expected.model && live.provider === expected.provider &&
-    live.endpointId === expected.endpointId && live.endpointLabel === expected.endpointLabel);
-}
-
 function error(message) {
   const node = el('annotation-question-error');
   setText(node, message);
@@ -35,37 +22,25 @@ function error(message) {
 
 export function renderQuestionDestination() {
   if (!draft || !dialog().open) return;
-  const provider = el('annotation-provider');
-  const direct = provider.value === 'direct' && draft.direct;
   const chat = draft.chat;
   if (!chatIsCurrent(chat)) draft.chatChanged = true;
-  if (draft.direct && !sameProvider(draft.direct)) draft.endpointChanged = true;
-  const current = direct ? !draft.endpointChanged : !draft.chatChanged;
+  const current = !draft.chatChanged;
   const button = el('annotation-question-submit');
   button.disabled = committing || annotationTaskBusy() || !current;
   setText(button, committing ? tr('Submitting…', '提交中…')
-    : direct || chat ? tr('Ask & annotate', '提问并批注') : tr('Copy annotation instructions', '复制批注指令'));
-  setText(el('annotation-destination-label'), direct
-    ? tr(`Direct · ${draft.direct.endpointLabel} • ${draft.direct.model}`,
-      `直连 · ${draft.direct.endpointLabel} • ${draft.direct.model}`)
-    : chat ? tr(`Current chat · ${chat.id}`, `当前对话 · ${chat.id}`)
-      : tr('Destination · Clipboard', '发送方式 · 剪贴板'));
-  setText(el('annotation-destination-info'), direct
-    ? tr('Shares the PDF name, question and this selection with this provider. Charges may apply.',
-      '向所示服务商发送文档名、问题与这处选区，可能计费。')
-    : tr(
-      (chat ? '' : 'Paste into a chat connected to PDF Reader MCP. ') +
-        'Allows reading this selection and saving one annotation within 24 hours.',
-      (chat ? '' : '请粘贴到已连接 PDF Reader MCP 的对话。') +
-        '24 小时内可读取这处选区并保存一条批注。',
-    ));
-  const viewWarning = annotationNavigationWarning();
-  if (viewWarning) error(viewWarning);
-  else if (!current && !committing) error(tr(
+    : chat ? tr('Ask & annotate', '提问并批注') : tr('Copy annotation instructions', '复制批注指令'));
+  setText(el('annotation-destination-label'), chat
+    ? tr(`Current agent chat · ${chat.id}`, `当前 Agent 对话 · ${chat.id}`)
+    : tr('Destination · Clipboard', '发送方式 · 剪贴板'));
+  setText(el('annotation-destination-info'), tr(
+    (chat ? '' : 'Paste into an agent chat connected to PDF Reader MCP. ') +
+      'The agent can read this selection and question and save one annotation within 24 hours.',
+    (chat ? '' : '请粘贴到已连接 PDF Reader MCP 的 Agent 对话。') +
+      'Agent 可在 24 小时内读取这处选区和问题，并保存一条批注。',
+  ));
+  if (!current && !committing) error(tr(
     'The destination changed. Close and reopen to review it.', '接收方已变化，请关闭后重新打开确认。',
   ));
-  else if (draft.viewWarning && el('annotation-question-error').textContent === draft.viewWarning) error('');
-  draft.viewWarning = viewWarning;
 }
 
 function renderQuickPrompts() {
@@ -98,10 +73,10 @@ export function openAnnotationQuestion(selection, origin = null) {
     return false;
   }
   // Snapshot now, instead of rereading window.getSelection() after focusing the input.
-  const single = Object.freeze({ ...selection, ...(selection.bbox ? { bbox: [...selection.bbox] } : {}) });
+  const single = Object.freeze({ ...selection, ...(selection.bbox ? { bbox: Object.freeze([...selection.bbox]) } : {}) });
   draft = {
     single, doc, origin, chat: currentChat(), chatChanged: false,
-    direct: directDestination(), endpointChanged: false, attempt: null,
+    attempt: null,
   };
   composing = false;
   const box = dialog();
@@ -128,46 +103,31 @@ export function openAnnotationQuestion(selection, origin = null) {
   prompt().value = '';
   prompt().placeholder = tr('e.g. Why does this follow? (Optional)', '例如：为什么能推出这一步？（可不填）');
   renderQuickPrompts();
-  const provider = el('annotation-provider');
-  provider.value = 'mcp';
-  provider.options[0].textContent = tr('Connected chat', '已连接的对话');
-  provider.options[1].textContent = draft.direct?.recipient || '';
-  el('annotation-provider-label').textContent = tr('AI provider', '执行方式');
-  el('annotation-provider-row').hidden = !draft.direct;
   el('annotation-question-cancel').textContent = tr('Cancel', '取消');
   error('');
   box.showModal();
   renderQuestionDestination();
   prompt().focus();
-  // An already-open review holds its original endpoint. A config refresh
-  // updates subsequent reviews but never silently retargets this one.
-  void loadAiConfig();
   return true;
 }
 
 async function submit() {
   const opened = draft;
   if (!opened || committing || !dialog().open || annotationTaskBusy()) return;
-  const executionMode = el('annotation-provider').value === 'direct' ? 'direct' : 'mcp';
-  const direct = executionMode === 'direct' ? opened.direct : null;
   const question = prompt().value.trim() || tr('Explain this selection.', '请解释这一处。');
   const chat = opened.chat;
   // This stays valid after closing the composer on task creation, until the
   // frozen instructions are actually copied/sent. It never retargets.
-  const current = () => M1State.doc === opened.doc &&
-    (executionMode === 'direct' ? !opened.endpointChanged && sameProvider(direct)
-      : !opened.chatChanged && chatIsCurrent(chat));
+  const current = () => M1State.doc === opened.doc && !opened.chatChanged && chatIsCurrent(chat);
   if (!current()) {
     renderQuestionDestination();
     return;
   }
-  const identity = JSON.stringify([question, executionMode]);
-  if (opened.attempt?.identity !== identity) {
-    opened.attempt = { identity, key: crypto.getRandomValues(new Uint32Array(4)).join('_') };
+  if (opened.attempt?.question !== question) {
+    opened.attempt = { question, key: crypto.getRandomValues(new Uint32Array(4)).join('_') };
   }
   committing = true;
   prompt().disabled = true;
-  el('annotation-provider').disabled = true;
   el('annotation-question-cancel').disabled = true;
   error('');
   renderQuestionDestination();
@@ -175,16 +135,11 @@ async function submit() {
   const accepted = await startAiAnnotationTask({
     docId: opened.doc.id,
     fp: opened.doc.fp,
-    executionMode,
-    recipient: direct?.recipient,
-    provider: direct?.provider,
-    model: direct?.model,
-    endpointId: direct?.endpointId,
     singleSelection: opened.single,
     prompt: question,
     key: opened.attempt.key,
     current,
-    delivery: direct ? null : { chat, current },
+    delivery: { chat },
     onError(message) { failure = message; },
     onAccepted() {
       if (draft === opened) dialog().close('submitted');
@@ -192,7 +147,6 @@ async function submit() {
   });
   committing = false;
   prompt().disabled = false;
-  el('annotation-provider').disabled = false;
   el('annotation-question-cancel').disabled = false;
   if (draft !== opened || !dialog().open) return;
   if (!accepted) {
@@ -222,10 +176,6 @@ export function initQuestion() {
   el('annotation-question-cancel').addEventListener('click', () => {
     if (!committing) box.close('cancel');
   });
-  el('annotation-provider').addEventListener('change', () => {
-    error('');
-    renderQuestionDestination();
-  });
   // Ignore repeated keys or input method commits, without triggering the
   // implicit form submit. Mouse/keyboard activation on the button still works.
   el('annotation-question-form').addEventListener('submit', (event) => event.preventDefault());
@@ -242,6 +192,4 @@ export function initQuestion() {
   });
   on('state:active-task', renderQuestionDestination);
   on('ai:launching', renderQuestionDestination);
-  on('ai:view-changed', renderQuestionDestination);
-  on('state:ai-config', renderQuestionDestination);
 }

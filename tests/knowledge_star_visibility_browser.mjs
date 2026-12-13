@@ -45,7 +45,7 @@ book.save(sys.argv[1])
   let graph = await rpc('read');
   const names = ['Matrix', 'Vector', 'An intentionally long label for Linear maps', 'Identity'];
   for (const name of names) {
-    graph = await rpc('add', {name, page:1, origin:'concept', revision:graph.revision});
+    graph = await rpc('add', {name, page:1, origin:'concept', summary: 'Study: ' + name, revision:graph.revision});
     assert.ok(graph.ok, JSON.stringify(graph));
   }
   const id = name => graph.nodes.find(n => n.name === name).id;
@@ -68,11 +68,23 @@ book.save(sys.argv[1])
   assert.equal(await label(names[0]).isVisible(), true);
   // A previously selected unrelated star must also be dimmed during hover.
   await star(names[3]).click();
-  await setMode('Hide names');
+  await map.locator('.kg-editor[open]').waitFor();
+  await page.keyboard.press('Escape');
+  const toggle = map.locator('.kg-star-names-toggle');
+  assert.equal(await toggle.innerText(), 'Hide names');
+  await toggle.click();
+  assert.equal(await toggle.innerText(), 'Show names');
   assert.equal(await label(names[0]).isVisible(), false);
   assert.equal(await star(names[0]).getAttribute('title'), null);
   await hoverStar(names[0]);
   assert.equal(await label(names[0]).isVisible(), false);
+  const peek = map.locator('.kg-star-peek');
+  await peek.waitFor();
+  assert.match(await peek.innerText(), /Matrix[\s\S]*Unstudied[\s\S]*p\.1[\s\S]*Study: Matrix/);
+  assert.ok(await peek.evaluate(el => {
+    const box = el.getBoundingClientRect(), frame = el.parentElement.getBoundingClientRect();
+    return box.x >= frame.x && box.right <= frame.right && box.y >= frame.y && box.bottom <= frame.bottom;
+  }), 'preview stays inside the canvas');
   await page.waitForFunction(() => document.querySelectorAll('.kg-graph.kg-has-hover .kg-node.is-lit').length === 2);
   assert.equal(await star(names[0]).evaluate(n => n.classList.contains('is-peeked')), true);
   assert.equal(await star(names[1]).evaluate(n => n.classList.contains('is-lit')), true);
@@ -84,6 +96,9 @@ book.save(sys.argv[1])
   assert.equal(await map.locator('.kg-edge.is-lit').getAttribute('data-source'), id(names[0]));
   await map.locator('.kg-add').hover();
   await map.locator('.kg-graph.kg-has-hover').waitFor({state:'detached'});
+  await peek.waitFor({state:'hidden'});
+  await toggle.click();
+  assert.equal(await label(names[0]).isVisible(), true);
   assert.equal(await (await rpc('read')).revision, revision, 'preview made no writes');
 
   await setMode('Show on hover');
@@ -101,6 +116,7 @@ book.save(sys.argv[1])
   await star(names[0]).focus();
   await page.waitForFunction(id => document.querySelector('.kg-node[data-id="'+id+'"]').classList.contains('is-peeked'), id(names[0]));
   assert.equal(await label(names[0]).isVisible(), true);
+  assert.match(await peek.innerText(), /Study: Matrix/);
   assert.equal(await map.locator('.kg-edge.is-lit').count(), 1);
 
   await page.reload();
@@ -121,6 +137,9 @@ book.save(sys.argv[1])
   const phoneLabel = phoneStar.locator('.kg-node-label');
   assert.equal(await phoneLabel.isVisible(), false);
   await phoneStar.locator('.kg-star-svg').tap();
+  await narrow.locator('.kg-editor[open]').waitFor();
+  assert.equal(await narrow.locator('.kg-edit-form [name=name]').inputValue(), names[1]);
+  await narrow.locator('.kg-editor-footer .kg-ghost-btn').tap();
   assert.equal(await phoneLabel.isVisible(), true);
   assert.equal(await narrow.locator('.kg-graph.kg-has-hover').count(), 0, 'tap must not create a stuck mouse preview');
   console.log('Star name modes and direct-neighbor preview browser acceptance passed');

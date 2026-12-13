@@ -694,6 +694,10 @@ def forget_doc(doc_id: str) -> bool:
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_runs'"
             ).fetchone():
                 conn.execute("DELETE FROM graph_runs WHERE doc_id = ?", (did,))
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_agent_turns'"
+            ).fetchone():
+                conn.execute("DELETE FROM knowledge_agent_turns WHERE doc_id=?", (did,))
             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
@@ -3208,6 +3212,26 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
             pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc["fp"], ensure=False)
         return result
+
+    if method == "agent_links":
+        import pdf_card_agent
+        import pdf_knowledge
+
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
+            raise PdfError("Document changed. Reopen before linking concepts.")
+        if p.get("op") == "accept":
+            with contextlib.closing(_open_rw()) as conn:
+                result = pdf_knowledge.request(conn, doc["id"], doc["fp"],
+                    {"op": "commit_agent_links", "request": p.get("request"), "ids": p.get("ids")},
+                    suggestions=True)
+            if not result.get("link_replayed"):
+                import pdf_project
+                pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc["fp"], ensure=True)
+            return {"ok": True, "graph": result}
+        open_conn = _open_ro if p.get("op") in ("preview", "status") else _open_rw
+        with contextlib.closing(open_conn()) as conn:
+            return pdf_card_agent.link_request(conn, doc, p)
 
     if method == "knowledge_links":
         # This RPC is called by the reader gateway, never exposed as an MCP tool.

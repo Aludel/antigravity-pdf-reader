@@ -1083,6 +1083,9 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
   white-space: nowrap;
 }
 .toc-item:hover { background: var(--ag-hover); color: var(--ag-fg); }
+.toc-fallback-note { margin: 4px 6px 8px; font-size: 12px; color: var(--ag-fg-muted); }
+.toc-range { font-variant-numeric: tabular-nums; }
+.toc-range[aria-current] { background: var(--ag-fill); color: var(--ag-fg); font-weight: 600; }
 .toc-item.lv0 { font-weight: 600; color: var(--ag-fg); }
 .drawer-empty { padding: 26px 12px; text-align: center; color: var(--ag-fg-muted); font-size: 12px; }
 
@@ -1455,7 +1458,7 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
   color: var(--ag-accent);
   background: color-mix(in srgb, var(--ag-accent) 8%, var(--ag-card));
 }
-.question-form input, .question-form select {
+.question-form input {
   min-width: 0;
   min-height: 34px;
   padding: 5px 9px;
@@ -1465,8 +1468,6 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
   border-radius: 8px;
   font: inherit;
 }
-.question-provider { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
-.question-provider select { max-width: 100%; }
 .question-destination, .handoff-target {
   padding: 7px 9px;
   border: 1px solid var(--ag-border);

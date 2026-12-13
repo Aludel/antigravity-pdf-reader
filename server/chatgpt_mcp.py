@@ -102,7 +102,7 @@ def pdf_add_note(source_task_id: str, comment: str = "", begin_generation: bool 
 
 @app.tool(annotations=WRITE)
 def pdf_graph_batch(token: str, step: int | None = None, proposal: dict[str, Any] | None = None):
-    """With the user's explicit graph token, read indexed book batches and stage suggestions.
+    """Use only the user's explicit kg_ book or ka_ card token. Read scoped material and stage suggestions.
     Follow the returned schema, submit each step once until phase=done. Only the reader can approve."""
     with _private_errors():
         return reader.pdf_graph_batch(token, step, proposal)

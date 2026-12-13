@@ -1,8 +1,9 @@
 import { apiPost } from './api.js';
 import { M1State, tr } from './state.js';
+import { currentChat } from './question-delivery.js';
+import { checkAgent, deliverCard } from './graph-ai.js';
 
 const endpoint = '/api/knowledge/mastery';
-const assessmentEndpoint = '/api/ai/knowledge-mastery';
 
 function control(tag, cls, text) {
   const item = document.createElement(tag);
@@ -20,11 +21,11 @@ const statuses = () => ({
 
 export function masteryPanel({ doc, node, current, onChange, expanded = false }) {
   const panel = control('details', 'kg-mastery');
-  panel.append(control('summary', 'kg-mastery-title', tr('AI self-check', 'AI 自测')));
+  panel.append(control('summary', 'kg-mastery-title', tr('Agent self-check', 'Agent 自测')));
   const body = control('div', 'kg-mastery-body');
   panel.append(body);
   const fields = () => ({ doc: doc.id, fp: doc.fp, node_id: node.id, lang: M1State.lang });
-  let state, destination, busy = false, message = '', answer = '', own = false, practice = false, attempt = null;
+  let state, timer, busy = false, message = '', delivery = '', answer = '', own = false, practice = false;
   const active = () => panel.isConnected && current();
   const request = (op, extra = {}) => apiPost(endpoint, { ...fields(), op, ...extra });
 
@@ -49,6 +50,7 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
 
   async function run(action) {
     if (busy || !active()) return;
+    clearTimeout(timer);
     busy = true;
     message = '';
     render();
@@ -63,65 +65,80 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
       if (active()) {
         busy = false;
         render();
+        if (!message && panel.open && state?.assessment?.status === 'pending') {
+          timer = setTimeout(() => { if (active() && panel.open) void run(load); }, 3000);
+        }
       }
     }
   }
 
-  async function load() {
-    const result = await request('read');
-    if (result.settings.enabled) {
-      destination = await apiPost('/api/ai/config', {}).then(cfg => cfg.directAvailable && cfg.endpoint_id ? cfg : null,
-        () => null);
-    }
-    return result;
-  }
+  const load = () => request('read');
 
-  function settings(enabled, auto_mark) {
+  function settings(enabled) {
     return run(async () => {
-      const result = await request('settings', { enabled, auto_mark });
-      destination = enabled
-        ? await apiPost('/api/ai/config', {}).then(cfg => cfg.directAvailable && cfg.endpoint_id ? cfg : null, () => null)
-        : null;
-      attempt = null;
+      const result = await request('settings', { enabled });
+      answer = delivery = '';
+      own = practice = false;
       return result;
     });
   }
 
-  function submit() {
-    const cfg = destination;
-    if (!cfg || !own || !answer.trim() || !state?.preview?.sources.length) return;
-    const question = answer.trim();
+  function submit(chat) {
+    if (!own || !answer.trim() || !state?.preview?.sources.length) return;
     const practiceOnly = Boolean(state.preview.review_window?.practice_only);
     if (practiceOnly && !practice) return;
-    const identity = JSON.stringify([question, state.preview.context, cfg.endpoint_id, cfg.model, practiceOnly]);
-    if (!attempt || attempt.identity !== identity || (state.assessment?.id === attempt.id
-        && ['error', 'unknown', 'stale'].includes(state.assessment.status))) {
+    const reviewed = answer.trim();
+    const context = state.preview.context;
+    const generation = state.settings.generation;
+    const valid = () => active() && panel.open;
+    return run(async () => {
+      checkAgent(chat, valid);
       const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-      attempt = { id: 'ma_' + id, identity };
-    }
-    return run(() => apiPost(assessmentEndpoint, {
-      ...fields(), attempt: attempt.id, context: state.preview.context, answer: question, own_answer: true,
-      practice: practiceOnly && practice,
-      recipient: cfg.recipient, provider: cfg.provider, model: cfg.model, endpoint_id: cfg.endpoint_id,
-    }));
+      const attempt = 'ma_' + id;
+      try {
+        const ready = await request('handoff', {
+          attempt, context, generation, answer: reviewed, own_answer: true, practice: practiceOnly && practice,
+        });
+        if (!ready.token) return ready; // identical, previously evaluated answer
+        // The message itself contains the learner's answer. A delayed token
+        // response must not bypass cancellation or an intervening opt-out.
+        const approved = await request('read', { attempt });
+        if (approved.settings.generation !== generation || approved.preview?.context !== context
+            || approved.assessment?.id !== attempt || approved.assessment.status !== 'pending') {
+          throw new Error(tr('Self-check changed. Review it again.', '自测已变化，请重新核对。'));
+        }
+        delivery = await deliverCard(chat, ready.token, valid, reviewed);
+        answer = '';
+        own = practice = false;
+        return approved;
+      } catch (err) {
+        // A lost authorization reply can still leave a pending assessment.
+        // Cancel only this attempt and refresh the allowance; never resend.
+        own = practice = false;
+        state = null;
+        try { state = await request('cancel', { attempt }); }
+        catch { state = await load().catch(() => null); }
+        throw err;
+      }
+    });
   }
 
   function renderResult(grade) {
     const result = control('div', 'kg-mastery-result');
     result.setAttribute('role', 'status');
-    if (grade.status === 'pending' || grade.status === 'unknown') {
-      result.append(control('p', '', grade.status === 'pending'
-        ? tr('The earlier submission may still be running.', '上一次提交可能仍在处理。')
-        : tr('Delivery is unconfirmed. It counted toward the allowance; nothing was resent.',
-          '未确认上一次是否送达，已计入额度；没有自动重发。')));
-      result.append(button(tr('Check status', '查状态'),
-        () => run(() => request('read', { attempt: grade.id })), 'kg-mastery-check'));
+    if (grade.status === 'pending') {
+      result.append(control('p', '', delivery || tr('Waiting for the Agent.', '等待 Agent 评估。')));
+      result.append(button(tr('Check status', '查看结果'), () => run(load), 'kg-mastery-check'),
+        button(tr('Cancel request', '取消自测'),
+          () => run(() => request('cancel', { attempt: grade.id })), 'kg-mastery-cancel'));
+    } else if (grade.status === 'unknown') {
+      result.append(control('p', '', tr('This request expired. No answer was resent.',
+        '请求已过期，没有自动重发。')));
     } else if (grade.status === 'stale') {
-      result.append(control('p', '', tr('The card, source or settings changed. This answer did not update progress.',
-        '卡片、原文或设置已变化，本次未更新进度。')));
+      result.append(control('p', '', tr('This check was cancelled or its context changed. Progress did not change.',
+        '自测已取消或资料已变化，未修改进度。')));
     } else if (grade.status === 'error') {
-      result.append(control('p', '', tr('No usable evaluation. Check the provider before submitting again.',
-        '未收到可用的评估。再次提交前请检查服务商。')));
+      result.append(control('p', '', tr('No usable assessment. Progress did not change.', '评估不可用，未修改进度。')));
     } else if (grade.result) {
       const verdict = {
         strong: tr('Both checks supported', '两项都通过'),
@@ -163,34 +180,30 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
       return;
     }
     const { settings: cfg, budget, preview, assessment } = state;
-    body.append(tick(tr('Enable AI self-check for this book', '为本书启用 AI 自测'), 'kg-mastery-enabled',
-      cfg.enabled, enabled => settings(enabled, enabled && cfg.auto_mark)));
+    body.append(tick(tr('Enable Agent self-checks for this book', '为本书启用 Agent 自测'), 'kg-mastery-enabled',
+      cfg.enabled, enabled => settings(enabled)));
     body.append(control('p', 'kg-mastery-budget', tr(
-      `AI self-check and links: ${budget.remaining}/${budget.limit} left today (UTC), shared across books.`,
-      `AI 自测与关系建议今日剩余 ${budget.remaining}/${budget.limit} 次（UTC），所有书共用。`,
+      `Reader self-checks and links: ${budget.remaining}/${budget.limit} left today (UTC), shared across books.`,
+      `阅读器自测与连线建议今日剩余 ${budget.remaining}/${budget.limit} 次（UTC），所有书共用。`,
     )));
     if (state.undo) {
       body.append(button(tr('Undo assessment progress', '撤销评估写入的进度'),
         () => run(() => request('undo', { attempt: state.undo })), 'kg-mastery-undo'));
     }
     if (!cfg.enabled) return;
-    body.append(tick(tr('Strong results may automatically mark learned', '通过强证据自测时自动标记学完'),
-      'kg-mastery-auto', cfg.auto_mark, auto_mark => settings(true, auto_mark)));
     if (assessment) body.append(renderResult(assessment));
+    if (assessment?.status === 'pending') return;
     if (!preview?.sources.length) {
       body.append(control('p', 'kg-mastery-unverified',
-        tr('No verified native-text source. Index the page or pin a stronger excerpt; no model call will be made.',
+        tr('No verified source. Index the page or pin a stronger excerpt; nothing was shared.',
           '缺少可核实的原文。请索引该页或保存明确依据，不会调用模型。')));
       return;
     }
-    if (!destination) {
-      body.append(control('p', '', tr('No direct AI destination configured. Manual progress remains available.',
-        '未配置直连服务。仍可手动记录进度。')));
-      return;
-    }
-    body.append(control('p', 'kg-mastery-destination', tr(
-      `Send only this question, your answer and the following sources to ${destination.endpoint_label} • ${destination.model}. May cost quota.`,
-      `仅将本题、你的答案和下列原文发给 ${destination.endpoint_label} • ${destination.model}，可能消耗额度。`,
+    const chat = currentChat();
+    const recipient = chat ? tr('Current Agent: ', '当前 Agent：') + chat.id + ' · ' : '';
+    body.append(control('p', 'kg-mastery-destination', recipient + tr(
+      'Send or copy your answer and a 15-minute token for this question and the excerpts below. Uses one reader attempt. You confirm progress.',
+      '发送或复制将包含你的答案，以及仅限下列题目和原文的 15 分钟令牌。占用一次阅读器额度，进度由你确认。',
     )));
     for (const source of preview.sources) {
       const item = control('blockquote', 'kg-mastery-source');
@@ -207,8 +220,10 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     input.placeholder = tr('Type your own explanation.', '用自己的话作答。');
     label.append(input);
     body.append(label);
-    const send = button(assessment?.status === 'error' || assessment?.status === 'unknown'
-      ? tr('Submit again', '重新提交评估') : tr('Submit for assessment', '提交评估'), submit, 'kg-mastery-submit');
+    const send = chat && button(tr('Send to current Agent', '交给当前 Agent'),
+      () => submit(chat), 'kg-mastery-submit');
+    const copy = button(tr('Copy Agent instructions', '复制 Agent 指令'),
+      () => submit(null), 'kg-mastery-copy');
     const attest = tick(tr('This answer is my own work', '这是我自己写的答案'),
       'kg-mastery-own', own, checked => { own = checked; updateButton(); });
     const review = preview.review_window;
@@ -237,16 +252,19 @@ export function masteryPanel({ doc, node, current, onChange, expanded = false })
     }
     function updateButton() {
       // A pending attempt is checked separately; don't issue a second request automatically.
-      send.disabled = busy || !answer.trim() || !own || !budget.remaining
-        || (review?.practice_only && !practice) || assessment?.status === 'pending';
+      copy.disabled = busy || !answer.trim() || !own || !budget.remaining || (review?.practice_only && !practice);
+      if (send) send.disabled = copy.disabled;
     }
     input.addEventListener('input', () => { answer = input.value; updateButton(); });
     updateButton();
-    body.append(attest, send);
+    body.append(attest);
+    if (send) body.append(send);
+    body.append(copy);
   }
 
   panel.open = expanded;
   panel.addEventListener('toggle', () => {
+    clearTimeout(timer);
     if (panel.open) void run(load);
   });
   return panel;

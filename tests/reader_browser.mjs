@@ -16,30 +16,13 @@ const dropped = join(root, 'drop.pdf');
 const switchPdf = join(root, 'other-book.pdf');
 const notes = join(root, 'notes');
 const python = process.env.PDF_READER_PYTHON || 'python3';
-let browser, server, pending, onProviderStream;
+let browser, server;
+// Set a real loopback endpoint and key-shaped fixture. An agent-only reader
+// must not contact it for annotations, chat or graph workflows.
 const requests = [];
-const provider = createServer(async (req, res) => {
-  let source = '';
-  for await (const chunk of req) source += chunk;
-  const rawContent = JSON.parse(source).messages?.[0]?.content;
-  const prompt = typeof rawContent === 'string' ? rawContent : rawContent?.[0]?.text;
-  if (prompt?.startsWith('PDF_GRAPH:')) {
-    const { pages } = JSON.parse(prompt.split('\n').at(-1));
-    const graph = pages[0].page === 1 ? {
-      nodes: [{ name: '向量', origin: 'concept', summary: '多个分量', page: 2, quote: '偏导数组成的向量' },
-        { name: '虚构', origin: 'concept', page: 2, quote: 'not in this book' }],
-      edges: [{ source: '向量', target: '梯度', relation: 'requires', weight: 3,
-        reason: '用向量定义梯度', page: 2, quote: '梯度是指由各个偏导数组成的向量' }],
-    } : { nodes: [], edges: [] };
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(graph) } }] }));
-    return;
-  }
-  requests.push(JSON.parse(source));
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
-  pending = res;
-  onProviderStream?.(res);
+const provider = createServer((req, res) => {
+  requests.push(req.url);
+  res.writeHead(500).end('Unexpected provider request');
 });
 try {
   execFileSync(python, ['-c', `
@@ -325,6 +308,12 @@ with pymupdf.open(sys.argv[1]) as doc:
   const unavailableMode = route => route.abort();
   const oldRevision = 'remembered-from-an-older-reader';
   for (const marker of [oldRevision, null]) {
+    // Block both upgrade paths before seeding the old version’s grant. The
+    // immediate report clears any debounce and queues behind all earlier
+    // state writes, so a late online report cannot revoke the fixture.
+    await page.route('**/api/annotation-mode', unavailableMode);
+    await page.route('**/api/state', unavailableMode);
+    assert.equal(await page.evaluate(() => window.__pdfReaderBridge.reportState({ immediate: true })), false);
     writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
       ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
       annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
@@ -333,10 +322,6 @@ with pymupdf.open(sys.argv[1]) as doc:
       if (value) localStorage.setItem('pdf-reader-annotation-mode', value);
       else localStorage.removeItem('pdf-reader-annotation-mode');
     }, marker);
-    // Neither a grant lookup nor the upgrade state publication can be
-    // acknowledged offline, whether or not local storage knows the grant.
-    await page.route('**/api/annotation-mode', unavailableMode);
-    await page.route('**/api/state', unavailableMode);
     await page.reload();
     await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
     await page.waitForSelector('#legacy-annotation-status:visible');
@@ -460,6 +445,7 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.press('#annotation-question-prompt', 'Control+Enter');
   const annotationResponse = await annotation;
   const annotationBody = annotationResponse.request().postDataJSON();
+  assert.equal(annotationBody.execution_mode, 'mcp');
   assert.equal(annotationBody.single_selection.kind, 'area');
   assert.match(annotationBody.single_selection.image_data_url, /^data:image\/png;base64,/);
   assert.equal(annotationBody.prompt, 'Explain only this cropped area');
@@ -576,82 +562,37 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.match(readFileSync(draft, 'utf8'), /Edited \$z=3\$/);
   assert.equal(requests.length, 0);
   await page.keyboard.press('Escape');
-  // A refreshed same-host provider path cannot reuse the open review.
-  let releaseConfig;
-  let configFetched;
-  const configRead = new Promise(resolve => { configFetched = resolve; });
-  const configGate = new Promise(resolve => { releaseConfig = resolve; });
-  await page.route('**/api/ai/config', async route => {
-    const response = await route.fetch();
-    const cfg = await response.json();
-    configFetched(cfg);
-    await configGate;
-    await route.fulfill({ response, json: {
-      ...cfg, endpoint_id: 'a'.repeat(64),
-      endpoint_label: `http://${cfg.recipient}/different-path/chat/completions`,
-    } });
-  }, { times: 1 });
-  const beforeEndpointChange = submissions;
+  // Configured API keys never expose a third destination, even in an old
+  // cached config. Changing the chat transport invalidates the open review.
+  const beforeChatChange = submissions;
+  await page.evaluate(() => {
+    window.annotationMessages = [];
+    window.sidecar.conversationId = 'answer-in-the-reader';
+    window.sidecar.agent = { sendMessage: async (text, id) => window.annotationMessages.push({ text, id }) };
+  });
   await selectText();
   await page.click('#sel-annotate');
-  const originalEndpoint = await configRead;
-  await page.selectOption('#annotation-provider', 'direct');
-  assert.ok((await page.innerText('#annotation-destination-label')).includes(originalEndpoint.endpoint_label));
-  assert.equal(await page.locator('#annotation-question-submit').isEnabled(), true);
-  releaseConfig();
+  assert.equal(await page.locator('#annotation-provider, #annotation-provider-row').count(), 0);
+  assert.match(await page.innerText('#annotation-destination-label'), /answer-in-the-reader/);
+  await page.evaluate(() => {
+    window.sidecar.agent = { sendMessage: window.sidecar.agent.sendMessage };
+    window.__pdfReaderM1.refreshQuestionDestinations();
+  });
   await page.waitForSelector('#annotation-question-submit:disabled');
   assert.match(await page.innerText('#annotation-question-error'), /destination changed|接收方已变化/);
   await page.press('#annotation-question-prompt', 'Enter');
-  assert.equal(submissions, beforeEndpointChange);
+  assert.equal(submissions, beforeChatChange);
   assert.equal(requests.length, 0);
   await page.keyboard.press('Escape');
-  await page.reload();
-  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady &&
-    window.__pdfReaderM1.state.aiConfig.endpointId, null);
+  await page.waitForSelector('#annotation-question', { state: 'hidden' });
 
-  const directQuestion = async () => {
+  const askAgent = async () => {
     await selectText();
     await page.click('#sel-annotate');
-    assert.match(await page.innerText('#annotation-destination-label'), /Clipboard|剪贴板/);
-    await page.selectOption('#annotation-provider', 'direct');
-    assert.match(await page.innerText('#annotation-destination-label'), /127\.0\.0\.1/);
-    assert.match(await page.innerText('#annotation-destination-info'), /Charges may apply|可能计费/);
+    assert.match(await page.innerText('#annotation-destination-label'), /answer-in-the-reader/);
     await page.fill('#annotation-question-prompt', 'Explain this text');
     await page.click('#annotation-question-submit');
   };
-  const requestForReviewedEndpoint = page.waitForRequest(r => r.url().endsWith('/api/ai/annotate'));
-  await directQuestion();
-  const reviewedPayload = (await requestForReviewedEndpoint).postDataJSON();
-  assert.equal(reviewedPayload.endpoint_id, originalEndpoint.endpoint_id);
-  assert.match(reviewedPayload.reader_view_id, /^rv_[0-9a-f]{32}$/);
-  await page.waitForSelector('#ai-preview:visible');
-  assert.equal(await page.isVisible('#ai-status-copy'), false);
-  assert.equal(await page.isVisible('#ai-status-dot.breathing'), true);
-  assert.equal(await page.innerText('#ai-preview'), 'A partial answer');
-  assert.equal(requests[0].stream, true);
-  assert.match(requests[0].messages[0].content[0].text, /Gradient descent/);
-  assert.doesNotMatch(requests[0].messages[0].content[0].text, /Excluded|Compare in chat only/);
-  assert.equal(requests[0].messages[0].content.length, 1);
-  assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
-  await page.click('#ai-status-cancel');
-  await page.waitForSelector('#ai-preview', { state: 'hidden' });
-  assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
-  assert.doesNotMatch(readFileSync(draft, 'utf8'), /partial answer/);
-  await directQuestion();
-  await page.waitForSelector('#ai-preview:visible');
-  assert.equal(requests.length, 2);
-  pending.end('data: {"choices":[{"delta":{"content":" completed"}}]}\n\ndata: [DONE]\n\n');
-  await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'A partial answer completed'));
-  // Item polling can beat the terminal task response. Let the completion toast
-  // and generation beacon settle before testing a separate tray error.
-  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
-  assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
-  assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
-  assert.equal(readFileSync(md, 'utf8'), merged);
-  await page.click('#drawer-close');
-  // Let a direct job reach the local provider but hold the create response
-  // from the reader. A host request to open another book must revoke the view
-  // before switching, even though the UI cannot yet know the task ID.
   const localEnv = { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') };
   const otherDocId = String(execFileSync(python, ['-c', `
 import sys
@@ -659,67 +600,78 @@ sys.path.insert(0, 'server')
 from pdf_store import register_doc
 print(register_doc(sys.argv[1])['id'])
 `, switchPdf], { env: localEnv })).trim();
-  await page.evaluate(() => {
+  const hostedAnnotation = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  await askAgent();
+  const hostedResponse = await hostedAnnotation;
+  const hostedPayload = hostedResponse.request().postDataJSON();
+  assert.equal(hostedPayload.execution_mode, 'mcp');
+  assert.match(hostedPayload.single_selection.quote, /Gradient descent/);
+  assert.doesNotMatch(JSON.stringify(hostedPayload), /endpoint_id|provider|recipient|tray_ids|Excluded|Compare in chat only/);
+  const hostedTask = (await hostedResponse.json()).task;
+  await page.waitForFunction(() => window.annotationMessages.length === 1);
+  const [hosted] = await page.evaluate(() => window.annotationMessages);
+  assert.equal(hosted.id, 'answer-in-the-reader');
+  assert.ok(hosted.text.includes(`pdf_current(task_id="${hostedTask.id}")`));
+  assert.doesNotMatch(hosted.text, /Excluded|Compare in chat only|Gradient descent/);
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import mcp_server as host
+tid = sys.argv[1]
+snapshot = host.pdf_current(task_id=tid, include_capture=False)
+assert snapshot["prompt"] == "Explain this text"
+assert len(snapshot["capture_tray"]) == 1 and "Gradient descent" in snapshot["capture_tray"][0]["quote"]
+assert host.pdf_add_note(source_task_id=tid, begin_generation=True)["ok"]
+assert host.pdf_add_note(source_task_id=tid, comment="Agent explanation saved")["ok"]
+`, hostedTask.id], { env: localEnv });
+  await page.waitForFunction(() => window.__pdfReaderBridge.items.some(it => it.comment === 'Agent explanation saved'));
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  assert.equal(await page.locator('.pr-task-anchor, .agent-beacon.breathing').count(), 0);
+  assert.equal(readFileSync(draft, 'utf8').match(/Agent explanation saved/g)?.length, 1);
+  assert.equal(readFileSync(md, 'utf8'), merged);
+  assert.deepEqual(requests, []);
+  await page.click('#drawer-close');
+  // Hold the task response until a host request opens another book. The
+  // undelivered reference must be cancelled, not sent or copied on return.
+  const copiedBeforeSwitch = await page.evaluate(() => {
     const fetch = window.sidecar.fetch;
     window.sidecar.fetch = async (path, opts) => {
       if (path !== '/api/ai/annotate') return fetch(path, opts);
       window.sidecar.fetch = fetch;
       const response = await fetch(path, opts);
-      window.heldDirectTask = (await response.clone().json()).task;
-      await new Promise(resolve => { window.releaseDirectResponse = resolve; });
+      window.heldAgentTask = (await response.clone().json()).task;
+      await new Promise(resolve => { window.releaseAgentResponse = resolve; });
       return response;
     };
+    return window.copied.length;
   });
-  const integratedStream = new Promise(resolve => {
-    onProviderStream = (res) => {
-      onProviderStream = null;
-      resolve(res);
-    };
-  });
-  await directQuestion();
-  await page.waitForFunction(() => window.heldDirectTask && window.releaseDirectResponse);
-  const directTask = await page.evaluate(() => window.heldDirectTask);
-  const staleProvider = await Promise.race([
-    integratedStream,
-    new Promise((_, reject) => {
-      setTimeout(() => reject(new Error('Direct fixture did not start')), 10000).unref();
-    }),
-  ]);
-  assert.match(directTask.id, /^tk_/);
+  await askAgent();
+  await page.waitForFunction(() => window.heldAgentTask && window.releaseAgentResponse);
+  const heldAgentTask = await page.evaluate(() => window.heldAgentTask);
+  assert.equal(heldAgentTask.status, 'queued');
   let navSequence = Date.now();
   function requestOpen(id) {
     const path = join(root, 'run', 'open_request.json');
     writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
     renameSync(path + '.next', path);
   }
-  await page.route('**/api/ai/revoke-view', route => route.fulfill({
-    json: { ok: false, error: 'Unable to confirm revocation' },
-  }), { times: 1 });
-  const failedRevoke = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
   requestOpen(otherDocId);
-  assert.equal((await (await failedRevoke).json()).ok, false);
-  await page.locator('#annotation-question-error:visible').filter({ hasText: /confirm annotation cancellation|未能确认批注已取消/ }).waitFor();
-  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.doc.id), docId);
-  const revokedView = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
-  const disconnected = once(staleProvider, 'close', { signal: AbortSignal.timeout(10000) });
-  requestOpen(otherDocId);
-  assert.equal((await (await revokedView).json()).ok, true);
-  await disconnected;
   await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, otherDocId);
   await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'A different document.' }).waitFor();
-  await page.evaluate(() => window.releaseDirectResponse());
+  const staleCancel = page.waitForResponse(r => r.url().endsWith('/api/ai/task-cancel'));
+  await page.evaluate(() => window.releaseAgentResponse());
+  const cancelled = (await (await staleCancel).json()).task;
+  assert.equal(cancelled.id, heldAgentTask.id);
+  assert.equal(cancelled.status, 'cancelled');
   await page.waitForSelector('#annotation-question', { state: 'hidden' });
-  execFileSync(python, ['-c', `
-import sys
-sys.path.insert(0, 'server')
-from pdf_store import ai_task_get
-assert ai_task_get(sys.argv[1])['status'] == 'cancelled'
-`, directTask.id], { env: localEnv });
+  assert.equal(await page.evaluate(() => window.annotationMessages.length), 1);
+  assert.equal(await page.evaluate(() => window.copied.length), copiedBeforeSwitch);
+  assert.deepEqual(requests, []);
   requestOpen(docId);
   await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, docId);
   await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'Gradient descent' }).waitFor();
   assert.equal(await page.locator('#ai-status-pill').isVisible(), false);
-  assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
+  assert.equal(readFileSync(draft, 'utf8').match(/Agent explanation saved/g)?.length, 1);
   await page.click('#tray-clear-selected');
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
@@ -935,23 +887,28 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.click('.kg-edit-options summary');
   await page.fill('.kg-form [name=summary]', 'Energy $E=mc^2$');
   await page.click('.kg-save');
-  await page.waitForSelector('.kg-summary .katex');
+  await mapNode('Alpha').click();
+  await page.waitForSelector('.kg-editor .kg-summary .katex');
   await page.click('.kg-card-learn');
   await page.waitForSelector('.kg-node[data-stage="1"]');
   await page.click('.kg-card-review');
   await page.waitForSelector('.kg-node[data-stage="2"]');
   await page.click('.kg-card-mention');
-  await page.locator('.kg-details p').filter({ hasText: /Mentions 1|再次提及 1/ }).waitFor();
+  await page.locator('.kg-editor .kg-stage-meta').filter({ hasText: /Mentions 1|再次提及 1/ }).waitFor();
+  await page.keyboard.press('Escape');
   await page.click('.kg-add');
   await page.fill('.kg-form [name=name]', 'Prerequisite');
   await page.click('.kg-edit-options summary');
   await page.selectOption('.kg-form [name=origin]', 'supplement');
   await page.fill('.kg-form [name=summary]', 'Background from another book');
   await page.click('.kg-save');
-  await page.click('.kg-card-link');
+  await mapNode('Prerequisite').waitFor();
+  await page.click('.kg-action-link');
+  await page.click('.kg-link-palette [data-relation=requires]');
+  await mapNode('Prerequisite').click();
   await mapNode('Alpha').click();
-  await page.click('.kg-relation-pick[data-relation=requires]');
-  await page.click('.kg-link');
+  await page.waitForSelector('.kg-edge-requires');
+  await mapNode('Prerequisite').click();
   await page.waitForSelector('.kg-connection');
   await cardMore('.kg-card-focus');
   await page.click('.kg-neighbor');
@@ -959,7 +916,7 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.click('.kg-follow');
   assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
   await page.click('.kg-focus-exit');
-  // Verify default left-sidebar dock, direct Init button in map bar, resizer width adjustment, and Obsidian-style spring dragging.
+  // Verify default left-sidebar dock, direct Init button in map bar, resizer width adjustment, and stable direct manipulation.
   assert.ok(await page.locator('#knowledge-map .kg-init-btn').isVisible());
   assert.ok(await page.locator('#knowledge-map.kg-docked').isVisible());
   assert.ok(await page.locator('#kg-resizer').isVisible());
@@ -992,7 +949,7 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const boxKeyWidened = await page.locator('#knowledge-map').boundingBox();
   assert.ok(boxKeyWidened.width > boxNarrowed.width + 8, `expected keyboard ArrowRight to widen dock: ${boxNarrowed.width} -> ${boxKeyWidened.width}`);
 
-  // Drag star Alpha freely and verify connected neighbor & SVG edge follow via live spring physics.
+  // Only the dragged star and incident edge move. Releasing must not fling either endpoint.
   const alphaNode = page.locator('.kg-node').filter({ hasText: /^Alpha$/ });
   const prereqNode = page.locator('.kg-node').filter({ hasText: /^Prerequisite$/ });
   const alphaBefore = await alphaNode.boundingBox();
@@ -1000,9 +957,11 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const edgeBefore = await page.locator('.kg-edge').first().getAttribute('d');
   await page.mouse.move(alphaBefore.x + alphaBefore.width / 2, alphaBefore.y + 34);
   await page.mouse.down();
-  await page.mouse.move(alphaBefore.x + alphaBefore.width / 2 + 130, alphaBefore.y + 34 + 60, { steps: 12 });
-  await page.waitForTimeout(260);
+  // Drop into free space, not on top of Prerequisite: stars stay exactly where placed.
+  const dy = alphaBefore.y > prereqBefore.y ? 108 : -108;
+  await page.mouse.move(alphaBefore.x + alphaBefore.width / 2 + 35, alphaBefore.y + 34 + dy, { steps: 12 });
   await page.mouse.up();
+  const alphaReleased = await alphaNode.boundingBox();
   await page.waitForTimeout(260);
   const alphaAfter = await alphaNode.boundingBox();
   const prereqAfter = await prereqNode.boundingBox();
@@ -1010,7 +969,9 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const alphaMove = Math.hypot(alphaAfter.x - alphaBefore.x, alphaAfter.y - alphaBefore.y);
   const prereqMove = Math.hypot(prereqAfter.x - prereqBefore.x, prereqAfter.y - prereqBefore.y);
   assert.ok(alphaMove > 60, `expected dragged star to move, got ${alphaMove}`);
-  assert.ok(prereqMove > 6, `expected connected star to follow via spring physics, got ${prereqMove}`);
+  assert.ok(prereqMove < 1, `a drag moved the neighboring star by ${prereqMove}px`);
+  assert.ok(Math.hypot(alphaAfter.x - alphaReleased.x, alphaAfter.y - alphaReleased.y) < 1, 'no rebound');
+  assert.match(edgeAfter, /^M[^QC]+ L[^QC]+ L[^QC]+$/);
   assert.notEqual(edgeAfter, edgeBefore, 'expected SVG edge path to track dragged stars');
 
   // Verify two-finger trackpad scroll pans smoothly without zooming, pinch wheel does not zoom,
@@ -1035,35 +996,22 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const afterZoomIn = await page.innerText('.kg-hud-scale');
   assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
   await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
-  // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle in docked stacked mode.
+  // Click directly to edit, with the same centered dialog in both layouts.
   await mapNode('Alpha').click();
-  await page.click('.kg-card-edit');
-  await page.waitForSelector('.kg-edit-form');
+  await page.waitForSelector('.kg-editor[open] .kg-edit-form');
   const editFit = await page.evaluate(() => {
-    const dlg = document.getElementById('knowledge-map').getBoundingClientRect();
-    const det = document.querySelector('.kg-details').getBoundingClientRect();
-    const save = document.querySelector('.kg-save').getBoundingClientRect();
-    return { detInside: det.bottom <= dlg.bottom + 1, saveVisible: save.bottom <= dlg.bottom + 1, h: det.height };
+    const modal = document.querySelector('.kg-editor[open]');
+    const box = modal.getBoundingClientRect();
+    const save = modal.querySelector('.kg-save').getBoundingClientRect();
+    return modal.matches(':modal') && save.bottom <= box.bottom + 1
+      && Math.abs(box.x + box.width / 2 - innerWidth / 2) <= 1
+      && Math.abs(box.y + box.height / 2 - innerHeight / 2) <= 1;
   });
-  assert.ok(editFit.detInside && editFit.saveVisible, `Edit form should stay inside dialog without clipping: ${JSON.stringify(editFit)}`);
-  const sheetHandle = await page.locator('.kg-sheet-resizer').boundingBox();
-  assert.ok(sheetHandle && sheetHandle.height > 0, 'Docked editor should have a visible resize handle');
-  {
-    await page.fill('.kg-edit-form [name="name"]', 'Unsaved name');
-    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + editFit.h - 24, { steps: 6 });
-    await page.mouse.up();
-    assert.equal(await page.inputValue('.kg-edit-form [name="name"]'), 'Unsaved name');
-    await page.locator('.kg-sheet-resizer').press('Home');
-    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + 110, { steps: 6 });
-    await page.mouse.up();
-    const hPulled = (await page.locator('.kg-details').boundingBox()).height;
-    assert.ok(hPulled < editFit.h - 40, `Pulling sheet handle down should shrink panel: ${editFit.h} -> ${hPulled}`);
-  }
-  await page.locator('.kg-edit-form .kg-ghost-btn').last().click();
+  assert.ok(editFit, 'centered edit window should keep Save visible');
+  assert.equal(await page.isVisible('.kg-sheet-resizer'), false);
+  await page.fill('.kg-edit-form [name="name"]', 'Unsaved name');
+  await page.keyboard.press('Escape');
+  assert.equal(await mapNode('Alpha').count(), 1);
 
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode-route');
@@ -1085,6 +1033,7 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.click('.kg-dock-toggle');
   assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
   assert.equal(await page.locator('.kg-sheet-resizer').isVisible(), false, 'wide side-by-side layout hides stacked sheet resizer');
+  await mapNode('Alpha').click();
   await page.click('.kg-card-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await page.click('#btn-more');
@@ -1112,8 +1061,14 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   assert.match(await page.innerText('.kg-coverage'), /2\/2/);
   await page.click('.kg-hit');
   assert.equal(await page.inputValue('.kg-form [name=name]'), 'Gradient descent');
+  assert.ok(await page.locator('.kg-editor[open]').evaluate(el => el.matches(':modal')));
+  await page.keyboard.press('Escape');
+  await page.click('.kg-quick-add');
+  assert.equal(await page.inputValue('.kg-editor[open] [name=name]'), 'Gradient descent');
+  assert.ok(await page.locator('.kg-editor[open]').evaluate(el => el.matches(':modal')));
+  assert.equal(await mapNode('Gradient descent').count(), 0, 'candidate plus must not bypass review');
   await page.click('.kg-save');
-  await page.locator('.kg-details h2').filter({ hasText: 'Gradient descent' }).waitFor();
+  await mapNode('Gradient descent').click();
   // Initially only the OCR block contains the excerpt. Native text wins the next lookup.
   const initialRegion = async route => {
     if (route.request().postDataJSON().op !== 'pages') return route.continue();
@@ -1194,7 +1149,7 @@ pdf_store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
 import pymupdf, sys
 with pymupdf.open(sys.argv[1]) as doc:
     text = "".join(p.get_text() for p in doc)
-    assert "A partial answer completed" in text and "Background from another book" in text
+    assert "Agent explanation saved" in text and "Background from another book" in text
     assert "Book summary" in text and "Book summary" in doc.embfile_get("My Notes.md").decode()
     assert any(link["page"] == 0 for link in doc[-1].get_links())
 `, full.path]);
@@ -1290,16 +1245,15 @@ with pymupdf.open() as doc:
   for (const term of ['导数', '梯度', '梯度下降', '学习率']) {
     await page.locator('.kg-hit').filter({ hasText: new RegExp('^' + term + ' ·') }).click();
     await page.click('.kg-save');
-    await page.locator('.kg-details h2').filter({ hasText: new RegExp('^' + term + '$') }).waitFor();
+    await mapNode(term).waitFor();
     if (term !== '学习率') await initialize();
   }
   async function connect(source, target, relation) {
+    await page.click('.kg-action-link');
+    await page.click(`.kg-link-palette [data-relation="${relation}"]`);
     await mapNode(source).click();
-    await page.click('.kg-card-link');
-    await page.selectOption('.kg-link-preview [name=target]', { label: target });
-    await page.click(`.kg-relation-pick[data-relation="${relation}"]`);
     const saved = page.waitForResponse(r => r.url().endsWith('/api/knowledge'));
-    await page.click('.kg-link');
+    await mapNode(target).click();
     await saved;
     await page.waitForSelector('.kg-body:not([inert])');
   }
@@ -1319,29 +1273,54 @@ with pymupdf.open() as doc:
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
   // Step 2 AI map panel opens automatically on Initialize PDF.
   if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
-  // Pause after a committed model batch, then resume without paying for it twice.
-  const batches = [];
-  let finalPhase = '';
-  let releaseGraph;
-  const firstGraph = new Promise(resolve => { releaseGraph = resolve; });
-  await page.route('**/api/ai/graph', async route => {
-    const response = await route.fetch();
-    const body = await response.json();
-    finalPhase = body.phase;
-    if (body.step !== undefined) batches.push(body.step);
-    if (batches.length === 1) releaseGraph(() => route.fulfill({ response }));
-    else await route.fulfill({ response });
-  });
-  await page.click('.kg-generate');
-  const release = await Promise.race([firstGraph, new Promise((_, reject) =>
-    setTimeout(() => reject(new Error('No AI graph batch')), 8000).unref())]);
-  await page.click('.kg-ai-pause');
-  await release();
-  await page.waitForSelector('.kg-progress');
-  await page.click('.kg-generate');
+  // Only a user-confirmed Agent handoff may generate a map. Resume an
+  // interrupted extraction without replaying pages or leaving the old token live.
+  assert.equal(await page.locator('.kg-generate').count(), 0);
+  const copyGraph = async () => {
+    const before = await page.evaluate(() => window.copied.length);
+    await page.click('.kg-host-copy');
+    await page.click('.kg-graph-ok');
+    await page.waitForFunction(n => window.copied.length === n + 1, before);
+    await page.waitForSelector('.kg-progress');
+    return page.evaluate(() => window.copied.at(-1).match(/kg_[a-f0-9]{64}/)[0]);
+  };
+  const firstToken = await copyGraph();
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+token = sys.stdin.read()
+batch = pdf_graph_batch(token)
+assert batch['phase'] == 'extract' and batch['step'] == 0, batch
+batch = pdf_graph_batch(token, 0, {
+    "nodes": [{"name": "向量", "origin": "concept", "summary": "多个分量", "page": 2, "quote": "偏导数组成的向量"},
+              {"name": "虚构", "origin": "concept", "page": 2, "quote": "not in this book"}],
+    "edges": [{"source": "向量", "target": "梯度", "relation": "requires", "weight": 3,
+               "reason": "用向量定义梯度", "page": 2, "quote": "梯度是指由各个偏导数组成的向量"}],
+})
+assert batch['step'] == 1, batch
+`], { input: firstToken, env: localEnv });
+  await page.click('.kg-progress');
+  const resumedToken = await copyGraph();
+  assert.notEqual(resumedToken, firstToken);
+  execFileSync(python, ['-c', `
+import json, sys
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+from pdf_db import PdfError
+old, token = json.load(sys.stdin)
+try:
+    pdf_graph_batch(old)
+    raise AssertionError('A replaced token must not read another batch')
+except PdfError as exc:
+    assert 'expired' in str(exc)
+batch = pdf_graph_batch(token)
+for step in (1, 2):
+    assert batch['phase'] == 'extract' and batch['step'] == step, batch
+    batch = pdf_graph_batch(token, step, {"nodes": [], "edges": []})
+assert batch['phase'] == 'done', batch
+`], { input: JSON.stringify([firstToken, resumedToken]), env: localEnv });
   await page.waitForSelector('.kg-accept-graph');
-  assert.deepEqual(batches, [1, 2, 3]);
-  assert.equal(finalPhase, 'done');
   if (process.env.READER_GRAPH_SCREENSHOT) await page.screenshot({ path: process.env.READER_GRAPH_SCREENSHOT });
   assert.equal(await page.locator('.kg-ai label').count(), 2);
   // Quick-select toolbar works and preview items expose clickable source page jumps.
@@ -1362,14 +1341,12 @@ with pymupdf.open() as doc:
   // Hand the reader's scoped token to the real Python tool in another process.
   await initialize();
   if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
+  const beforeCancel = await page.evaluate(() => window.copied.length);
   await page.click('.kg-host-copy');
   await page.keyboard.press('Escape');
   await page.waitForSelector('.kg-host-copy:enabled');
-  assert.equal(await page.evaluate(() => window.copied.length), 0);
-  await page.click('.kg-host-copy');
-  await page.click('.kg-graph-ok');
-  await page.waitForSelector('.kg-progress');
-  const graphToken = await page.evaluate(() => window.copied.at(-1).match(/kg_[a-f0-9]{64}/)[0]);
+  assert.equal(await page.evaluate(() => window.copied.length), beforeCancel);
+  const graphToken = await copyGraph();
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -1423,10 +1400,11 @@ assert batch["phase"] == "done", batch
   await page.waitForFunction(() => window.cancelledImport);
   assert.equal(readdirSync(join(root, 'run')).some(name => name.startsWith('upload_')), false);
   await page.evaluate(() => window.dropPdf());
-  await page.waitForFunction(() => window.__pdfReaderM1.state.doc?.name === 'drop.pdf' && window.__pdfReaderBridge.itemsReady);
+  await page.waitForFunction(() => window.__pdfReaderM1?.state?.doc?.name === 'drop.pdf' && window.__pdfReaderBridge?.itemsReady);
   assert.deepEqual(await page.evaluate(() => window.uploadAttempts), [0, 0, 2097152, 2097152, 4194304, 4194304]);
   assert.ok(readFileSync(join(notes, 'Imported PDFs', 'drop.pdf')).equals(readFileSync(dropped)));
   assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
   console.log('Standalone browser acceptance passed');
 } finally {
   provider.close();
@@ -1441,6 +1419,7 @@ assert batch["phase"] == "done", batch
 }
 
 // Keep focused scenarios on the same serial acceptance path used by CI.
+execFileSync(process.execPath, ['tests/outline_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });

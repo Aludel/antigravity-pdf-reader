@@ -5,7 +5,7 @@
 | 范围 | 状态 | 核验依据 |
 | --- | --- | --- |
 | 正式版 | [v2.0.0](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v2.0.0) | 单个挂载上下文，14 个 MCP 工具。稳定版安装包不包含下列开发功能 |
-| M1 阅读器 | [#8](https://github.com/Aludel/antigravity-pdf-reader/pull/8) 至 [#11](https://github.com/Aludel/antigravity-pdf-reader/pull/11) 已合入，后续修复至 [#18](https://github.com/Aludel/antigravity-pdf-reader/pull/18) | SQLite、截图托盘、MCP 任务、直连、KaTeX、半屏笔记和手动合并。见 [M1 历史验收](M1-review.md) |
+| M1 阅读器 | [#8](https://github.com/Aludel/antigravity-pdf-reader/pull/8) 至 [#11](https://github.com/Aludel/antigravity-pdf-reader/pull/11) 已合入，后续修复至 [#18](https://github.com/Aludel/antigravity-pdf-reader/pull/18) | SQLite、截图托盘、MCP 任务、KaTeX、半屏笔记和手动合并。[M1 历史验收](M1-review.md) 中的模型直连已由[宿主 Agent 交接](question-flows.md)替代 |
 | M1 后续 | 开发源码 | 连接当前 Antigravity 会话、重试删除、修复相同发布版本的待同步提示、混合扫描页、数字公式。主线 CI 的历史成功不覆盖这些改动 |
 | 单书导出 | 已通过 #27 合入主线 | [七项导出选项](pdf-export.md)、原生批注、整书笔记与 Markdown 附件、可打印批注汇总、知识卡片和来源页链接。已通过独立 Chromium 和合成 PDF 读回测试，尚未在真实宿主中验收 |
 | M2 单书图谱 | 开发源码初版 | 可编辑卡片、多处原文依据、关系、强度、孤立点、关联视图、学习路线和星图。见 [图谱实现说明](knowledge-map.md) |
@@ -14,9 +14,9 @@
 
 ## 运行和验收
 
-- 从独立环境运行贡献指南中的测试。HTTP 和浏览器用临时 PDF、独立笔记目录和本地模型替身。真实宿主要额外验证截图是否被模型正确读取、批注回写是否只发生一次、任务取消和重启后能否恢复。
+- 从独立环境运行贡献指南中的测试。HTTP 和浏览器使用临时 PDF、独立笔记目录和模拟宿主。即使配置了旧模型密钥，本地模拟模型端点也必须收到零个请求。真实宿主要额外验证截图是否被正确读取、批注回写是否只发生一次、任务取消和重启后能否恢复。
 - 在 Antigravity 连接会话后连续截图 A、B、C，只勾选 A 和 C。输入问题，点击发送，核对会话与所选数量后确认。先测试取消不会创建快照。检查宿主只收到一次请求，Agent 按 handoff_id 读取两张 PNG，聊天方式没有新增批注。断开会话时应只剩复制指令。宿主批注走 task_id 并用 source_task_id 回写。无原生输入框附件预览。
-- 单独验证 Typora 持有原文件时的手动合并，确认未覆盖外部内容。直连只在明确选择服务并取得授权后使用合成材料验收。
+- 单独验证 Typora 持有原文件时的手动合并，确认未覆盖外部内容。
 - 图谱测试使用独立的 PDF_READER_NOTES_DIR。新数据库版本与旧版写入端不兼容，升级前关闭读写端并备份整个笔记目录。需要回退时先保存新版目录，再用旧版程序和升级前的副本。
 - 发布前核对 ZIP、MCPB、wheel、npm 的实际文件内容、清单版本和读写端版本，在每个入口验证打开、编辑、退出、重启和读回。发布包的校验和必须来自实际产物。
 

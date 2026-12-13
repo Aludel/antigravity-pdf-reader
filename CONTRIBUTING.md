@@ -108,7 +108,7 @@ node tests/check_npm_pack.mjs
 
 The test command includes the standalone HTTP self-test, Python unittest discovery and a gateway-to-MCP round trip. For Markdown changes, verify the original, proposed draft and confirmed export with a fixed example in the integration tests. Include external edits, stale versions and recovery after an interrupted save.
 
-For reader changes, run the browser suite against temporary PDFs and a local simulated provider.
+For reader changes, run the browser suite against temporary PDFs and a simulated host chat. The loopback provider fixture must receive **no** requests.
 
 ~~~bash
 npm install --prefix "$work/browser" --no-save --no-audit --no-fund playwright@1.65.1

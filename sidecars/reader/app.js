@@ -153,7 +153,7 @@ const I18N = {
     linkPeekCta: '点击跳转',
     linkPeekPage: (p) => `预览 · ${p}`,
     tocLoading: '正在加载目录…',
-    tocEmpty: '此 PDF 无内置目录',
+    tocEmpty: '没有可用的内置目录。点击页段跳到该段首页。',
     noDoc: '尚未打开 PDF',
     notesEmpty: '暂无笔记。拖选文字高亮、按 H 用荧光笔，或按 A / Option+拖拽 框选公式图表。',
     notesCatEmpty: '此分类下暂无笔记',
@@ -308,7 +308,7 @@ const I18N = {
     linkPeekCta: 'Click to jump',
     linkPeekPage: (p) => `Peek · ${p}`,
     tocLoading: 'Loading table of contents…',
-    tocEmpty: 'No built-in table of contents in this PDF',
+    tocEmpty: 'No usable bookmarks. Select a range to jump to its first page.',
     noDoc: 'No PDF open yet',
     notesEmpty: 'No notes yet. Select text to highlight, press H for Pen, or A / Option+drag to crop an area.',
     notesCatEmpty: 'No notes in this category',
@@ -983,6 +983,7 @@ function updatePageUI() {
   const showBook = Boolean(S.pdf && bp && bp !== String(S.page));
   pill.textContent = showBook ? (S.lang === 'zh' ? `书${bp}` : `bk ${bp}`) : '';
   pill.classList.toggle('hidden', !showBook);
+  if (S.outline?.length === 0 && S.drawerTab === 'toc' && drawerOpen()) markCurrentPageGroup();
 }
 
 function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.currentScaleValue) {
@@ -1477,14 +1478,6 @@ async function openDoc(doc, { page = 0 } = {}) {
     if (token === S.loadToken) hideLoading();
     return;
   }
-  // Do not clear the old task/UI until the gateway confirms revocation of
-  // direct tasks started by this reader view, including in-flight submissions.
-  const annotationSafe = await window.__pdfReaderM1?.prepareAnnotationDocumentChange?.();
-  if (token !== S.loadToken || annotationSafe === false) {
-    pdf.destroy();
-    if (token === S.loadToken) hideLoading();
-    return;
-  }
   const old = S.pdf;
   const dz = S.docZoom[doc.id];
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
@@ -1561,12 +1554,10 @@ async function openDoc(doc, { page = 0 } = {}) {
     }
   }).catch(() => {});
 
-  pdf.getOutline().then((o) => {
+  pdf.getOutline().catch(() => []).then((o) => {
     if (pdf !== S.pdf) return;
-    S.outline = o || [];
+    S.outline = hasTocDestination(o) ? o : [];
     if (drawerOpen() && S.drawerTab === 'toc') renderDrawer();
-  }).catch(() => {
-    if (pdf === S.pdf) S.outline = [];
   });
 
   if (S.showNativeAnnots) loadNativeAnnots();
@@ -3675,13 +3666,40 @@ function noteCard(it) {
   return card;
 }
 
+function markCurrentPageGroup() {
+  for (const b of $('drawer-body').querySelectorAll('.toc-range')) {
+    if (+b.dataset.first <= S.page && S.page <= +b.dataset.last) b.setAttribute('aria-current', 'location');
+    else b.removeAttribute('aria-current');
+  }
+}
+
+function hasTocDestination(items, level = 0) {
+  return Array.isArray(items) && items.some(item => item && (
+    item.dest || item.url || (level < 4 && hasTocDestination(item.items, level + 1))
+  ));
+}
+
 function renderToc(body) {
   if (S.outline === null) {
     body.append(el('div', 'drawer-empty', T().tocLoading));
     return;
   }
   if (!S.outline.length) {
-    body.append(el('div', 'drawer-empty', T().tocEmpty));
+    const pdf = S.pdf;
+    body.append(el('p', 'toc-fallback-note', T().tocEmpty));
+    for (const { first, last, label } of window.__pdfReaderM1.pdfPageGroups(S.pages)) {
+      const b = el('button', 'toc-item toc-range', label);
+      b.type = 'button';
+      b.dataset.first = first;
+      b.dataset.last = last;
+      b.addEventListener('click', () => {
+        if (pdf !== S.pdf) return;
+        goToPage(first, { recordHistory: true });
+        if ((stage.clientWidth || 0) < 440) closeDrawer();
+      });
+      body.append(b);
+    }
+    markCurrentPageGroup();
     return;
   }
   const walk = (items, level) => {

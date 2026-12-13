@@ -20,6 +20,7 @@ ANSWER_LIMIT = 1200
 SOURCE_LIMIT = 300
 RUBRIC_VERSION = 2
 PENDING_SECONDS = 75
+AGENT_SECONDS = 15 * 60
 REVIEW_DELAY_SECONDS = 86400
 ATTEMPT_RE = re.compile(r"ma_[0-9a-f]{32}")
 CRITERIA = ("core", "application")
@@ -94,6 +95,21 @@ def purge_card_assessments(conn: sqlite3.Connection, doc_id: str, fp: str, node_
     if _has_events(conn):
         conn.execute("DELETE FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?",
                      (doc_id, fp, node_id))
+
+
+def invalidate_progress(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str, rolled_back: int) -> None:
+    """Retire reverted progress without deleting history or spending more allowance."""
+    if not _has_events(conn):
+        return
+    scope = (doc_id, fp, node_id)
+    now = int(time.time())
+    # A reviewed -> learned rollback retains the original valid learned
+    # assessment. A learned -> unread rollback also clears that eligibility.
+    conn.execute("""UPDATE mastery_assessments SET undone_at=?
+        WHERE doc_id=? AND fp=? AND node_id=? AND undone_at IS NULL AND applied_stage>=?""",
+                 (now, *scope, rolled_back))
+    conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+        WHERE doc_id=? AND fp=? AND node_id=? AND status='pending'""", (now, *scope))
 
 
 def _scope(doc, node_id):
@@ -179,7 +195,8 @@ def _public(row, now):
     if not row:
         return None
     status = row["status"]
-    if status == "pending" and row["created_at"] + PENDING_SECONDS <= now:
+    timeout = AGENT_SECONDS if row["destination"] == "agent" else PENDING_SECONDS
+    if status == "pending" and row["created_at"] + timeout <= now:
         status = "unknown"
     return {"id": row["id"], "status": status, "created_at": row["created_at"],
             "result": json.loads(row["result"]) if row["result"] else None,
@@ -363,7 +380,7 @@ def _status(conn, doc, data, now):
 
 
 def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int | None = None) -> dict:
-    """Only the private reader gateway can call start and finish."""
+    """The reader alone can authorize an Agent handoff or change progress."""
     now = int(time.time()) if now is None else now
     op = data.get("op", "read")
     conn.execute("BEGIN" if op == "read" else "BEGIN IMMEDIATE")
@@ -380,11 +397,26 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 config = {"enabled": enabled, "auto_mark": auto_mark, "generation": cfg["generation"] + 1}
                 conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)",
                              ("knowledge-mastery:" + doc["id"], json.dumps(config)))
-        elif op == "start":
+                if _has_events(conn):
+                    conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+                        WHERE doc_id=? AND destination='agent' AND status='pending'""", (now, doc["id"]))
+        elif op == "cancel":
+            if not _has_events(conn):
+                raise PdfError("No assessment is available.")
+            event = _get(conn, scope, data.get("attempt"))
+            if not event or event["destination"] != "agent":
+                raise PdfError("No Agent assessment is available.")
+            conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+                WHERE id=? AND status='pending'""", (now, event["id"]))
+        elif op in ("start", "handoff"):
             if not cfg["enabled"]:
                 raise PdfError("AI assessment is off for this book.")
             node, context = _context(conn, scope)
             aid, answer, destination = (data.get(k) for k in ("attempt", "answer", "destination"))
+            if op == "handoff":
+                if type(data.get("generation")) is not int or data["generation"] != cfg["generation"]:
+                    raise PdfError("Self-check settings changed. Review the task again.")
+                destination = "agent"
             if (not isinstance(aid, str) or not ATTEMPT_RE.fullmatch(aid) or not isinstance(answer, str)
                     or not 1 <= len(answer.strip()) <= ANSWER_LIMIT or data.get("own_answer") is not True
                     or not isinstance(destination, str) or not 1 <= len(destination) <= 500):
@@ -413,8 +445,9 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 return {**_status(conn, doc, {**data, "attempt": cached["id"]}, now), "send": False}
             if practice and data.get("practice") is not True:
                 raise PdfError("This cannot count as a review yet. Confirm a practice attempt or wait for the review window.")
-            if conn.execute("SELECT 1 FROM mastery_assessments WHERE status='pending' AND created_at>? LIMIT 1",
-                            (now - PENDING_SECONDS,)).fetchone():
+            if conn.execute("""SELECT 1 FROM mastery_assessments WHERE status='pending'
+                AND created_at + (CASE WHEN destination='agent' THEN ? ELSE ? END)>? LIMIT 1""",
+                            (AGENT_SECONDS, PENDING_SECONDS, now)).fetchone():
                 raise PdfError("An AI assessment is already in progress. Wait for it to finish.")
             if not verify(doc):
                 raise PdfError("PDF changed. Review the assessment again.")
@@ -423,7 +456,13 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 (id,doc_id,fp,node_id,context_hash,answer_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
                          (aid, *scope, context["context"], answer_hash, destination, node["stage"], node["mentions"],
-                          cfg["generation"], cfg["auto_mark"], now))
+                          cfg["generation"], False if op == "handoff" else cfg["auto_mark"], now))
+            if op == "handoff":
+                import pdf_card_agent
+
+                fields = {"lang": "zh" if data.get("lang") == "zh" else "en",
+                          "answer_stamp": pdf_card_agent._hash(answer.strip())}
+                return pdf_card_agent.issue(conn, scope, "mastery", fields, aid, now)
             return {"ok": True, "send": True, "packet": {
                 "question": _question(context["name"], context["mode"], data.get("lang")),
                 "sources": context["sources"], "answer": answer.strip(), "mode": context["mode"],

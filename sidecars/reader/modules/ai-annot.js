@@ -22,7 +22,6 @@ const retiredTaskIds = new Set();
 let lastProgress = 0;
 const POLL_MS = 300;
 let lastLaunchPayload = null;
-let directView = null;
 
 const TERMINAL_STATUSES = new Set(['done', 'error', 'cancelled', 'expired', 'document_changed']);
 
@@ -173,10 +172,6 @@ async function reviewAnnotationRetry() {
   const previous = lastLaunchPayload;
   if (!task || task.status !== 'error' || task.id !== previous?.taskId || annotationTaskBusy() ||
       isDocumentChangedTask(task) || task.error_msg === 'task_expired') return;
-  if (previous.executionMode === 'direct') {
-    await startAiAnnotationTask(previous);
-    return;
-  }
   const chat = currentChat();
   let accepted = false;
   const current = () => M1State.doc === doc && chatIsCurrent(chat) &&
@@ -196,7 +191,7 @@ async function reviewAnnotationRetry() {
     return;
   }
   await startAiAnnotationTask({
-    ...previous, current, delivery: { chat, current }, onAccepted() { accepted = true; },
+    ...previous, current, delivery: { chat }, onAccepted() { accepted = true; },
   });
 }
 
@@ -264,9 +259,7 @@ export function renderAiPill() {
   if (btnRetry) {
     btnRetry.classList.toggle('hidden', !isError || task.stalled || isDocumentChangedTask(task)
       || task.error_msg === 'task_expired' || lastLaunchPayload?.taskId !== task.id);
-    btnRetry.textContent = lastLaunchPayload?.recipient
-      ? tr(`Retry via ${lastLaunchPayload.recipient}`, `重试直连 ${lastLaunchPayload.recipient}`)
-      : tr('Review retry', '核对后重试');
+    btnRetry.textContent = tr('Review retry', '核对后重试');
   }
   if (btnCancel) {
     btnCancel.title = TERMINAL_STATUSES.has(task.status) ? tr('Dismiss', '关闭') : tr('Cancel AI task', '取消 AI 任务');
@@ -351,78 +344,25 @@ function retireTask(id) {
   if (retiredTaskIds.size > 64) retiredTaskIds.delete(retiredTaskIds.values().next().value);
 }
 
-function directViewFor(doc) {
-  if (!directView || directView.doc !== doc || directView.revoked) {
-    const random = crypto.getRandomValues(new Uint8Array(16));
-    const id = 'rv_' + Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
-    directView = { doc, id, pending: null, revoked: false, uncertain: false };
-  }
-  return directView;
-}
-
-function revokeView(view) {
-  if (view.revoked) return Promise.resolve(true);
-  if (view.pending) return view.pending;
-  view.pending = aiApi.revokeView(view.doc.id, view.doc.fp, view.id).then(res => {
-    if (res?.ok !== true) throw new Error('Reader view revocation not confirmed');
-    view.revoked = true;
-    return true;
-  }).catch(() => {
-    view.uncertain = true;
-    return false;
-  }).finally(() => {
-    view.pending = null;
-    emit('ai:view-changed');
-  });
-  emit('ai:view-changed');
-  return view.pending;
-}
-
-export function annotationNavigationWarning() {
-  return directView?.doc === M1State.doc && directView?.uncertain && !directView.revoked
-    ? tr('Could not confirm annotation cancellation. This PDF is still open; try switching again.',
-      '未能确认批注已取消，仍停留在原 PDF。请重试切换。')
-    : '';
-}
-
-function renderAnnotationNavigationWarning() {
-  const node = document.getElementById('annotation-navigation-warning');
-  if (!node) return;
-  const warning = annotationNavigationWarning();
-  if (node.textContent !== warning) node.textContent = warning;
-  node.hidden = !warning;
-}
-
-export async function prepareAnnotationDocumentChange() {
-  if (!directView || directView.doc !== M1State.doc || directView.revoked) return true;
-  return revokeView(directView);
-}
-
 export function annotationTaskBusy() {
-  return launching || Boolean(directView?.pending) ||
+  return launching ||
     Boolean(M1State.activeTask && !TERMINAL_STATUSES.has(M1State.activeTask.status));
 }
 
 export async function startAiAnnotationTask(payload) {
   const doc = M1State.doc;
   if (!payload?.docId || payload.docId !== doc?.id || (payload.fp !== undefined && payload.fp !== doc.fp)) return false;
-  let view;
-  const current = () => M1State.doc === doc
-    && (!view || (!view.pending && !view.revoked && !view.uncertain))
+  // A stale caller cannot turn a previously reviewed direct request into a
+  // different destination. The only new requests are single-selection MCP tasks.
+  if ((payload.executionMode !== undefined && payload.executionMode !== 'mcp')
+      || payload.recipient || payload.provider || payload.model || payload.endpointId
+      || !payload.singleSelection || !payload.delivery) return false;
+  const current = () => M1State.doc === doc && chatIsCurrent(payload.delivery.chat)
     && (!payload.current || payload.current());
   if (!current()) return false;
   if (annotationTaskBusy()) {
     toast(tr('An annotation is already in progress', '已有批注任务正在处理'));
     return false;
-  }
-  if (payload.singleSelection && payload.executionMode === 'direct') {
-    view = directViewFor(doc);
-    if (view.uncertain) {
-      const message = tr('Prior cancellation is unconfirmed. Switch documents again before retrying.',
-        '上一次取消尚未确认，请先重试切换文档。');
-      (payload.onError || toast)(message);
-      return false;
-    }
   }
   launching = true;
   emit('ai:launching', true);
@@ -430,23 +370,14 @@ export async function startAiAnnotationTask(payload) {
     const request = {
       fp: doc.fp,
       retry_of: payload.taskId,
-      execution_mode: payload.executionMode || 'mcp',
-      recipient: payload.recipient,
-      provider: payload.provider,
-      model: payload.model,
-      endpoint_id: payload.endpointId,
-      reader_view_id: view?.id,
+      execution_mode: 'mcp',
       prompt: payload.prompt || '',
-      ...(payload.singleSelection ? { single_selection: payload.singleSelection } : {
-        ...(Array.isArray(payload.trayIds) ? { tray_ids: payload.trayIds } : {}),
-        anchor_page: payload.anchorPage || 0,
-        ...(payload.anchorBbox ? { anchor_bbox: payload.anchorBbox } : {}),
-        anchor_quote: payload.anchorQuote || '',
-      }),
+      single_selection: payload.singleSelection,
     };
     // The composer owns one key for the reviewed payload. For a status-panel
     // retry, hold a key on that task instead of caching large PNG data URLs.
-    const identity = payload.key || (payload.singleSelection ? payload.taskId : JSON.stringify([doc.id, request]));
+    const identity = payload.key || payload.taskId;
+    if (!identity) throw new Error(tr('Review the selection again.', '请重新核对选区。'));
     const key = payload.key || uncertain.get(identity) || crypto.getRandomValues(new Uint32Array(4)).join('_');
     if (!payload.key) {
       uncertain.set(identity, key);
@@ -454,32 +385,13 @@ export async function startAiAnnotationTask(payload) {
     }
     const res = await aiApi.annotate(doc.id, { ...request, idempotency_key: key });
     if (res.task?.id) uncertain.delete(identity);
-    const task = res.task ? {
-      ...res.task,
-      ...(res.provider ? { provider: res.provider } : {}),
-      ...(res.model ? { model: res.model } : {}),
-      ...(payload.recipient ? { recipient: payload.recipient } : {}),
-    } : null;
+    const task = res.task;
     if (!task) throw new Error('Failed to create AI task');
 
     if (!current()) {
-      if (view && !TERMINAL_STATUSES.has(task.status)) {
-        retireTask(task.id);
-        // This is the same scoped server revocation used before navigation;
-        // clearing the browser state alone cannot stop a pending writeback.
-        const safe = await revokeView(view);
-        if (!safe && M1State.doc === doc) {
-          retiredTaskIds.delete(task.id);
-          setActiveTask(task);
-          lastProgress = Date.now();
-          schedulePoll(doc.id, task.id);
-          toast(tr('Direct cancellation unconfirmed. Retry before leaving this PDF.',
-            '直连批注取消尚未确认，请重试后再离开此 PDF。'));
-        }
-      }
       // No host has received a reference. Do not let a late poll advertise an
       // unsent task after the user has already changed the document or chat.
-      if (request.execution_mode === 'mcp' && task.status === 'queued' && payload.delivery) {
+      if (task.execution_mode === 'mcp' && task.status === 'queued') {
         retireTask(task.id);
         await aiApi.taskCancel(doc.id, task.id).catch(() => {});
         toast(tr('Chat or document changed. Instructions weren’t shared.',
@@ -501,10 +413,10 @@ export async function startAiAnnotationTask(payload) {
     setActiveTask(task);
     schedulePoll(doc.id, task.id);
     // Clipboard permission prompts must not block cancellation.
-    if (!isQueuedMcp(task)) return true;
-    const chat = payload.delivery?.chat;
+    if (!isQueuedMcp(task) || !current()) return true;
+    const chat = payload.delivery.chat;
     if (!chat) {
-      void copyTaskInstructions(task, payload.delivery?.current).catch(err => toast(err.message));
+      void copyTaskInstructions(task, current).catch(err => toast(err.message));
     } else {
       try {
         await chat.send.call(chat.agent, taskInstructions(task), chat.id);
@@ -538,12 +450,6 @@ async function handleCancelOrDismiss() {
     const result = await aiApi.taskCancel(docId, task.id);
     if (!current()) return;
     if (!TERMINAL_STATUSES.has(result.task?.status)) throw new Error(tr('Cancellation not confirmed', '未能确认取消'));
-    if (result.task.snapshot?.reader_view_id === directView?.id && directView?.uncertain) {
-      // Do not reuse a scope whose earlier revoke request may have reached the
-      // gateway. A later reviewed question can start a fresh view scope.
-      directView.revoked = true;
-      emit('ai:view-changed');
-    }
     await handleTaskTerminal(result.task);
   } catch (err) {
     if (!current()) return;
@@ -552,16 +458,12 @@ async function handleCancelOrDismiss() {
   }
 }
 
-let configRead = 0;
-
-export async function loadAiConfig() {
-  const generation = ++configRead;
+async function loadHostConfig() {
   try {
     const res = await aiApi.config();
-    if (generation === configRead && res?.ok) setAiConfig(res);
+    if (res?.ok) setAiConfig(res);
   } catch {
-    // A disconnected reader cannot verify a previously cached endpoint.
-    if (generation === configRead) setAiConfig({ ...M1State.aiConfig, directAvailable: false });
+    // The host badge is optional. Actual handoff support is checked live.
   }
 }
 
@@ -605,10 +507,8 @@ export function initAiAnnot() {
 
   on('state:active-task', renderAiPill);
   on('state:ai-config', renderAiPill);
-  on('state:lang', () => { renderAiPill(); renderAnnotationNavigationWarning(); });
-  on('ai:view-changed', renderAnnotationNavigationWarning);
+  on('state:lang', renderAiPill);
   on('state:doc', ({ changed }) => {
-    renderAnnotationNavigationWarning();
     if (changed) {
       lastLaunchPayload = null;
       stopPolling();
@@ -617,6 +517,6 @@ export function initAiAnnot() {
     renderAiPill();
   });
 
-  loadAiConfig();
+  loadHostConfig();
   renderAiPill();
 }

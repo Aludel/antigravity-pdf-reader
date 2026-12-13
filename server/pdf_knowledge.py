@@ -202,6 +202,16 @@ def _mutate(conn, scope, data):
         changed = conn.execute("""UPDATE knowledge_nodes
             SET stage=min(2,stage+1), mentions=mentions+(stage=2)
             WHERE doc_id=? AND fp=? AND id=? AND stage=?""", (*scope, node, stage))
+    elif op == "review_rollback":
+        stage = data.get("expected_stage")
+        if type(stage) is not int or stage not in (1, 2):
+            raise PdfError("Choose a learned or reviewed card to roll back.")
+        changed = conn.execute("""UPDATE knowledge_nodes SET stage=stage-1
+            WHERE doc_id=? AND fp=? AND id=? AND stage=?""", (*scope, node, stage))
+        if changed.rowcount:
+            from pdf_mastery import invalidate_progress
+
+            invalidate_progress(conn, *scope, node, stage)
     else:
         raise PdfError("Unknown knowledge action")
     if not changed.rowcount:
@@ -252,6 +262,9 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict, *, sugge
         revision = row[0] if row else 0
         selected = None
         link_edit = {}
+        if suggestions and data.get("op") == "commit_agent_links":
+            from pdf_card_agent import selected_links
+            data = selected_links(conn, scope, data)
         link_commit = suggestions and data.get("op") == "commit_link_suggestions"
         if link_commit:
             identity = pdf_relations.commit_identity(data)
@@ -284,7 +297,9 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict, *, sugge
         if data.get("delta") is True and data.get("op") in ("skip", "restore"):
             conn.execute("COMMIT")
             return {"ok": True, "revision": revision, "unchanged_graph": True}
-        if data.get("delta") is True and data.get("op") in ("add", "edit", "pin", "unpin", "learn", "review", "mention"):
+        if data.get("delta") is True and data.get("op") in (
+            "add", "edit", "pin", "unpin", "learn", "review", "mention", "review_rollback",
+        ):
             nodes, _ = read_graph(conn, doc_id, fp, only_node=selected)
             conn.execute("COMMIT")
             return {"ok": True, "revision": revision, "changed_node": nodes[0], "selected": selected}

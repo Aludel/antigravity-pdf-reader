@@ -9,9 +9,10 @@ import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks } from './st
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
+import { pdfPageGroups } from './book-index.js';
 import { openKnowledge, closeKnowledge, cancelKnowledgeInteraction, focusKnowledgeSearch, isKnowledgeOpen } from './knowledge.js';
 import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
-import { initAiAnnot, syncActiveTasksFromPoll, prepareAnnotationDocumentChange } from './ai-annot.js';
+import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
 import {
   initNotesSplit,
@@ -67,13 +68,13 @@ export function initM1() {
     resolveAgentBrand,
     addToTray,
     openAnnotationQuestion,
-    prepareAnnotationDocumentChange,
     refreshQuestionDestinations() {
       renderChatAction();
       renderQuestionDestination();
     },
     openNotesSplit,
     openKnowledge,
+    pdfPageGroups,
     closeKnowledge,
     cancelKnowledgeInteraction,
     focusKnowledgeSearch,
