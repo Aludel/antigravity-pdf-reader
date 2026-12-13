@@ -161,7 +161,6 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
 
   const jsFiles = [
     'sidecars/reader/native-draft.mjs',
-    'sidecars/reader/modules/graph-ai.js',
     'sidecars/reader/main.mjs',
     'sidecars/reader/loader.js',
     'sidecars/reader/app.js',
