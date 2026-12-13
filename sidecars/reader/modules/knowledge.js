@@ -727,7 +727,7 @@ export async function openKnowledge(initialize = false) {
       return;
     }
     hud.classList.remove('hidden');
-    viewport.style.transform = `translate(${Math.round(view.x)}px, ${Math.round(view.y)}px) scale(${view.scale.toFixed(3)})`;
+    viewport.style.transform = `translate(${view.x.toFixed(1)}px, ${view.y.toFixed(1)}px) scale(${view.scale.toFixed(3)})`;
     zoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
   }
 
@@ -775,7 +775,7 @@ export async function openKnowledge(initialize = false) {
     applyTransform();
   }
 
-  // Drag-to-pan on empty canvas space + tap empty space to tuck details + wheel zoom + double-click fit
+  // Drag-to-pan on empty canvas space + tap empty space to tuck details + two-finger pan (zoom strictly via bottom HUD)
   let drag = null;
   frame.addEventListener('pointerdown', e => {
     if (focused || e.button !== 0 || e.target.closest('.kg-node, button, input, select')) return;
@@ -804,15 +804,25 @@ export async function openKnowledge(initialize = false) {
   };
   frame.addEventListener('pointerup', endDrag);
   frame.addEventListener('pointercancel', endDrag);
-  frame.addEventListener('dblclick', e => {
-    if (!focused && !e.target.closest('.kg-node')) fitView();
-  });
   frame.addEventListener('wheel', e => {
     if (focused || !canvasSize.width) return;
     e.preventDefault();
-    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
-    zoomAt(view.scale * factor, e.clientX, e.clientY);
+    e.stopPropagation();
+    // Zooming is intentionally restricted to the bottom HUD buttons (− / + / Fit).
+    // Ignore trackpad pinch (ctrlKey/metaKey) while using two-finger scroll for smooth 2D panning.
+    if (e.ctrlKey || e.metaKey) return;
+    const modeScale = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? 240 : 1;
+    view.x -= e.deltaX * modeScale;
+    view.y -= e.deltaY * modeScale;
+    userMoved = true;
+    applyTransform();
   }, { passive: false });
+  const blockGestureZoom = e => {
+    if (focused || !canvasSize.width) return;
+    e.preventDefault();
+  };
+  frame.addEventListener('gesturestart', blockGestureZoom, { passive: false });
+  frame.addEventListener('gesturechange', blockGestureZoom, { passive: false });
   if (typeof ResizeObserver !== 'undefined') {
     frameResize = new ResizeObserver(() => {
       if (!focused && !userMoved && canvasSize.width) fitView();
@@ -1409,6 +1419,23 @@ export async function openKnowledge(initialize = false) {
     bridge.locateEvidence(n);
   }
 
+  function cardIcon(kind) {
+    const ico = svg('svg', { class: 'kg-card-ico', viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+    if (kind === 'chevron') {
+      ico.append(svg('path', { d: 'm6 9 6 6 6-6' }));
+    } else if (kind === 'search') {
+      ico.append(svg('circle', { cx: '11', cy: '11', r: '7' }), svg('path', { d: 'm20 20-3.5-3.5' }));
+    } else if (kind === 'edit') {
+      ico.append(
+        svg('path', { d: 'M12 20h9' }),
+        svg('path', { d: 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z' }),
+      );
+    } else if (kind === 'jump') {
+      ico.append(svg('path', { d: 'M7 17 17 7' }), svg('path', { d: 'M9 7h8v8' }));
+    }
+    return ico;
+  }
+
   function showCard() {
     details.replaceChildren();
     details.scrollTop = 0;
@@ -1424,26 +1451,45 @@ export async function openKnowledge(initialize = false) {
     const titleGroup = el('div', 'kg-card-title-group');
     const badge = el('span', 'kg-origin-pill', types[n.origin] || n.origin);
     badge.dataset.origin = n.origin;
-    titleGroup.append(badge, el('h2', '', n.name));
-    const tuckBtn = button('⌄', () => setDetailsOpen(false), 'kg-tuck-details');
+    titleGroup.append(el('h2', '', n.name), badge);
+
+    const headRight = el('div', 'kg-card-head-right');
+    if (n.page && !n.quote) {
+      const jumpBtn = button('', () => jump(n), 'kg-jump kg-jump-inline');
+      jumpBtn.append(el('span', '', tr(`p.${n.page}`, `第 ${n.page} 页`)), cardIcon('jump'));
+      jumpBtn.title = tr(`Open page ${n.page}`, `回到第 ${n.page} 页`);
+      headRight.append(jumpBtn);
+    }
+    const tuckBtn = button('', () => setDetailsOpen(false), 'kg-tuck-details');
+    tuckBtn.append(cardIcon('chevron'));
     tuckBtn.title = tr('Collapse details', '收起详情以全屏浏览星图');
     tuckBtn.setAttribute('aria-label', tuckBtn.title);
-    headRow.append(titleGroup, tuckBtn);
+    headRight.append(tuckBtn);
+    headRow.append(titleGroup, headRight);
+
+    const stageRow = el('div', 'kg-stage-row');
+    const dots = el('div', 'kg-stage-dots');
+    dots.dataset.stage = n.stage;
+    dots.setAttribute('aria-hidden', 'true');
+    dots.append(el('span'), el('span'), el('span'));
     const stageMeta = el('p', 'kg-stage-meta', stages[n.stage] + ' · ' + tr('Mentions ', '再次提及 ') + n.mentions);
-    const barTrack = el('div', 'kg-stage-bar');
-    barTrack.dataset.stage = n.stage;
-    barTrack.append(el('span'), el('span'), el('span'));
-    head.append(headRow, stageMeta, barTrack);
+    stageRow.append(dots, stageMeta);
+
+    head.append(headRow, stageRow);
     details.append(head);
 
     const actionRow = el('div', 'kg-card-actions');
+    const lookupBtn = button('', () => inspect(n), 'kg-lookup');
+    lookupBtn.append(cardIcon('search'), el('span', '', tr('Find in book', '反查')));
+    const editBtn = button('', () => edit(n), 'kg-secondary-btn');
+    editBtn.append(cardIcon('edit'), el('span', '', tr('Edit', '编辑')));
     actionRow.append(
       button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '＋ 提及')][n.stage],
         () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'),
-      button(tr('Find in book', '反查'), () => inspect(n), 'kg-lookup'),
-      button(tr('Edit', '编辑'), () => edit(n), 'kg-secondary-btn'),
+      lookupBtn,
+      editBtn,
       button(tr('Remove', '移除'), e => {
-        e.target.replaceWith(button(tr('Confirm removal', '确认移除'),
+        e.currentTarget.replaceWith(button(tr('Confirm removal', '确认移除'),
           () => change('remove', { id: n.id }), 'kg-danger-btn'));
       }, 'kg-danger-ghost'),
     );
@@ -1453,19 +1499,17 @@ export async function openKnowledge(initialize = false) {
       const summary = el('div', 'kg-summary');
       renderMdMathInto(summary, n.summary);
       details.append(summary);
-    } else {
-      details.append(el('div', 'kg-summary'));
     }
 
     if (n.quote) {
       const sourceCard = el('div', 'kg-quote-card');
       sourceCard.append(el('blockquote', '', n.quote));
-      if (n.page) sourceCard.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+      if (n.page) {
+        const jumpBtn = button('', () => jump(n), 'kg-jump');
+        jumpBtn.append(el('span', '', tr(`Open page ${n.page}`, `第 ${n.page} 页`)), cardIcon('jump'));
+        sourceCard.append(jumpBtn);
+      }
       details.append(sourceCard);
-    } else if (n.page) {
-      const pageRow = el('div', 'kg-page-row');
-      pageRow.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
-      details.append(pageRow);
     }
 
     if (n.evidence?.length) {

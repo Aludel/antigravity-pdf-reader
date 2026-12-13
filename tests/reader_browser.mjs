@@ -579,6 +579,27 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.ok(prereqMove > 6, `expected connected star to follow via spring physics, got ${prereqMove}`);
   assert.notEqual(edgeAfter, edgeBefore, 'expected SVG edge path to track dragged stars');
 
+  // Verify two-finger trackpad scroll pans smoothly without zooming, pinch wheel does not zoom,
+  // and zooming only responds to the bottom HUD buttons (− / +).
+  const beforePan = await page.evaluate(() => ({
+    scale: document.querySelector('.kg-hud-scale')?.textContent,
+    tf: document.querySelector('.kg-viewport')?.style.transform,
+  }));
+  await page.locator('.kg-frame').evaluate(el => {
+    el.dispatchEvent(new WheelEvent('wheel', { deltaX: 48, deltaY: 32, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  const afterPan = await page.evaluate(() => ({
+    scale: document.querySelector('.kg-hud-scale')?.textContent,
+    tf: document.querySelector('.kg-viewport')?.style.transform,
+  }));
+  assert.equal(afterPan.scale, beforePan.scale, 'Wheel scroll & pinch must never change Knowledge Map zoom');
+  assert.notEqual(afterPan.tf, beforePan.tf, 'Two-finger wheel scroll must pan the Knowledge Map canvas');
+  await page.locator('.kg-hud-btn').filter({ hasText: '+' }).click();
+  const afterZoomIn = await page.innerText('.kg-hud-scale');
+  assert.notEqual(afterZoomIn, beforePan.scale, 'Bottom HUD + button must zoom in');
+  await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
+
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode');
   assert.ok(await page.locator('.kg-node').count() === 2);
