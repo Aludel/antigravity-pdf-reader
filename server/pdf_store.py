@@ -2373,6 +2373,26 @@ def tray_handoff(
             conn.close()
 
 
+def annotation_consent_active(state: dict, doc_id: str, fp: str) -> bool:
+    """An offline or closed reader cannot renew its 30-second automatic writeback lease."""
+    return (isinstance(state, dict) and bool(fp) and state.get("doc_id") == doc_id
+            and state.get("annotation_enabled") is True and state.get("annotation_fp") == fp
+            and bool(state.get("annotation_session")) and bool(state.get("annotation_revision"))
+            and type(state.get("annotation_until")) is int and state["annotation_until"] > time.time() * 1000)
+
+
+def check_annotation_binding(binding: dict | None, doc_id: str, fp: str, *, state: dict | None = None) -> None:
+    if binding is None:  # Manual MCP annotations and direct tasks use their own explicit authorization.
+        return
+    if state is None:
+        state = read_json(STATE_FILE, {})
+    if (not isinstance(binding, dict) or not annotation_consent_active(state, doc_id, fp)
+            or binding.get("session") != state["annotation_session"]
+            or binding.get("conversation") != (state.get("conversation_id") or "")
+            or ("revision" in binding and binding["revision"] != state["annotation_revision"])):
+        raise PdfError("Automatic annotation permission expired or changed. Ask again in the reader.")
+
+
 def ai_task_create(
     doc_id: str,
     execution_mode: str,
@@ -2388,8 +2408,10 @@ def ai_task_create(
     idempotency_key: str | None = None,
     retry_of: str | None = None,
     requested_fp: str | None = None,
+    annotation_binding: dict | None = None,
 ) -> dict:
     doc = _require_doc(doc_id)
+    check_annotation_binding(annotation_binding, doc_id, doc["fp"])
     ex_mode = str(execution_mode or "").strip().lower()
     if ex_mode not in TASK_EXECUTION_MODES:
         raise PdfError("execution_mode must be 'direct' or 'mcp'")
@@ -2408,6 +2430,8 @@ def ai_task_create(
     # that cannot be reconstructed after the user clears their selection.
     owner = str(owner_id or "").strip() if ex_mode == "direct" else None
     content_digest = _request_digest(doc["fp"], prompt, tray_ids, anchor_page, clean_bbox, anchor_quote)
+    if annotation_binding is not None:
+        content_digest = _request_digest(content_digest, annotation_binding)
     request_digest = _request_digest(content_digest, owner, retry_of)
     if idempotency_key:
         if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", idempotency_key):
@@ -2454,6 +2478,8 @@ def ai_task_create(
                     clean_bbox, str(anchor_quote or ""),
                 )
                 snap["content_digest"] = content_digest
+                if annotation_binding is not None:
+                    snap["annotation_binding"] = annotation_binding
             anchor = snap["anchor"]
             task = pdf_db.ai_task_create_rw(
                 conn,
@@ -2617,6 +2643,11 @@ def ai_task_complete(
 
     def _build_item(task: dict, doc: dict) -> dict:
         snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
+        # Re-read consent inside the completion transaction, after the live PDF hash check.
+        binding = snap.get("annotation_binding")
+        check_annotation_binding(binding, task["doc_id"], task["source_fp"])
+        if binding is not None and (req_page or quote or bbox is not None):
+            raise PdfError("Automatic answers must use the original annotation anchor.")
         tray_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
         eff_page = req_page or int(task.get("anchor_page") or 0)
         if eff_page <= 0 and tray_items:
@@ -3022,6 +3053,7 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
             lease_seconds=int(p.get("lease_seconds") or 90),
             idempotency_key=p.get("idempotency_key"),
             retry_of=p.get("retry_of"), requested_fp=p.get("fp"),
+            annotation_binding=p.get("annotation_binding"),
             ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
         )
 

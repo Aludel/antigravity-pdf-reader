@@ -235,6 +235,12 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .icon-btn:hover { background: var(--ag-hover); color: var(--ag-fg); }
 .icon-btn:disabled { opacity: 0.32; cursor: default; background: transparent; }
 .icon-btn.active { background: var(--ag-fill); color: var(--ag-accent); }
+#auto-annotate-label { display: none; }
+#btn-auto-annotate.active { box-shadow: inset 0 0 0 1px currentColor; }
+@media (min-width: 900px) {
+  #btn-auto-annotate { width: auto; gap: 4px; padding: 0 6px; }
+  #auto-annotate-label { display: inline; font-size: 11px; font-weight: 600; }
+}
 .icon-btn.kg-entry-btn:hover { color: var(--ag-accent); background: color-mix(in srgb, var(--ag-accent) 11%, transparent); }
 .icon-btn.danger:hover { color: #e11d48; }
 

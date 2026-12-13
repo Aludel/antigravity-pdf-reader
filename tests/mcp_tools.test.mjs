@@ -752,6 +752,28 @@ test('a completed MCP replay never copies a stale instruction or restarts pollin
   assert.deepEqual(focused, ['n1']);
 });
 
+test('an older reader poll cannot revive a completed or cancelled annotation', async t => {
+  const { M1State, setDoc } = await import('../sidecars/reader/modules/state.js');
+  const { aiApi } = await import('../sidecars/reader/modules/api.js');
+  const { startAiAnnotationTask, syncActiveTasksFromPoll } = await import('../sidecars/reader/modules/ai-annot.js');
+  globalThis.window = {};
+  t.after(() => { setDoc(null); delete globalThis.window; });
+  setDoc({ id: 'late-poll', fp: 'edition' });
+  let terminal;
+  t.mock.method(aiApi, 'annotate', async () => ({ task: terminal }));
+  for (const mode of ['direct', 'mcp']) {
+    for (const status of ['done', 'cancelled']) {
+      terminal = { id: mode + status, doc_id: 'late-poll', source_fp: 'edition', status,
+        target_mode: 'pdf_annotation', execution_mode: mode };
+      await startAiAnnotationTask({ docId: 'late-poll', executionMode: mode });
+      assert.equal(M1State.activeTask, null);
+      syncActiveTasksFromPoll([{ ...terminal, status: 'streaming', updated_at: new Date().toISOString(),
+        expires_at: Date.now() / 1000 + 60, lease_expires_at: Date.now() / 1000 + 60 }]);
+      assert.equal(M1State.activeTask, null);
+    }
+  }
+});
+
 test('map orders prerequisites and treats examples as weak evidence without changing learning progress', async () => {
   const { ranks, candidates, lookup } = await import('../sidecars/reader/modules/knowledge.js');
   const nodes = ['b','a','c'].map(id => ({ id }));
@@ -861,4 +883,27 @@ test('focus groups direct neighbors with one card per concept and preserves dire
   assert.equal(groups.size, 3);
   assert.deepEqual(['a', 'c', 'd'].map(id => groups.get(id).side), [-1, 1, 0]);
   assert.equal(groups.get('a').links.length, 2);
+});
+
+test('only live annotation generation lights the beacon', async () => {
+  const { isGeneratingAnnotation } = await import('../sidecars/reader/modules/ai-annot.js');
+  const now = Date.now();
+  const book = { id: 'book', fp: 'edition' };
+  const task = {
+    target_mode: 'pdf_annotation', execution_mode: 'mcp', status: 'streaming',
+    doc_id: book.id, source_fp: book.fp, expires_at: now / 1000 + 3600,
+    updated_at: new Date(now).toISOString(),
+  };
+  const lit = patch => isGeneratingAnnotation({ ...task, ...patch }, book, now);
+  assert.equal(lit({}), true);
+  for (const status of ['queued', 'thinking', 'anchoring', 'writing', 'done', 'error', 'expired', 'cancelled', 'document_changed']) {
+    assert.equal(lit({ status }), false, status);
+  }
+  for (const patch of [{ stalled: true }, { target_mode: 'chat_handoff' }, { doc_id: 'other' },
+    { source_fp: 'other' }, { expires_at: 1 }]) {
+    assert.equal(lit(patch), false);
+  }
+  assert.equal(lit({ updated_at: new Date(now - 600000).toISOString() }), true, 'MCP drafts have no progress heartbeat');
+  assert.equal(lit({ execution_mode: 'direct', lease_expires_at: now / 1000 + 5 }), true);
+  assert.equal(lit({ execution_mode: 'direct', lease_expires_at: 1 }), false);
 });

@@ -20,6 +20,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -461,6 +462,25 @@ def parse_pages(spec: str, total: int, current: int, offset: int = 0) -> list[in
 # ---------------------------------------------------------------------------
 
 
+def _annotation_anchor(st: dict, doc: dict | None) -> dict | None:
+    if not doc or not pdf_store.annotation_consent_active(st, doc["id"], doc.get("fp", "")):
+        return None
+    pinned = st.get("active_context") or st.get("selection") or {}
+    if not isinstance(pinned, dict) or pinned.get("doc_id", doc["id"]) != doc["id"]:
+        return None
+    page = pinned.get("page", st.get("page"))
+    if type(page) is not int or page < 1:
+        return None
+    return {"anchor_page": page, "anchor_quote": pinned.get("quote") or pinned.get("text") or "",
+            "anchor_bbox": pinned.get("bbox")}
+
+
+def _annotation_digest(st: dict, anchor: dict) -> str:
+    # A different host conversation can be looking at precisely the same page.
+    return pdf_store._request_digest(st["doc_id"], st["annotation_fp"], st.get("conversation_id"),
+                                     st["annotation_session"], st["annotation_revision"], anchor)
+
+
 def reader_state() -> dict:
     st = read_json(STATE_FILE, {})
     return st if isinstance(st, dict) else {}
@@ -726,7 +746,8 @@ def pdf_current(
 ):
     """Read-only inspection of what the user is currently viewing in PDF Reader: active document, current physical & printed book page,
     `pdf_offset`, live text selection, pinned `active_context`, selected multi-capture tray (`capture_tray` + `tray_prompt`),
-    cross-document `pending_ai_tasks`, or a specific frozen `task_id` / `handoff_id` snapshot (with up to 8 inline PNGs when `include_capture=True`)."""
+    optional annotation_request (for live PDF questions call pdf_add_note with begin_args, then save the
+    full answer with source_task_id set to the returned task_id), cross-document `pending_ai_tasks`, or a specific frozen `task_id` / `handoff_id` snapshot (with up to 8 inline PNGs when `include_capture=True`)."""
     check_rate_limit()
     try:
         tid = str(task_id or "").strip()
@@ -747,6 +768,7 @@ def pdf_current(
             if task.get("status") in ("done", "error", "cancelled"):
                 raise PdfError(f"AI task '{tid}' is already in terminal state '{task.get('status')}'")
             snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
+            pdf_store.check_annotation_binding(snap.get("annotation_binding"), task["doc_id"], task["source_fp"])
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             tdoc = docs.get(str(task.get("doc_id") or ""))
             payload: dict[str, Any] = {
@@ -846,6 +868,10 @@ def pdf_current(
         pending_ai_tasks = []
         for t in list_pending_mcp_tasks():
             snap = t.get("snapshot") if isinstance(t.get("snapshot"), dict) else {}
+            try:
+                pdf_store.check_annotation_binding(snap.get("annotation_binding"), t["doc_id"], t["source_fp"], state=st)
+            except PdfError:
+                continue
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             img_cnt = sum(1 for x in snap_items if isinstance(x, dict) and str(x.get("image_rel") or "").strip())
             pending_ai_tasks.append(
@@ -899,6 +925,16 @@ def pdf_current(
             "hint": None if doc else "No document is open in PDF Reader yet. Call pdf_open(path) to launch and open one.",
         }
 
+        anchor = _annotation_anchor(st, doc)
+        if anchor:
+            payload["annotation_request"] = {
+                "instruction": "For a live PDF question, call pdf_add_note with begin_args before drafting. "
+                               "Then save the full answer with pdf_add_note(source_task_id=returned task_id, comment=answer). "
+                               "Skip when the user explicitly declines annotation. Do not apply to other tasks.",
+                "begin_args": {"begin_generation": True, "doc": doc["id"], "page": anchor["anchor_page"],
+                               "annotation_fp": doc["fp"],
+                               "request_id": secrets.token_hex(16) + _annotation_digest(st, anchor)},
+            }
         if include_capture:
             imgs = _collect_tray_images(selected_tray)
             if active_context and Image and len(imgs) < MAX_TRAY_IMAGES:
@@ -1440,6 +1476,9 @@ def pdf_add_note(
     use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
     source_task_id: Annotated[str, Field(description="Optional pending MCP AI task ID to complete atomically in the same transaction")] = "",
+    begin_generation: Annotated[bool, Field(description="Start drafting an annotation without saving text. Use the returned task_id for writeback.")] = False,
+    annotation_fp: Annotated[str, Field(description="Only from live pdf_current annotation_request.begin_args")] = "",
+    request_id: Annotated[str, Field(description="Only from live pdf_current annotation_request.begin_args")] = "",
 ):
     """Create and append a new highlight (`quote`), area capture note (`bbox=[x,y,w,h]`, automatically rendered & saved
     under `.pdfnotes/captures/ar_....png`), page note (`comment` only), or complete an MCP `source_task_id` AI annotation task
@@ -1452,6 +1491,44 @@ def pdf_add_note(
             color = "yellow"
 
         task_id = str(source_task_id or "").strip()
+        if begin_generation:
+            if clean_comment or clean_quote or bbox is not None or use_book_page:
+                raise PdfError("Start generation separately from saving the answer.")
+            if task_id:
+                if doc or page or annotation_fp or request_id:
+                    raise PdfError("Do not mix a frozen annotation task with a live reader request.")
+                task = ai_task_get(task_id)
+            else:
+                current = get_doc(doc)
+                st = reader_state()
+                anchor = _annotation_anchor(st, current)
+                if (not anchor or current["fp"] != annotation_fp or anchor["anchor_page"] != page
+                        or not re.fullmatch(r"[a-f0-9]{96}", request_id)
+                        or request_id[32:] != _annotation_digest(st, anchor)):
+                    raise PdfError("Reader context changed. Check pdf_current() again.")
+                binding = {"session": st["annotation_session"], "revision": st["annotation_revision"],
+                           "conversation": st.get("conversation_id") or ""}
+                task = pdf_store.ai_task_create(doc, "mcp", tray_ids=[], requested_fp=annotation_fp,
+                                                annotation_binding=binding, idempotency_key="live_" + request_id,
+                                                **anchor)["task"]
+                task_id = task["id"]
+            if (not task or task["execution_mode"] != "mcp" or task["target_mode"] != "pdf_annotation"
+                    or (task["expires_at"] or 0) <= time.time() or task["status"] not in ("queued", "streaming")):
+                raise PdfError("No pending MCP annotation for this request.")
+            pdf_store.check_annotation_binding(task["snapshot"].get("annotation_binding"),
+                                               task["doc_id"], task["source_fp"])
+            if task["status"] == "queued":
+                try:
+                    pdf_store.ai_task_update(task_id, expected_status="queued", stage="streaming")
+                except PdfError:
+                    # A duplicate start can win the queued -> streaming transition in another worker.
+                    latest = ai_task_get(task_id)
+                    if (not latest or latest["status"] != "streaming"
+                            or (latest["expires_at"] or 0) <= time.time()):
+                        raise
+            return {"ok": True, "task_id": task_id, "status": "streaming"}
+        if annotation_fp or request_id:
+            raise PdfError("Use begin_generation to start an annotation.")
         if task_id:
             try:
                 raw_page = int(page or 0)

@@ -2591,6 +2591,124 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "At most 8"):
             self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Too many")
 
+    def _enabled_annotation_state(self):
+        return dict(self.srv.reader_state(), annotation_enabled=True, annotation_fp=self.doc_a["fp"],
+                    annotation_session="first-grant", annotation_revision="first-anchor",
+                    annotation_until=int(self.store.time.time() * 1000) + 30000)
+
+    def test_auto_annotation_generation_is_explicit_and_bound_to_active_book(self):
+        doc = self.doc_a
+        self._set_active_doc(doc["id"])
+        self.assertNotIn("annotation_request", self.srv.pdf_current(include_capture=False))
+        state = self._enabled_annotation_state()
+        self.store.write_json_atomic(self.store.STATE_FILE, state)
+        args = self.srv.pdf_current(include_capture=False)["annotation_request"]["begin_args"]
+        self.assertFalse(self.store.ai_task_list(doc["id"]))
+        self.store.write_json_atomic(self.store.STATE_FILE, {**state, "selection": {"page": 1, "text": "new"}})
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(**args)
+        self.store.write_json_atomic(self.store.STATE_FILE, state)
+        first = self.srv.pdf_add_note(**args)
+        self.assertEqual(first["status"], "streaming")
+        self.assertEqual(self.srv.pdf_add_note(**args), first)
+        self.assertFalse(self.store.load_items(doc["id"]))
+        tid = first["task_id"]
+        self.assertTrue(self.srv.pdf_add_note(source_task_id=tid, comment="Complete answer")["ok"])
+        self.assertEqual(len(self.store.load_items(doc["id"])), 1)
+        self._set_active_doc(self.doc_b["id"])
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(**args)
+
+    def test_live_annotation_rechecks_consent_context_and_task_scope(self):
+        doc = self.doc_a
+        self._set_active_doc(doc["id"])
+        base = self._enabled_annotation_state()
+        pinned = {"doc_id": doc["id"], "page": 1, "quote": "Alpha"}
+        state = dict(base, annotation_fp=doc["fp"], active_context=pinned, conversation_id="first")
+
+        def current(**changes):
+            self.store.write_json_atomic(self.store.STATE_FILE, {**state, **changes})
+            return self.srv.pdf_current(include_capture=False)
+
+        args = current()["annotation_request"]["begin_args"]
+        for change in ({"annotation_fp": ""}, {"active_context": {**pinned, "doc_id": self.doc_b["id"]}},
+                       {"active_context": "invalid"}, {"active_context": {**pinned, "page": 0}}):
+            self.assertNotIn("annotation_request", current(**change))
+            with self.assertRaises(self.store.PdfError):
+                self.srv.pdf_add_note(**args)
+        current(conversation_id="second")
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(**args)
+        self.assertFalse(self.store.ai_task_list(doc["id"]))
+
+        current()
+        other = self.store.ai_task_create(self.doc_b["id"], "mcp", anchor_page=1)["task"]
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(**args, source_task_id=other["id"])
+        self.assertEqual(self.store.ai_task_get(other["id"])["status"], "queued")
+        # A second worker starts the same task between our read and status update.
+        update = self.store.ai_task_update
+
+        def start_twice(*args, **kwargs):
+            update(*args, **kwargs)
+            return update(*args, **kwargs)
+
+        with patch.object(self.store, "ai_task_update", side_effect=start_twice):
+            started = self.srv.pdf_add_note(**args)
+        task = self.store.ai_task_get(started["task_id"])
+        self.assertEqual((task["doc_id"], task["anchor_quote"]), (doc["id"], "Alpha"))
+        self.assertNotIn("annotation_request", self.srv.pdf_current(task_id=task["id"], include_capture=False))
+        self.store.ai_task_cancel(task["id"])
+        with self.assertRaises(self.store.PdfError):
+            self.srv.pdf_add_note(**args)
+        self.assertFalse(self.store.load_items(doc["id"]))
+
+    def test_auto_annotation_rejects_revoked_expired_or_restored_context_at_writeback(self):
+        doc = self.doc_a["id"]
+        self._set_active_doc(doc)
+        state = dict(self._enabled_annotation_state(), conversation_id="chat-a")
+        self.store.write_json_atomic(self.store.STATE_FILE, state)
+        args = self.srv.pdf_current(include_capture=False)["annotation_request"]["begin_args"]
+        tid = self.srv.pdf_add_note(**args)["task_id"]
+        for changes in ({"annotation_enabled": False}, {"annotation_until": 1},
+                        {"annotation_revision": "restored-anchor"}, {"annotation_session": "new-grant"},
+                        {"conversation_id": "chat-b"}, {"doc_id": self.doc_b["id"]}):
+            with self.subTest(changes=changes):
+                self.store.write_json_atomic(self.store.STATE_FILE, {**state, **changes})
+                with self.assertRaises(self.store.PdfError):
+                    self.srv.pdf_add_note(**args)
+                with self.assertRaises(self.store.PdfError):
+                    self.srv.pdf_current(task_id=tid, include_capture=False)
+                with self.assertRaises(self.store.PdfError):
+                    self.srv.pdf_add_note(source_task_id=tid, begin_generation=True)
+                with self.assertRaises(self.store.PdfError):
+                    self.srv.pdf_add_note(source_task_id=tid, comment="Do not save")
+                self.assertEqual(self.store.load_items(doc), [])
+        self.store.write_json_atomic(self.store.STATE_FILE, {**state, "annotation_until": 1})
+        self.assertNotIn("annotation_request", self.srv.pdf_current(include_capture=False))
+        # Explicit manual requests are independent of the opt-in preference.
+        manual = self.store.ai_task_create(doc, "mcp", anchor_page=1)["task"]
+        self.assertTrue(self.srv.pdf_add_note(source_task_id=manual["id"], comment="Manual request")["ok"])
+        self.assertEqual([n["comment"] for n in self.store.load_items(doc)], ["Manual request"])
+
+    def test_auto_annotation_rechecks_consent_after_the_fingerprint_read(self):
+        doc = self.doc_a["id"]
+        self._set_active_doc(doc)
+        state = self._enabled_annotation_state()
+        self.store.write_json_atomic(self.store.STATE_FILE, state)
+        args = self.srv.pdf_current(include_capture=False)["annotation_request"]["begin_args"]
+        tid = self.srv.pdf_add_note(**args)["task_id"]
+        fingerprint = self.store.fingerprint
+
+        def revoke_during_hash(path):
+            self.store.write_json_atomic(self.store.STATE_FILE, {**state, "annotation_enabled": False})
+            return fingerprint(path)
+
+        with patch.object(self.store, "fingerprint", side_effect=revoke_during_hash):
+            with self.assertRaisesRegex(self.store.PdfError, "permission"):
+                self.srv.pdf_add_note(source_task_id=tid, comment="Too late")
+        self.assertFalse(self.store.load_items(doc))
+
     def test_chatgpt_private_diagnostics(self):
         import chatgpt_mcp
         with self.assertLogs("chatgpt_mcp", level="WARNING") as log, self.assertRaises(ValueError) as error:
@@ -2647,6 +2765,12 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.assertTrue((await client.call_tool("pdf_add_note", {"source_task_id": token, "comment": "no"})).isError)
                 note = await client.call_tool("pdf_current", {"task_id": task})
                 self.assertEqual(json.loads(note.content[0].text)["prompt"], "Explain")
+                self.assertEqual(self.store.ai_task_get(task)["status"], "queued")
+                started = await client.call_tool("pdf_add_note", {"source_task_id": task, "begin_generation": True})
+                self.assertFalse(started.isError)
+                self.assertEqual(json.loads(started.content[0].text), {"ok": True, "status": "streaming"})
+                self.assertEqual(self.store.ai_task_get(task)["status"], "streaming")
+                self.assertFalse(self.store.load_items(doc))
                 for retry in (False, True):
                     saved = await client.call_tool("pdf_add_note", {"source_task_id": task, "comment": "Retry" if retry else "Answer"})
                     self.assertEqual([n["comment"] for n in self.store.load_items(doc)], ["Answer"])

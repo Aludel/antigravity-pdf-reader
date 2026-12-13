@@ -81,11 +81,19 @@ def pdf_current(handoff_id: str = "", task_id: str = "", include_capture: bool =
 
 
 @app.tool(annotations=WRITE)
-def pdf_add_note(source_task_id: str, comment: str):
+def pdf_add_note(source_task_id: str, comment: str = "", begin_generation: bool = False):
     """Save a Markdown answer only for an explicit PDF annotation request, at the original anchor.
+    Use begin_generation=True without a comment to signal drafting before writing the full answer.
     Never use for chat handoffs. Repeating a completed task does not overwrite its answer."""
     with _private_errors():
         _annotation(source_task_id)
+        if begin_generation:
+            if comment:
+                raise ValueError
+            started = reader.pdf_add_note(source_task_id=source_task_id, begin_generation=True)
+            if not started.get("ok"):
+                raise ValueError
+            return {"ok": True, "status": started["status"]}
         if not comment.strip() or len(comment) > 32000:
             raise ValueError
         result = reader.pdf_add_note(source_task_id=source_task_id, comment=comment)

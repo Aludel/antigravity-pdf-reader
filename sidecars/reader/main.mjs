@@ -844,9 +844,53 @@ api('/api/poll', async (d) => {
   return out;
 });
 
-api('/api/state', async (d) => {
-  const prev = readJson(STATE_FILE, {}) || {};
+// Only a confirmed toggle changes the browser grant. Ordinary state updates
+// may renew that grant, never re-enable it. Separate tabs share this gateway.
+const ANNOTATION_LEASE_MS = 30000;
+const newRevision = () => randomBytes(16).toString('hex');
+let stateWrites = Promise.resolve();
+api('/api/annotation-mode', d => {
+  const state = readJson(STATE_FILE, {}) || {};
+  if (typeof d.enabled === 'boolean') {
+    if (d.enabled && d.expected !== (state.annotation_mode || '')) {
+      throw new Error('Annotation mode changed. Review the setting again.');
+    }
+    Object.assign(state, {
+      annotation_mode: newRevision(), annotation_enabled: d.enabled,
+      annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0, annotation_sent: 0,
+    });
+    writeJsonAtomic(STATE_FILE, state);
+  }
+  return { ok: true, revision: state.annotation_mode || '', enabled: state.annotation_enabled === true };
+});
+
+function annotationAnchor(state) {
+  const pin = state.active_context || state.selection || {};
+  return JSON.stringify([pin.kind, pin.doc_id, pin.page || state.page, pin.quote || pin.text, pin.bbox]);
+}
+
+api('/api/state', d => {
+  // Serialize requests across tabs. A toggle bypasses this queue for immediate revocation.
+  const update = stateWrites.then(() => writeReaderState(d));
+  stateWrites = update.catch(() => {});
+  return update;
+});
+
+async function writeReaderState(d) {
   const doc = d.doc ? await getDocCached(d.doc) : null;
+  // Check the persisted grant *after* the asynchronous lookup, then write synchronously.
+  const prev = readJson(STATE_FILE, {}) || {};
+  const now = Date.now();
+  const sent = Number.isSafeInteger(d.annotation_sent) ? Math.min(now, d.annotation_sent) : 0;
+  if ((d.annotation_mode !== undefined && d.annotation_mode !== (prev.annotation_mode || ''))
+      || (d.auto_annotate && (!prev.annotation_enabled || !prev.annotation_mode || !d.annotation_mode))) {
+    return { ok: true, revoked: true };
+  }
+  // Delivery order is not creation order. Do not restore an older chat or anchor.
+  if ((d.annotation_mode && sent < (prev.annotation_sent || 0))
+      || (d.renew_revision !== undefined && d.renew_revision !== prev.annotation_revision)) {
+    return { ok: true, superseded: true };
+  }
   const pdfOffset = d.pdf_offset !== undefined
     ? (parseInt(d.pdf_offset, 10) || 0)
     : (Number(doc?.pdf_offset) || 0);
@@ -932,11 +976,27 @@ api('/api/state', async (d) => {
     visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
     selection: sel,
     active_context: activeContext,
+    annotation_mode: prev.annotation_mode || '',
+    annotation_enabled: prev.annotation_enabled === true,
+    annotation_sent: Math.max(prev.annotation_sent || 0, sent),
+    annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0,
     tray_prompt: trayPrompt,
   };
+  // A queued renewal never extends consent beyond 30 seconds from its creation.
+  if (d.auto_annotate === true && doc?.fp && doc.fp === d.annotation_fp
+      && sent + ANNOTATION_LEASE_MS > now && (IS_STANDALONE || state.conversation_id)) {
+    const sameSession = prev.annotation_until > now && prev.doc_id === doc.id
+      && prev.annotation_fp === doc.fp && prev.conversation_id === state.conversation_id;
+    state.annotation_fp = doc.fp;
+    state.annotation_until = sent + ANNOTATION_LEASE_MS;
+    state.annotation_session = (sameSession && prev.annotation_session) || newRevision();
+    state.annotation_revision = (sameSession && annotationAnchor(prev) === annotationAnchor(state)
+      && prev.annotation_revision) || newRevision();
+  }
   writeJsonAtomic(STATE_FILE, state);
-  return { ok: true, active_context: activeContext };
-});
+  return { ok: true, active_context: activeContext, annotation_session: state.annotation_session,
+    annotation_revision: state.annotation_revision, annotation_until: state.annotation_until };
+}
 
 // --- Python storage worker RPC endpoints ---
 
@@ -1533,8 +1593,19 @@ api('/api/ai/annotate', async (d) => {
   if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient)) {
     throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
   }
+  let annotationBinding;
+  if (d.auto_annotate) {
+    const state = readJson(STATE_FILE, {}) || {};
+    if (executionMode !== 'mcp' || state.doc_id !== doc.id || state.annotation_fp !== doc.fp
+        || !state.annotation_session || state.annotation_session !== d.annotation_session
+        || state.conversation_id !== d.cid || !(state.annotation_until > Date.now())) {
+      throw new Error('Automatic annotation context changed. Confirm the selection again.');
+    }
+    // A frozen tray is independent of later page/selection changes in this same session.
+    annotationBinding = { session: state.annotation_session, conversation: state.conversation_id };
+  }
   const res = await worker.call('ai_task_create', {
-    doc: doc.id, fp: d.fp || '',
+    doc: doc.id, fp: d.fp || '', annotation_binding: annotationBinding,
     execution_mode: executionMode,
     idempotency_key: d.idempotency_key,
     retry_of: d.retry_of,
