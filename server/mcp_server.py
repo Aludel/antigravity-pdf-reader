@@ -36,6 +36,7 @@ if str(MODULE_DIR) not in sys.path:
 import pdf_export  # noqa: E402
 import pdf_layout  # noqa: E402
 import pdf_ocr_mac  # noqa: E402
+import pdf_project  # noqa: E402
 import pdf_store  # noqa: E402
 
 # Refresh storage/runtime paths on every module import/reload (supports test env overrides).
@@ -509,6 +510,7 @@ def resolve_doc_readonly(ref: str = "") -> dict:
             "pdf_offset": 0,
             "md_name": f"{sanitize_file_stem(stem_of(name))}.md",
             "counts": {"highlights": 0, "areas": 0, "notes": 0, "questions": 0},
+            "_unregistered": True,
         }
     low = ref.lower()
     hits = [d for d in docs.values() if low in str(d.get("name", "")).lower() or low in str(d.get("title", "")).lower()]
@@ -885,6 +887,7 @@ def pdf_current(
             "pending_ai_tasks": pending_ai_tasks,
             "pending_qa": pending_qa,
             "notes_markdown": str(md) if md and md.exists() else None,
+            "book_project": pdf_project.project_summary_ro(doc) if doc else None,
             "pane_link": pane_link(doc, int(page or 0), base_url=base) if doc else pane_link(base_url=base),
             "recent_docs": [
                 {
@@ -981,11 +984,14 @@ def pdf_open(
                     browser_opened = _open_target(reader_url)
 
         link = pane_link(doc, page, base_url="" if is_ag else (reader_url.split("?")[0] if reader_url else ""))
+        pdir = pdf_project.project_dir_for(doc)
         return {
             **doc_brief(doc),
             "pages": pages,
             "page": page,
             "book_page": format_book_page(page, doc),
+            "project_dir": str(pdir),
+            "agents_md": str(pdir / "AGENTS.md"),
             "host_mode": "antigravity" if is_ag else "standalone",
             "reader_url": reader_url,
             "browser_opened": browser_opened,
@@ -1858,6 +1864,87 @@ def pdf_knowledge_read(
         raise PdfError(f"Failed to read knowledge map: {exc}") from exc
 
 
+@mcp.tool(
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    }
+)
+def pdf_memory_read(
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
+    include_brief: Annotated[bool, Field(description="Include BOOK_BRIEF.md overview and reading plan")] = True,
+    include_log: Annotated[bool, Field(description="Include recent chronological entries from STUDY_LOG.md")] = True,
+    max_log_chars: Annotated[int, Field(description="Maximum trailing characters of STUDY_LOG.md to return (500..60000)")] = 12000,
+    session: Annotated[str, Field(description="Optional `.md` filename inside `sessions/` to read a specific session card")] = "",
+    include_status: Annotated[bool, Field(description="Include live read-only plugin state summary (reading position, annotations, knowledge map mastery, next unlearned concepts)")] = True,
+):
+    """Pure read-only inspection of a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`,
+    `sessions/`) together with live plugin state (reading progress and knowledge map mastery). Never creates or modifies files."""
+    check_rate_limit()
+    try:
+        d = resolve_doc_readonly(doc)
+        return pdf_project.read_project_memory_ro(
+            d,
+            include_brief=include_brief,
+            include_log=include_log,
+            max_log_chars=max_log_chars,
+            session=session,
+            include_status=include_status,
+        )
+    except PdfError:
+        raise
+    except Exception as exc:
+        raise PdfError(f"Failed to read book project memory: {exc}") from exc
+
+
+@mcp.tool(
+    annotations={
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    }
+)
+def pdf_memory_write(
+    target: Annotated[str, Field(description="Memory target: 'log' (append to STUDY_LOG.md), 'session' (save card under sessions/ + index in STUDY_LOG.md), 'brief' (update/append section in BOOK_BRIEF.md), or 'init' (initialize workspace & refresh STATUS.md)")] = "log",
+    title: Annotated[str, Field(description="Short title for the log entry, session card, or BOOK_BRIEF.md section (required unless target='init')")] = "",
+    content: Annotated[str, Field(description="Markdown body to record (insights, confusions, open questions, roadmap, or next-session handoff; max 16000 chars)")] = "",
+    category: Annotated[str, Field(description="Entry category for target='log': 'insight' | 'confusion' | 'decision' | 'question' | 'progress' | 'session'")] = "insight",
+    page: Annotated[int, Field(description="Optional 1-based page anchor (0 = book-level)")] = 0,
+    use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
+    concepts: Annotated[list[str] | str | None, Field(description="Optional related concept names from the knowledge map")] = None,
+    idempotency_key: Annotated[str, Field(description="Optional unique key (1..128 chars from [A-Za-z0-9._:/-]) so retrying a lost response replays the prior result instead of appending duplicates")] = "",
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
+):
+    """Non-destructively initialize a PDF's book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`)
+    or append cross-session reflections and study context. Never overwrites user-edited `AGENTS.md` and never alters knowledge-map mastery stages."""
+    check_rate_limit()
+    try:
+        d = resolve_doc(doc)
+        raw_page = int(page or 0)
+        resolved_page = 0
+        if raw_page != 0:
+            resolved_page = book_to_pdf_page(raw_page, d) if use_book_page else raw_page
+            if resolved_page < 1:
+                raise PdfError(f"Resolved physical page {resolved_page} is out of range (must be >= 1).")
+        return pdf_project.write_project_memory(
+            d,
+            target=target,
+            title=title,
+            content=content,
+            category=category,
+            page=resolved_page,
+            concepts=concepts,
+            idempotency_key=idempotency_key,
+        )
+    except PdfError:
+        raise
+    except Exception as exc:
+        raise PdfError(f"Failed to write book project memory: {exc}") from exc
+
+
 TOOLS = {
     fn.__name__: fn
     for fn in (
@@ -1877,6 +1964,8 @@ TOOLS = {
         pdf_export_notes,
         pdf_graph_batch,
         pdf_knowledge_read,
+        pdf_memory_read,
+        pdf_memory_write,
     )
 }
 

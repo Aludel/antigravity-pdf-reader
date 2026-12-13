@@ -1164,6 +1164,12 @@ api('/api/reveal', async (d) => {
     return { ok: true };
   }
   const doc = await requireDoc(d.doc);
+  if (d.what === 'project') {
+    const ensured = await worker.call('ensure_book_project', { doc: doc.id });
+    if (!ensured?.project_dir) throw new Error('Failed to initialize book project directory');
+    const res = await openPathDefault(ensured.project_dir);
+    return { ok: res.ok, path: ensured.project_dir, error: res.ok ? undefined : res.stderr.trim() };
+  }
   if (!existsSync(doc.path)) throw new Error('PDF file not found on disk');
   const res = d.what === 'external'
     ? await openPathDefault(doc.path)

@@ -544,13 +544,17 @@ def register_doc(value: str, touch: bool = True) -> dict:
             pdf_db._upsert_doc_tx(conn, doc, now=now)
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
-            return dict(doc)
+            result = dict(doc)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
     finally:
         conn.close()
+    import pdf_project
+
+    pdf_project.refresh_status_best_effort_by_id(result["id"], expected_fp=result.get("fp"), ensure=True)
+    return result
 
 
 def get_doc(doc_id: str) -> dict | None:
@@ -630,13 +634,17 @@ def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | N
             pdf_db._upsert_doc_tx(conn, doc, now=now)
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
-            return dict(doc)
+            result = dict(doc)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
     finally:
         conn.close()
+    import pdf_project
+
+    pdf_project.refresh_status_best_effort_by_id(result["id"], expected_fp=result.get("fp"), ensure=False)
+    return result
 
 
 def save_doc_page_count(doc_id: str, pages: int, fp: str) -> dict | None:
@@ -936,6 +944,9 @@ def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
         if sync is not None:
             sync["markdown_pending"] = True
         print(f"[pdf-reader] markdown sync failed: {exc}", file=sys.stderr)
+    import pdf_project
+
+    pdf_project.refresh_status_best_effort_by_id(doc_id, ensure=False)
 
 
 def append_item(doc_id: str, patch: dict, author: str = "agent", *, sync: dict | None = None) -> dict:
@@ -2643,7 +2654,17 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
                     return {"ok": True, "nodes": [], "edges": [], "revision": 0}
                 return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
         with contextlib.closing(_open_rw()) as conn:
-            return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
+            res = pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
+        import pdf_project
+
+        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
+        return res
+
+    if method == "ensure_book_project":
+        import pdf_project
+
+        doc = _require_doc(str(p.get("doc") or ""))
+        return pdf_project.ensure_book_project(doc, refresh_status=True)
 
     if method == "list_docs":
         return {"docs": list_docs(), "notesRoot": str(NOTES_ROOT)}
@@ -2674,6 +2695,9 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
 
     if method == "load_doc_bundle":
         doc = _require_doc(str(p.get("doc") or ""))
+        import pdf_project
+
+        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
         md = markdown_path(doc)
         return {
             "doc": public_doc(doc),
