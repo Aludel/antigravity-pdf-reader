@@ -38,44 +38,139 @@ function svg(tag, attrs = {}) {
   return shape;
 }
 
-function star(node, size = 48) {
-  const icon = svg('svg', { viewBox: '0 0 64 64', width: size, height: size, 'aria-hidden': 'true' });
-  const d = 'M32 6 Q34.6 27.4 58 32 Q34.6 36.6 32 58 Q29.4 36.6 6 32 Q29.4 27.4 32 6 Z';
+function createStarDefs() {
+  const host = svg('svg', { class: 'kg-defs', width: 0, height: 0, 'aria-hidden': 'true' });
+  const defs = svg('defs');
+  const radial = (id, stops) => {
+    const g = svg('radialGradient', { id, cx: '50%', cy: '50%', r: '50%' });
+    for (const [offset, color, opacity] of stops) {
+      g.append(svg('stop', { offset, 'stop-color': color, 'stop-opacity': opacity }));
+    }
+    return g;
+  };
+  defs.append(
+    radial('kg-corona-s1', [
+      ['0%', '#a5f3fc', '0.52'],
+      ['38%', '#38bdf8', '0.24'],
+      ['72%', '#0ea5e9', '0.07'],
+      ['100%', '#0ea5e9', '0'],
+    ]),
+    radial('kg-corona-s2', [
+      ['0%', '#ffffff', '0.78'],
+      ['24%', '#a5f3fc', '0.48'],
+      ['56%', '#38bdf8', '0.2'],
+      ['84%', '#6366f1', '0.05'],
+      ['100%', '#6366f1', '0'],
+    ]),
+    radial('kg-corona-s3', [
+      ['0%', '#fffbeb', '0.9'],
+      ['22%', '#bae6fd', '0.58'],
+      ['52%', '#67e8f9', '0.26'],
+      ['80%', '#a78bfa', '0.09'],
+      ['100%', '#a78bfa', '0'],
+    ]),
+  );
+  host.append(defs);
+  return host;
+}
+
+function star(node, size = 72) {
+  const mentions = Math.min(node.mentions || 0, 4);
+  const stage = Number(node.stage || 0);
+  const icon = svg('svg', {
+    viewBox: '0 0 120 120', width: size, height: size,
+    class: `kg-star-svg kg-star-s${stage}`, 'aria-hidden': 'true',
+  });
+  const cx = 60, cy = 60;
+  const starPath = 'M60 36 Q62.3 55.7 84 60 Q62.3 64.3 60 84 Q57.7 64.3 36 60 Q57.7 55.7 60 36 Z';
+
+  if (stage >= 1) {
+    const coronaId = stage === 1 ? 'kg-corona-s1' : mentions >= 3 ? 'kg-corona-s3' : 'kg-corona-s2';
+    const coronaR = stage === 1 ? 38 : 46 + mentions * 3;
+    icon.append(svg('circle', {
+      cx, cy, r: coronaR, fill: `url(#${coronaId})`, class: 'kg-star-corona',
+    }));
+
+    // Outward-radiating light pulse ring(s)
+    const ringColor = stage >= 2 && mentions >= 3 ? '#fef08a' : '#7dd3fc';
+    icon.append(svg('circle', {
+      cx, cy, r: 16, fill: 'none', stroke: ringColor, 'stroke-width': stage >= 2 ? 1.4 : 1.1,
+      class: 'kg-star-ring kg-ring-1',
+    }));
+    if (stage >= 2) {
+      icon.append(svg('circle', {
+        cx, cy, r: 16, fill: 'none', stroke: '#bae6fd', 'stroke-width': 1,
+        class: 'kg-star-ring kg-ring-2',
+      }));
+    }
+
+    // Tapered outward starlight diffraction rays
+    const rays = svg('g', { class: 'kg-star-rays' });
+    const mainReach = stage === 1 ? 36 : 44 + mentions * 3.5;
+    const diagReach = stage === 1 ? 23 : 30 + mentions * 2.8;
+    const wMain = stage === 1 ? 1.4 : 1.9 + mentions * 0.15;
+    const wDiag = stage === 1 ? 0.9 : 1.25;
+    const rayFill = stage >= 2 && mentions >= 3 ? '#fef9c3' : '#ccf4ff';
+    // Cardinal N/S and E/W tapered flare spikes
+    rays.append(
+      svg('path', {
+        d: `M${cx} ${cy - mainReach} L${cx + wMain} ${cy} L${cx} ${cy + mainReach} L${cx - wMain} ${cy} Z`,
+        fill: rayFill, opacity: stage === 1 ? 0.42 : 0.72 + mentions * 0.05,
+      }),
+      svg('path', {
+        d: `M${cx - mainReach} ${cy} L${cx} ${cy - wMain} L${cx + mainReach} ${cy} L${cx} ${cy + wMain} Z`,
+        fill: rayFill, opacity: stage === 1 ? 0.42 : 0.72 + mentions * 0.05,
+      }),
+    );
+    // Diagonal 45° secondary radiating rays
+    const dOff = diagReach * 0.707;
+    const dW = wDiag * 0.707;
+    rays.append(
+      svg('path', {
+        d: `M${(cx - dOff).toFixed(1)} ${(cy - dOff).toFixed(1)} L${(cx + dW).toFixed(1)} ${(cy - dW).toFixed(1)} L${(cx + dOff).toFixed(1)} ${(cy + dOff).toFixed(1)} L${(cx - dW).toFixed(1)} ${(cy + dW).toFixed(1)} Z`,
+        fill: '#93e5ff', opacity: stage === 1 ? 0.24 : 0.46 + mentions * 0.05,
+      }),
+      svg('path', {
+        d: `M${(cx + dOff).toFixed(1)} ${(cy - dOff).toFixed(1)} L${(cx + dW).toFixed(1)} ${(cy + dW).toFixed(1)} L${(cx - dOff).toFixed(1)} ${(cy + dOff).toFixed(1)} L${(cx - dW).toFixed(1)} ${(cy - dW).toFixed(1)} Z`,
+        fill: '#93e5ff', opacity: stage === 1 ? 0.24 : 0.46 + mentions * 0.05,
+      }),
+    );
+    icon.append(rays);
+  }
+
   if (node.origin === 'supplement') {
     icon.append(svg('circle', {
-      cx: 32, cy: 32, r: 26, fill: 'none', stroke: 'currentColor',
-      'stroke-width': 1.2, 'stroke-dasharray': '3.5 4', opacity: 0.55,
+      cx, cy, r: 28, fill: 'none', stroke: '#fbbf24',
+      'stroke-width': 1.2, 'stroke-dasharray': '3.5 4', opacity: 0.62,
     }));
   }
-  if (node.stage >= 1) {
-    const haloR = node.stage === 1 ? 13 : 16 + Math.min(node.mentions || 0, 4) * 2;
-    icon.append(svg('circle', {
-      cx: 32, cy: 32, r: haloR, fill: 'currentColor',
-      opacity: node.stage === 1 ? 0.14 : 0.2 + Math.min(node.mentions || 0, 4) * 0.035,
-    }));
-  }
-  icon.append(svg('path', { d, stroke: 'currentColor', fill: 'none', 'stroke-width': 1.75, 'stroke-linejoin': 'round' }));
-  if (node.stage === 0) {
-    icon.append(svg('circle', { cx: 32, cy: 32, r: 2, fill: 'currentColor', opacity: 0.45 }));
+
+  icon.append(svg('path', { d: starPath, stroke: 'currentColor', fill: 'none', 'stroke-width': 1.8, 'stroke-linejoin': 'round' }));
+  if (stage === 0) {
+    icon.append(svg('circle', { cx, cy, r: 2.2, fill: 'currentColor', opacity: 0.45 }));
   } else {
-    const fill = svg('path', { d, fill: 'currentColor' });
-    if (node.stage === 1) fill.style.clipPath = 'inset(50% 0 0)';
+    const fill = svg('path', { d: starPath, fill: 'currentColor' });
+    if (stage === 1) fill.style.clipPath = 'inset(50% 0 0)';
     icon.append(fill);
-    if (node.stage >= 2) {
-      const core = 'M32 19 Q33.2 29.8 45 32 Q33.2 34.2 32 45 Q30.8 34.2 19 32 Q30.8 29.8 32 19 Z';
-      icon.append(svg('path', { d: core, fill: '#ffffff', opacity: 0.82 }));
-      const sparkles = [[14, 15], [50, 14], [51, 49], [13, 48]];
-      const count = Math.min(node.mentions || 0, 4);
-      for (let i = 0; i < count; i += 1) {
+    if (stage >= 2) {
+      const core = 'M60 46 Q61.2 57.6 74 60 Q61.2 62.4 60 74 Q58.8 62.4 46 60 Q58.8 57.6 60 46 Z';
+      icon.append(svg('path', { d: core, fill: '#ffffff', opacity: 0.92 }));
+      icon.append(svg('circle', { cx, cy, r: 3.1, fill: '#ffffff' }));
+      const sparkles = [[28, 30], [92, 28], [93, 90], [27, 89]];
+      for (let i = 0; i < mentions; i += 1) {
         const [sx, sy] = sparkles[i];
         icon.append(svg('path', {
-          d: `M${sx} ${sy - 3.6} L${sx + 1} ${sy - 1} L${sx + 3.6} ${sy} L${sx + 1} ${sy + 1} L${sx} ${sy + 3.6} L${sx - 1} ${sy + 1} L${sx - 3.6} ${sy} L${sx - 1} ${sy - 1} Z`,
-          fill: '#dcf7ff', opacity: 0.9,
+          d: `M${sx} ${sy - 4.8} L${sx + 1.2} ${sy - 1.2} L${sx + 4.8} ${sy} L${sx + 1.2} ${sy + 1.2} L${sx} ${sy + 4.8} L${sx - 1.2} ${sy + 1.2} L${sx - 4.8} ${sy} L${sx - 1.2} ${sy - 1.2} Z`,
+          fill: mentions >= 3 ? '#fef9c3' : '#dcf7ff',
+          class: `kg-sparkle kg-sp-${i + 1}`,
         }));
       }
+    } else {
+      icon.append(svg('circle', { cx, cy, r: 2.2, fill: '#e0f7ff', opacity: 0.9 }));
     }
-    const glow = node.stage === 1 ? 5 : 8 + Math.min(node.mentions || 0, 4) * 3.5;
-    icon.style.filter = `drop-shadow(0 0 ${glow}px rgba(130, 223, 255, ${node.stage === 1 ? 0.65 : 0.92}))`;
+    const glow = stage === 1 ? 6 : 10 + mentions * 3.5;
+    const glowColor = stage >= 2 && mentions >= 3 ? 'rgba(254, 240, 138, 0.72)' : `rgba(125, 211, 252, ${stage === 1 ? 0.68 : 0.94})`;
+    icon.style.filter = `drop-shadow(0 0 ${glow}px ${glowColor})`;
   }
   return icon;
 }
@@ -292,7 +387,7 @@ export async function openKnowledge(initialize = false) {
   frame.append(viewport);
   stageWrap.append(frame, legend, hud);
   body.append(stageWrap, details);
-  dialog.append(bar, error, body);
+  dialog.append(createStarDefs(), bar, error, body);
   document.body.append(dialog);
   const stop = on('state:doc', ({ doc: d }) => {
     if (d?.id !== doc.id || d?.fp !== doc.fp) dialog.close();
@@ -624,6 +719,7 @@ export async function openKnowledge(initialize = false) {
     defs.append(starArrow);
     lines.append(defs);
 
+    const nodeById = new Map(visible.map(n => [n.id, n]));
     const edgeEls = [];
     for (const [idx, e] of edges.entries()) {
       const a = ordered.get(e.source), b = ordered.get(e.target);
@@ -635,7 +731,6 @@ export async function openKnowledge(initialize = false) {
         const curve = Math.min(44, dist * 0.14) * (idx % 2 ? 1 : -1);
         const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
         const my = (a.y + b.y) / 2 + (dx / dist) * curve;
-        // Split at midpoint when requires so marker-mid draws a delicate directional chevron
         if (e.relation === 'requires') {
           const midX = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
           const midY = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
@@ -650,14 +745,27 @@ export async function openKnowledge(initialize = false) {
         const ctrl = Math.max(36, Math.abs(x2 - x1) * 0.44);
         d = `M${x1} ${a.y} C${x1 + ctrl} ${a.y}, ${x2 - ctrl} ${b.y}, ${x2} ${b.y}`;
       }
+      const stroke = stars ? relationStroke(e.relation) : 'currentColor';
+      const litEndpoints = (nodeById.get(e.source)?.stage || 0) > 0 || (nodeById.get(e.target)?.stage || 0) > 0;
+      if (stars) {
+        const aura = svg('path', {
+          d, fill: 'none', class: 'kg-edge-glow',
+          stroke, 'stroke-width': 4.5 + (e.weight || 2) * 1.4,
+          'stroke-linecap': 'round', opacity: litEndpoints ? 0.16 : 0.08,
+        });
+        aura.dataset.source = e.source;
+        aura.dataset.target = e.target;
+        lines.append(aura);
+        edgeEls.push(aura);
+      }
       const path = svg('path', {
         d,
         fill: 'none',
         class: `kg-edge kg-edge-${e.relation}`,
-        stroke: stars ? relationStroke(e.relation) : 'currentColor',
-        'stroke-width': (stars ? 1.15 : 1.3) + (e.weight || 2) * 0.55,
+        stroke,
+        'stroke-width': (stars ? 1.2 : 1.35) + (e.weight || 2) * 0.55,
         'stroke-linecap': 'round',
-        opacity: (stars ? 0.3 : 0.26) + (e.weight || 2) * 0.17,
+        opacity: (stars ? 0.34 : 0.28) + (e.weight || 2) * 0.17,
       });
       path.dataset.source = e.source;
       path.dataset.target = e.target;
@@ -666,6 +774,17 @@ export async function openKnowledge(initialize = false) {
       if (e.relation !== 'requires') path.setAttribute('stroke-dasharray', e.relation === 'related' ? '3 5' : '6 4');
       lines.append(path);
       edgeEls.push(path);
+      if (stars && e.relation === 'requires' && litEndpoints) {
+        const flow = svg('path', {
+          d, fill: 'none', class: 'kg-edge-flow',
+          stroke: '#e0f7ff', 'stroke-width': 1.6, 'stroke-linecap': 'round',
+          'stroke-dasharray': '7 29', opacity: 0.65,
+        });
+        flow.dataset.source = e.source;
+        flow.dataset.target = e.target;
+        lines.append(flow);
+        edgeEls.push(flow);
+      }
     }
     graph.append(lines);
 
@@ -695,10 +814,11 @@ export async function openKnowledge(initialize = false) {
       b.style.left = x + 'px';
       b.style.top = y + 'px';
       b.dataset.stage = n.stage;
+      b.dataset.mentions = Math.min(n.mentions || 0, 4);
       b.dataset.origin = n.origin;
       b.setAttribute('aria-pressed', String(n.id === selected?.id));
       b.title = `${n.name} · ${types[n.origin] || n.origin} · ${stages[n.stage]}`;
-      if (stars) b.append(star(n, 48));
+      if (stars) b.append(star(n, 74));
       b.append(el('span', 'kg-node-label', n.name));
       if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
       b.addEventListener('mouseenter', () => setHover(n.id));

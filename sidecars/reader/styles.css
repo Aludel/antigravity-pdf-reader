@@ -1937,27 +1937,46 @@ body.ns-resizing .split-resizer {
 .kg-frame.is-dragging { cursor: grabbing; }
 .kg-frame:has(.kg-focused) { overflow: auto; cursor: default; display: flex; }
 
-/* Deep cosmic starfield canvas with subtle nebula glows & starlight dust */
+.kg-defs { position: absolute; width: 0; height: 0; pointer-events: none; overflow: hidden; }
+
+/* Deep cosmic starfield canvas with subtle nebula glows & twinkling starlight dust */
 .kg-frame.kg-stars {
   color: #a8e4ff;
-  background-color: #060b18;
+  background-color: #050a16;
   background-image:
-    radial-gradient(1px 1px at 14% 22%, rgba(255, 255, 255, 0.42), transparent),
-    radial-gradient(1.2px 1.2px at 42% 16%, rgba(186, 230, 253, 0.36), transparent),
-    radial-gradient(1px 1px at 78% 28%, rgba(255, 255, 255, 0.35), transparent),
-    radial-gradient(1.5px 1.5px at 26% 74%, rgba(165, 243, 252, 0.32), transparent),
-    radial-gradient(1px 1px at 66% 82%, rgba(255, 255, 255, 0.3), transparent),
-    radial-gradient(1.2px 1.2px at 88% 64%, rgba(196, 181, 253, 0.34), transparent),
-    radial-gradient(1px 1px at 8% 58%, rgba(255, 255, 255, 0.25), transparent),
-    radial-gradient(1px 1px at 54% 48%, rgba(186, 230, 253, 0.24), transparent),
-    radial-gradient(ellipse 68% 56% at 24% 26%, rgba(29, 78, 137, 0.44), transparent 72%),
-    radial-gradient(ellipse 56% 48% at 78% 72%, rgba(76, 29, 149, 0.24), transparent 74%),
-    radial-gradient(ellipse 42% 40% at 64% 22%, rgba(14, 116, 144, 0.22), transparent 68%),
-    radial-gradient(ellipse at 50% 50%, #0b1429 0%, #060b18 70%, #040711 100%);
+    radial-gradient(1px 1px at 14% 22%, rgba(255, 255, 255, 0.45), transparent),
+    radial-gradient(1.2px 1.2px at 42% 16%, rgba(186, 230, 253, 0.4), transparent),
+    radial-gradient(1px 1px at 78% 28%, rgba(255, 255, 255, 0.38), transparent),
+    radial-gradient(1.5px 1.5px at 26% 74%, rgba(165, 243, 252, 0.34), transparent),
+    radial-gradient(1px 1px at 66% 82%, rgba(255, 255, 255, 0.32), transparent),
+    radial-gradient(1.2px 1.2px at 88% 64%, rgba(196, 181, 253, 0.36), transparent),
+    radial-gradient(1px 1px at 8% 58%, rgba(255, 255, 255, 0.28), transparent),
+    radial-gradient(1px 1px at 54% 48%, rgba(186, 230, 253, 0.26), transparent),
+    radial-gradient(ellipse 68% 56% at 22% 24%, rgba(29, 78, 137, 0.46), transparent 72%),
+    radial-gradient(ellipse 56% 48% at 78% 74%, rgba(76, 29, 149, 0.28), transparent 74%),
+    radial-gradient(ellipse 46% 42% at 64% 20%, rgba(14, 116, 144, 0.25), transparent 68%),
+    radial-gradient(ellipse at 50% 50%, #0b1429 0%, #050a16 70%, #03060f 100%);
   background-size:
     260px 260px, 310px 310px, 290px 290px, 340px 340px,
     280px 280px, 360px 360px, 220px 220px, 300px 300px,
     100% 100%, 100% 100%, 100% 100%, 100% 100%;
+}
+.kg-frame.kg-stars::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(1.2px 1.2px at 20% 35%, rgba(224, 247, 255, 0.65), transparent),
+    radial-gradient(1.4px 1.4px at 72% 18%, rgba(196, 181, 253, 0.6), transparent),
+    radial-gradient(1.2px 1.2px at 84% 78%, rgba(186, 230, 253, 0.55), transparent),
+    radial-gradient(1.3px 1.3px at 36% 86%, rgba(254, 240, 138, 0.5), transparent);
+  background-size: 380px 380px, 440px 440px, 410px 410px, 460px 460px;
+  animation: kg-cosmos-twinkle 5.5s ease-in-out infinite alternate;
+}
+@keyframes kg-cosmos-twinkle {
+  0% { opacity: 0.35; }
+  100% { opacity: 0.85; }
 }
 
 /* Route canvas subtle architectural dot grid */
@@ -1985,14 +2004,25 @@ body.ns-resizing .split-resizer {
 .kg-graph { position: relative; flex: none; }
 .kg-frame:has(.kg-empty-wrap) .kg-graph { margin: auto; }
 .kg-graph > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.kg-graph .kg-edge { transition: opacity 0.2s ease, stroke-width 0.2s ease; }
+.kg-graph .kg-edge,
+.kg-graph .kg-edge-glow,
+.kg-graph .kg-edge-flow { transition: opacity 0.2s ease, stroke-width 0.2s ease; }
+.kg-graph .kg-edge-flow { animation: kg-star-flow 2.6s linear infinite; }
+@keyframes kg-star-flow {
+  from { stroke-dashoffset: 36; }
+  to { stroke-dashoffset: 0; }
+}
 
 /* Hover neighborhood illumination */
 .kg-graph.kg-has-hover .kg-node { opacity: 0.24; }
-.kg-graph.kg-has-hover .kg-edge { opacity: 0.08 !important; }
+.kg-graph.kg-has-hover .kg-edge,
+.kg-graph.kg-has-hover .kg-edge-glow,
+.kg-graph.kg-has-hover .kg-edge-flow { opacity: 0.06 !important; }
 .kg-graph.kg-has-hover .kg-node.is-lit,
 .kg-graph.kg-has-hover .kg-node[aria-pressed=true] { opacity: 1; }
-.kg-graph.kg-has-hover .kg-edge.is-lit { opacity: 0.94 !important; stroke-width: 2.5px; }
+.kg-graph.kg-has-hover .kg-edge.is-lit { opacity: 0.96 !important; stroke-width: 2.5px; }
+.kg-graph.kg-has-hover .kg-edge-glow.is-lit { opacity: 0.34 !important; }
+.kg-graph.kg-has-hover .kg-edge-flow.is-lit { opacity: 0.92 !important; }
 
 .kg-empty-wrap {
   display: grid;
@@ -2032,59 +2062,117 @@ body.ns-resizing .split-resizer {
 /* Celestial floating star nodes (no heavy boxy rectangle!; anchored precisely at star center) */
 .kg-stars .kg-node {
   width: auto;
-  min-width: 84px;
-  max-width: 158px;
-  padding: 4px 6px;
-  gap: 4px;
-  transform: translate(-50%, -28px);
+  min-width: 92px;
+  max-width: 168px;
+  padding: 2px 6px 4px;
+  gap: 0;
+  transform: translate(-50%, -39px);
   background: transparent;
   border-color: transparent;
   box-shadow: none;
   color: #edf5ff;
+  --kg-ring-scale: 2.35;
 }
-.kg-stars .kg-node svg {
+.kg-stars .kg-node[data-stage="2"] { --kg-ring-scale: 2.8; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="2"] { --kg-ring-scale: 3.0; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="3"] { --kg-ring-scale: 3.2; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="4"] { --kg-ring-scale: 3.45; }
+
+.kg-stars .kg-node .kg-star-svg {
   color: #79d2ff;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), filter 0.2s ease;
+  overflow: visible;
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease;
 }
-.kg-stars .kg-node[data-stage="0"] svg { color: #8da2be; }
-.kg-stars .kg-node[data-stage="1"] svg { color: #67d6ff; }
-.kg-stars .kg-node[data-stage="2"] svg { color: #d8fbff; }
+.kg-stars .kg-node[data-stage="0"] .kg-star-svg { color: #8da2be; }
+.kg-stars .kg-node[data-stage="1"] .kg-star-svg { color: #67d6ff; }
+.kg-stars .kg-node[data-stage="2"] .kg-star-svg { color: #d8fbff; }
+.kg-stars .kg-node[data-stage="2"][data-mentions="3"] .kg-star-svg,
+.kg-stars .kg-node[data-stage="2"][data-mentions="4"] .kg-star-svg { color: #fef9c3; }
+
+/* Outward-radiating starlight animations (GPU transform/opacity only) */
+.kg-star-corona {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kg-corona-breathe 3.2s ease-in-out infinite;
+}
+.kg-star-rays {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kg-rays-pulse 2.8s ease-in-out infinite;
+}
+.kg-star-ring {
+  transform-box: view-box;
+  transform-origin: 60px 60px;
+  animation: kg-radiate-out 3.2s cubic-bezier(0.16, 0.84, 0.34, 1) infinite;
+}
+.kg-star-s1 .kg-ring-1 { animation-duration: 3.8s; }
+.kg-star-s2 .kg-ring-2 { animation-delay: 1.6s; }
+.kg-sparkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kg-sparkle-twinkle 2.2s ease-in-out infinite;
+}
+.kg-sp-2 { animation-delay: 0.55s; }
+.kg-sp-3 { animation-delay: 1.1s; }
+.kg-sp-4 { animation-delay: 1.65s; }
+
+@keyframes kg-corona-breathe {
+  0%, 100% { transform: scale(0.92); opacity: 0.78; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+@keyframes kg-rays-pulse {
+  0%, 100% { transform: scale(0.94); opacity: 0.76; }
+  50% { transform: scale(1.08); opacity: 1; }
+}
+@keyframes kg-radiate-out {
+  0% { transform: scale(0.86); opacity: 0.72; }
+  65% { opacity: 0.24; }
+  100% { transform: scale(var(--kg-ring-scale, 2.7)); opacity: 0; }
+}
+@keyframes kg-sparkle-twinkle {
+  0%, 100% { transform: scale(0.65); opacity: 0.42; }
+  50% { transform: scale(1.18); opacity: 1; }
+}
+
 .kg-stars .kg-node .kg-node-label {
+  margin-top: -10px;
   padding: 2px 9px;
   border-radius: 999px;
-  background: rgba(8, 15, 34, 0.72);
-  border: 1px solid rgba(148, 198, 255, 0.16);
+  background: rgba(8, 15, 34, 0.76);
+  border: 1px solid rgba(148, 198, 255, 0.18);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
   font-size: 12px;
   letter-spacing: 0.01em;
   color: #e9f3ff;
+  position: relative;
+  z-index: 2;
   transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .kg-stars .kg-node[data-origin="supplement"] .kg-node-label {
   border-style: dashed;
-  border-color: rgba(251, 191, 36, 0.45);
+  border-color: rgba(251, 191, 36, 0.52);
   color: #fef3c7;
 }
 .kg-stars .kg-node:hover {
-  transform: translate(-50%, -28px) scale(1.06);
+  transform: translate(-50%, -39px) scale(1.07);
   z-index: 3;
 }
 .kg-stars .kg-node:hover .kg-node-label {
-  background: rgba(14, 28, 58, 0.9);
-  border-color: rgba(125, 211, 252, 0.55);
+  background: rgba(14, 28, 58, 0.92);
+  border-color: rgba(125, 211, 252, 0.6);
 }
 .kg-stars .kg-node[aria-pressed=true] {
   z-index: 4;
 }
-.kg-stars .kg-node[aria-pressed=true] svg {
-  transform: scale(1.1);
+.kg-stars .kg-node[aria-pressed=true] .kg-star-svg {
+  transform: scale(1.12);
 }
 .kg-stars .kg-node[aria-pressed=true] .kg-node-label {
-  background: rgba(18, 42, 82, 0.94);
+  background: rgba(18, 42, 82, 0.96);
   border-color: #7dd3fc;
   color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.28), 0 6px 18px rgba(4, 12, 32, 0.5);
+  box-shadow: 0 0 0 2px rgba(125, 211, 252, 0.32), 0 6px 20px rgba(4, 12, 32, 0.55);
 }
 
 /* Route roadmap cards */
@@ -2588,5 +2676,7 @@ body.ns-resizing .split-resizer {
   .kg-legend { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .kg-node, .kg-edge, .kg-stars .kg-node svg { transition: none !important; }
+  .kg-node, .kg-edge, .kg-stars .kg-node .kg-star-svg { transition: none !important; }
+  .kg-frame.kg-stars::before, .kg-star-corona, .kg-star-rays, .kg-star-ring, .kg-sparkle, .kg-edge-flow { animation: none !important; }
+  .kg-star-ring { opacity: 0.26; transform: scale(1.55); }
 }
