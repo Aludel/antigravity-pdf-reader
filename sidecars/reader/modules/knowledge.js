@@ -8,8 +8,8 @@ import { renderMdMathInto } from './md-math.js';
 
 function el(tag, cls = '', text = '') {
   const node = document.createElement(tag);
-  node.className = cls;
-  node.textContent = text;
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;
   return node;
 }
 
@@ -21,7 +21,8 @@ function button(text, click, cls = '') {
 }
 
 function field(parent, label, key, value, options) {
-  const wrap = el('label', 'kg-field', label);
+  const wrap = el('label', 'kg-field');
+  wrap.append(el('span', 'kg-field-label', label));
   const input = el(options ? 'select' : ['quote', 'summary'].includes(key) ? 'textarea' : 'input');
   input.name = key;
   if (options) for (const [id, text] of Object.entries(options)) input.add(new Option(text, id));
@@ -31,23 +32,166 @@ function field(parent, label, key, value, options) {
   return input;
 }
 
-function svg(tag, attrs) {
+function svg(tag, attrs = {}) {
   const shape = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, value);
+  for (const [name, value] of Object.entries(attrs)) shape.setAttribute(name, String(value));
   return shape;
 }
 
-function star(node) {
-  const icon = svg('svg', { viewBox: '0 0 48 48', width: 44, height: 44, 'aria-hidden': true });
-  const d = 'M24 2 Q26 21 46 24 Q26 27 24 46 Q22 27 2 24 Q22 21 24 2Z';
-  icon.append(svg('path', { d, stroke: 'currentColor', fill: 'none', 'stroke-width': 1.6 }));
-  if (node.stage) {
-    const fill = svg('path', { d, fill: 'currentColor' });
-    if (node.stage === 1) fill.style.clipPath = 'inset(50% 0 0)';
-    icon.append(fill);
-    const glow = node.stage === 1 ? 2 : 4 + Math.min(node.mentions, 4) * 3;
-    icon.style.filter = 'drop-shadow(0 0 ' + glow + 'px #82dfff)';
+function createStarDefs() {
+  const host = svg('svg', { class: 'kg-defs', width: 0, height: 0, 'aria-hidden': 'true' });
+  const defs = svg('defs');
+  const radial = (id, stops) => {
+    const g = svg('radialGradient', { id, cx: '50%', cy: '50%', r: '50%' });
+    for (const [offset, color, opacity] of stops) {
+      g.append(svg('stop', { offset, 'stop-color': color, 'stop-opacity': opacity }));
+    }
+    return g;
+  };
+  defs.append(
+    radial('kg-corona-s1', [
+      ['0%', '#a5f3fc', '0.44'],
+      ['22%', '#38bdf8', '0.2'],
+      ['46%', '#0ea5e9', '0.06'],
+      ['72%', '#0ea5e9', '0'],
+      ['100%', '#0ea5e9', '0'],
+    ]),
+    radial('kg-corona-s2', [
+      ['0%', '#ffffff', '0.66'],
+      ['18%', '#a5f3fc', '0.34'],
+      ['42%', '#38bdf8', '0.13'],
+      ['66%', '#6366f1', '0.03'],
+      ['82%', '#6366f1', '0'],
+      ['100%', '#6366f1', '0'],
+    ]),
+    radial('kg-corona-s3', [
+      ['0%', '#fffbeb', '0.78'],
+      ['18%', '#fef08a', '0.4'],
+      ['40%', '#67e8f9', '0.16'],
+      ['64%', '#a78bfa', '0.04'],
+      ['82%', '#a78bfa', '0'],
+      ['100%', '#a78bfa', '0'],
+    ]),
+    radial('kg-flare-cyan', [
+      ['0%', '#ffffff', '0.85'],
+      ['32%', '#bae6fd', '0.52'],
+      ['70%', '#38bdf8', '0.16'],
+      ['100%', '#38bdf8', '0'],
+    ]),
+    radial('kg-flare-gold', [
+      ['0%', '#fffbeb', '0.92'],
+      ['32%', '#fef08a', '0.56'],
+      ['70%', '#67e8f9', '0.18'],
+      ['100%', '#67e8f9', '0'],
+    ]),
+  );
+  host.append(defs);
+  return host;
+}
+
+function star(node, size = 72) {
+  const mentions = Math.min(node.mentions || 0, 4);
+  const stage = Number(node.stage || 0);
+  const icon = svg('svg', {
+    viewBox: '0 0 120 120', width: size, height: size,
+    class: `kg-star-svg kg-star-s${stage}`, 'aria-hidden': 'true',
+  });
+  const cx = 60, cy = 60;
+  const starPath = 'M60 36 Q62.3 55.7 84 60 Q62.3 64.3 60 84 Q57.7 64.3 36 60 Q57.7 55.7 60 36 Z';
+  const coreGroup = svg('g', { class: 'kg-star-core-group' });
+
+  if (stage >= 1) {
+    // Seamless edgeless atmospheric starlight halo (fades to 0 well before radius edge)
+    const coronaId = stage === 1 ? 'kg-corona-s1' : mentions >= 3 ? 'kg-corona-s3' : 'kg-corona-s2';
+    const coronaR = stage === 1 ? 48 : 54 + mentions * 2;
+    icon.append(svg('circle', {
+      cx, cy, r: coronaR, fill: `url(#${coronaId})`, class: 'kg-star-corona',
+    }));
+
+    // Star-shaped outward-radiating light flare waves (no circular stroke rings!)
+    const flareFill = stage >= 2 && mentions >= 3 ? 'url(#kg-flare-gold)' : 'url(#kg-flare-cyan)';
+    const flarePath = 'M60 22 Q61.2 57.2 98 60 Q61.2 62.8 60 98 Q58.8 62.8 22 60 Q58.8 57.2 60 22 Z';
+    icon.append(svg('path', {
+      d: flarePath, fill: flareFill, class: 'kg-star-flare kg-flare-1',
+    }));
+    if (stage >= 2) {
+      const diagFlare = 'M60 32 Q61 58.2 88 60 Q61 61.8 60 88 Q59 61.8 32 60 Q59 58.2 60 32 Z';
+      icon.append(svg('path', {
+        d: diagFlare, fill: flareFill, class: 'kg-star-flare kg-flare-2',
+      }));
+    }
+
+    // Tapered outward starlight diffraction rays
+    const rays = svg('g', { class: 'kg-star-rays' });
+    const mainReach = stage === 1 ? 36 : 45 + mentions * 3.5;
+    const diagReach = stage === 1 ? 23 : 30 + mentions * 2.8;
+    const wMain = stage === 1 ? 1.4 : 1.9 + mentions * 0.15;
+    const wDiag = stage === 1 ? 0.9 : 1.25;
+    const rayFill = stage >= 2 && mentions >= 3 ? '#fef9c3' : '#ccf4ff';
+    // Cardinal N/S and E/W tapered flare spikes
+    rays.append(
+      svg('path', {
+        d: `M${cx} ${cy - mainReach} L${cx + wMain} ${cy} L${cx} ${cy + mainReach} L${cx - wMain} ${cy} Z`,
+        fill: rayFill, opacity: stage === 1 ? 0.45 : 0.76 + mentions * 0.05,
+      }),
+      svg('path', {
+        d: `M${cx - mainReach} ${cy} L${cx} ${cy - wMain} L${cx + mainReach} ${cy} L${cx} ${cy + wMain} Z`,
+        fill: rayFill, opacity: stage === 1 ? 0.45 : 0.76 + mentions * 0.05,
+      }),
+    );
+    // Diagonal 45° secondary radiating rays
+    const dOff = diagReach * 0.707;
+    const dW = wDiag * 0.707;
+    rays.append(
+      svg('path', {
+        d: `M${(cx - dOff).toFixed(1)} ${(cy - dOff).toFixed(1)} L${(cx + dW).toFixed(1)} ${(cy - dW).toFixed(1)} L${(cx + dOff).toFixed(1)} ${(cy + dOff).toFixed(1)} L${(cx - dW).toFixed(1)} ${(cy + dW).toFixed(1)} Z`,
+        fill: '#93e5ff', opacity: stage === 1 ? 0.26 : 0.5 + mentions * 0.05,
+      }),
+      svg('path', {
+        d: `M${(cx + dOff).toFixed(1)} ${(cy - dOff).toFixed(1)} L${(cx + dW).toFixed(1)} ${(cy + dW).toFixed(1)} L${(cx - dOff).toFixed(1)} ${(cy + dOff).toFixed(1)} L${(cx - dW).toFixed(1)} ${(cy - dW).toFixed(1)} Z`,
+        fill: '#93e5ff', opacity: stage === 1 ? 0.26 : 0.5 + mentions * 0.05,
+      }),
+    );
+    coreGroup.append(rays);
   }
+
+  coreGroup.append(svg('path', { d: starPath, stroke: 'currentColor', fill: 'none', 'stroke-width': 1.8, 'stroke-linejoin': 'round' }));
+  if (stage === 0) {
+    coreGroup.append(svg('circle', { cx, cy, r: 2.2, fill: 'currentColor', opacity: 0.45 }));
+  } else {
+    const fill = svg('path', { d: starPath, fill: 'currentColor' });
+    if (stage === 1) fill.style.clipPath = 'inset(50% 0 0)';
+    coreGroup.append(fill);
+    if (stage >= 2) {
+      const core = 'M60 46 Q61.2 57.6 74 60 Q61.2 62.4 60 74 Q58.8 62.4 46 60 Q58.8 57.6 60 46 Z';
+      coreGroup.append(svg('path', { d: core, fill: '#ffffff', opacity: 0.94 }));
+      coreGroup.append(svg('circle', { cx, cy, r: 3.1, fill: '#ffffff' }));
+      const sparkles = [[28, 30], [92, 28], [93, 90], [27, 89]];
+      for (let i = 0; i < mentions; i += 1) {
+        const [sx, sy] = sparkles[i];
+        coreGroup.append(svg('path', {
+          d: `M${sx} ${sy - 4.8} L${sx + 1.2} ${sy - 1.2} L${sx + 4.8} ${sy} L${sx + 1.2} ${sy + 1.2} L${sx} ${sy + 4.8} L${sx - 1.2} ${sy + 1.2} L${sx - 4.8} ${sy} L${sx - 1.2} ${sy - 1.2} Z`,
+          fill: mentions >= 3 ? '#fef9c3' : '#dcf7ff',
+          class: `kg-sparkle kg-sp-${i + 1}`,
+        }));
+      }
+    } else {
+      coreGroup.append(svg('circle', { cx, cy, r: 2.2, fill: '#e0f7ff', opacity: 0.9 }));
+    }
+    const glow = stage === 1 ? 6 : 9 + mentions * 3;
+    const glowColor = stage >= 2 && mentions >= 3 ? 'rgba(254, 240, 138, 0.72)' : `rgba(125, 211, 252, ${stage === 1 ? 0.65 : 0.92})`;
+    coreGroup.style.filter = `drop-shadow(0 0 ${glow}px ${glowColor})`;
+  }
+  icon.append(coreGroup);
+  return icon;
+}
+
+function brandMark() {
+  const icon = svg('svg', { viewBox: '0 0 24 24', width: 16, height: 16, class: 'kg-brand-ico', 'aria-hidden': 'true' });
+  icon.append(svg('path', {
+    d: 'M12 2 Q13.2 10.8 22 12 Q13.2 13.2 12 22 Q10.8 13.2 2 12 Q10.8 10.8 12 2 Z',
+    fill: 'currentColor',
+  }));
   return icon;
 }
 
@@ -89,30 +233,304 @@ export function neighborhood(edges, id) {
   return result;
 }
 
+// Deterministic organic constellation layout for Star view.
+function constellationLayout(visible, edges, rank) {
+  const n = visible.length;
+  const positions = new Map();
+  if (!n) return { positions, width: 0, height: 0 };
+  if (n === 1) {
+    positions.set(visible[0].id, { x: 260, y: 185 });
+    return { positions, width: 520, height: 370 };
+  }
+  if (n === 2) {
+    positions.set(visible[0].id, { x: 185, y: 168 });
+    positions.set(visible[1].id, { x: 435, y: 212 });
+    return { positions, width: 620, height: 380 };
+  }
+  const indexOf = new Map(visible.map((node, i) => [node.id, i]));
+  const degree = new Array(n).fill(0);
+  const pairs = [];
+  for (const e of edges) {
+    const a = indexOf.get(e.source), b = indexOf.get(e.target);
+    if (a === undefined || b === undefined || a === b) continue;
+    degree[a] += 1;
+    degree[b] += 1;
+    pairs.push([a, b, e.weight || 2, e.relation === 'requires']);
+  }
+  const golden = Math.PI * (3 - Math.sqrt(5));
+  const coords = visible.map((node, i) => {
+    const connected = degree[i] > 0;
+    const radius = (connected ? 85 : 155) + Math.sqrt(i + 0.6) * (connected ? 92 : 108);
+    const angle = i * golden + (rank.get(node.id) || 0) * 0.42;
+    return { x: Math.cos(angle) * radius * 1.24, y: Math.sin(angle) * radius * 0.86 };
+  });
+  if (n <= 240) {
+    const minDist = 178;
+    const iterations = n <= 60 ? 55 : 28;
+    for (let iter = 0; iter < iterations; iter += 1) {
+      const fx = new Array(n).fill(0);
+      const fy = new Array(n).fill(0);
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          let dx = coords[j].x - coords[i].x;
+          let dy = coords[j].y - coords[i].y;
+          const dist = Math.hypot(dx, dy) || 0.5;
+          if (dist < minDist * 1.65) {
+            const push = ((minDist * minDist) / (dist * dist)) * 18;
+            const ux = dx / dist, uy = dy / dist;
+            fx[i] -= ux * push; fy[i] -= uy * push;
+            fx[j] += ux * push; fy[j] += uy * push;
+          }
+        }
+      }
+      for (const [a, b, weight, req] of pairs) {
+        const dx = coords[b].x - coords[a].x;
+        const dy = coords[b].y - coords[a].y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const ideal = 205 - (weight - 1) * 14;
+        const pull = (dist - ideal) * (0.045 + weight * 0.012);
+        const ux = dx / dist, uy = dy / dist;
+        fx[a] += ux * pull; fy[a] += uy * pull;
+        fx[b] -= ux * pull; fy[b] -= uy * pull;
+        if (req && dx < 60) {
+          fx[a] -= 6;
+          fx[b] += 6;
+        }
+      }
+      for (let i = 0; i < n; i += 1) {
+        fx[i] -= coords[i].x * 0.014;
+        fy[i] -= coords[i].y * 0.018;
+        const step = Math.hypot(fx[i], fy[i]);
+        const cap = 26 * (1 - iter / (iterations + 12));
+        if (step > cap && step > 0) {
+          coords[i].x += (fx[i] / step) * cap;
+          coords[i].y += (fy[i] / step) * cap;
+        } else {
+          coords[i].x += fx[i];
+          coords[i].y += fy[i];
+        }
+      }
+    }
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const c of coords) {
+    if (c.x < minX) minX = c.x;
+    if (c.x > maxX) maxX = c.x;
+    if (c.y < minY) minY = c.y;
+    if (c.y > maxY) maxY = c.y;
+  }
+  const padX = 128, padY = 104;
+  visible.forEach((node, i) => {
+    positions.set(node.id, { x: Math.round(coords[i].x - minX + padX), y: Math.round(coords[i].y - minY + padY) });
+  });
+  return {
+    positions,
+    width: Math.max(540, Math.round(maxX - minX + padX * 2)),
+    height: Math.max(380, Math.round(maxY - minY + padY * 2)),
+  };
+}
+
+function routeLayout(visible, rank) {
+  const columns = new Map();
+  for (const n of visible) {
+    const col = rank.get(n.id) || 0;
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(n);
+  }
+  const sortedCols = [...columns.keys()].sort((a, b) => a - b);
+  const maxRows = Math.max(1, ...sortedCols.map(c => columns.get(c).length));
+  const rowGap = 94, colGap = 248, topPad = 88, sidePad = 128;
+  const totalHeight = Math.max(360, topPad + maxRows * rowGap + 56);
+  const positions = new Map();
+  const headers = [];
+  sortedCols.forEach((colKey, idx) => {
+    const items = columns.get(colKey);
+    const x = sidePad + idx * colGap;
+    const colHeight = (items.length - 1) * rowGap;
+    const startY = topPad + Math.max(0, (totalHeight - topPad - 56 - colHeight) / 2);
+    headers.push({ x, y: 34, stage: colKey + 1, count: items.length });
+    items.forEach((n, row) => {
+      positions.set(n.id, { x, y: Math.round(startY + row * rowGap) });
+    });
+  });
+  return {
+    positions,
+    headers,
+    width: Math.max(520, sidePad * 2 + Math.max(0, sortedCols.length - 1) * colGap),
+    height: totalHeight,
+  };
+}
+
+function relationStroke(relation) {
+  return {
+    requires: '#64d2ff',
+    applies: '#34d399',
+    contrasts: '#fbbf24',
+    related: '#94a3b8',
+  }[relation] || '#94a3b8';
+}
+
+function weightDots(weight) {
+  const w = Math.max(1, Math.min(3, Number(weight) || 2));
+  return '●'.repeat(w) + '○'.repeat(3 - w);
+}
+
+function starEdgePath(a, b, idx, relation) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const curve = Math.min(44, dist * 0.14) * (idx % 2 ? 1 : -1);
+  const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
+  const my = (a.y + b.y) / 2 + (dx / dist) * curve;
+  if (relation === 'requires') {
+    const midX = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
+    const midY = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
+    const c1x = (a.x + mx) / 2;
+    const c1y = (a.y + my) / 2;
+    const c2x = (mx + b.x) / 2;
+    const c2y = (my + b.y) / 2;
+    return `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${c1x.toFixed(1)} ${c1y.toFixed(1)} ${midX.toFixed(1)} ${midY.toFixed(1)} Q${c2x.toFixed(1)} ${c2y.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+  }
+  return `M${a.x.toFixed(1)} ${a.y.toFixed(1)} Q${mx.toFixed(1)} ${my.toFixed(1)} ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+}
+
+const KG_DOCK_WIDTH_KEY = 'pdf_reader_kg_dock_width_pct';
+const KG_DEFAULT_WIDTH_PCT = 46;
+const KG_MIN_WIDTH_PCT = 24;
+const KG_MAX_WIDTH_PCT = 82;
+let activePanel = null;
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function loadDockWidthPct() {
+  try {
+    const raw = window.localStorage?.getItem(KG_DOCK_WIDTH_KEY);
+    if (raw) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return clamp(n, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
+    }
+  } catch {}
+  return KG_DEFAULT_WIDTH_PCT;
+}
+
+function saveDockWidthPct(pct) {
+  try {
+    window.localStorage?.setItem(KG_DOCK_WIDTH_KEY, String(Math.round(pct * 10) / 10));
+  } catch {}
+}
+
+export function isKnowledgeOpen() {
+  return Boolean(activePanel?.isOpen());
+}
+
+export function closeKnowledge() {
+  activePanel?.close();
+}
+
 export async function openKnowledge(initialize = false) {
   const bridge = window.__pdfReaderBridge;
   const doc = bridge.doc;
   if (!doc || !doc.fp) return bridge.toast(tr('Open a PDF first', '请先打开 PDF'));
+  if (activePanel?.isOpen()) {
+    if (activePanel.docId === doc.id && activePanel.fp === doc.fp) {
+      if (initialize) activePanel.inspect();
+      else activePanel.close();
+      return;
+    }
+    activePanel.close();
+  }
+  const stageEl = document.getElementById('stage');
+  let docked = Boolean(stageEl);
+  let dockWidthPct = loadDockWidthPct();
+  let ignoreCloses = 0;
+
   const dialog = el('dialog', 'kg-dialog');
   dialog.id = 'knowledge-map';
   dialog.setAttribute('aria-label', tr('Knowledge map', '知识导图'));
+  const resizer = el('div', 'kg-resizer hidden');
+  resizer.id = 'kg-resizer';
+  resizer.setAttribute('role', 'separator');
+  resizer.setAttribute('aria-orientation', 'vertical');
+  resizer.setAttribute('aria-label', tr('Resize knowledge map sidebar', '拖动调整知识导图宽度'));
+  resizer.tabIndex = 0;
+
   const bar = el('header', 'kg-bar');
   const body = el('div', 'kg-body');
+  const stageWrap = el('div', 'kg-stage-wrap');
   const frame = el('div', 'kg-frame');
+  const viewport = el('div', 'kg-viewport');
   const graph = el('div', 'kg-graph');
+  const hud = el('div', 'kg-hud');
+  const legend = el('div', 'kg-legend');
   const details = el('section', 'kg-details');
   const stats = el('span', 'kg-stats');
   const error = el('div', 'kg-error');
   error.setAttribute('role', 'alert');
-  frame.append(graph);
-  body.append(frame, details);
-  dialog.append(bar, error, body);
-  document.body.append(dialog);
+  viewport.append(graph);
+  frame.append(viewport);
+  stageWrap.append(frame, legend, hud);
+  body.append(stageWrap, details);
+  dialog.append(createStarDefs(), bar, error, body);
+  if (stageEl) stageEl.prepend(dialog, resizer);
+  else document.body.append(dialog);
+
+  let sim = null;
+  function stopSim() {
+    if (sim?.raf) {
+      cancelAnimationFrame(sim.raf);
+      sim.raf = 0;
+    }
+  }
+
+  function applyDockWidth(pct) {
+    if (!stageEl) return;
+    const sw = stageEl.clientWidth || 0;
+    let clamped = clamp(pct, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
+    if (sw > 0) {
+      const drawerEl = document.getElementById('drawer');
+      const drawerW = drawerEl && !drawerEl.classList.contains('hidden') && stageEl.classList.contains('wide')
+        ? (drawerEl.offsetWidth || 280) : 0;
+      const notesEl = document.getElementById('notes-split');
+      const notesW = notesEl && !notesEl.classList.contains('hidden') && !stageEl.classList.contains('split-vertical')
+        ? (notesEl.offsetWidth || 0) : 0;
+      const resizerW = 6;
+      const minPdfW = sw >= 540 ? 220 : Math.max(140, Math.round(sw * 0.42));
+      const maxDockPx = Math.max(120, sw - drawerW - notesW - resizerW - minPdfW);
+      const minDockPx = Math.min(maxDockPx, sw >= 540 ? 290 : Math.round(sw * 0.45));
+      const minPct = Math.min(KG_MAX_WIDTH_PCT, Math.max(KG_MIN_WIDTH_PCT, (minDockPx / sw) * 100));
+      const maxPct = Math.min(KG_MAX_WIDTH_PCT, (maxDockPx / sw) * 100);
+      clamped = maxPct >= minPct ? clamp(clamped, minPct, maxPct) : Math.max(15, maxPct);
+    }
+    dockWidthPct = clamped;
+    stageEl.style.setProperty('--kg-dock-width', `${dockWidthPct.toFixed(1)}%`);
+  }
+
   const stop = on('state:doc', ({ doc: d }) => {
     if (d?.id !== doc.id || d?.fp !== doc.fp) dialog.close();
   });
-  dialog.addEventListener('close', () => { stop(); dialog.remove(); }, { once: true });
-  dialog.showModal();
+  let frameResize = null;
+  let stageResize = null;
+  dialog.addEventListener('close', () => {
+    if (ignoreCloses > 0) {
+      ignoreCloses -= 1;
+      return;
+    }
+    stopSim();
+    stop();
+    frameResize?.disconnect();
+    stageResize?.disconnect();
+    resizer.remove();
+    dialog.remove();
+    if (activePanel?.dialog === dialog) {
+      stageEl?.classList.remove('kg-dock-open');
+      document.body.classList.remove('kg-resizing');
+      document.getElementById('btn-knowledge')?.classList.remove('active');
+      activePanel = null;
+    }
+  });
+
   const current = () => dialog.open && bridge.doc?.id === doc.id && bridge.doc?.fp === doc.fp;
   let data = { nodes: [], edges: [], revision: 0 };
   let selected = null;
@@ -120,35 +538,284 @@ export async function openKnowledge(initialize = false) {
   let isolated = false;
   let focused = false;
   let busy = false;
-  const types = { concept: tr('Concept', '概念'), method: tr('Method', '方法'),
-    author: tr('Author’s thesis', '作者观点'), supplement: tr('Supplement', '书外补充') };
-  const relations = { requires: tr('Prerequisite for', '是其先修'), applies: tr('Applies', '应用'),
-    related: tr('Related', '相关'), contrasts: tr('Contrasts', '对比') };
+  let canvasSize = { width: 0, height: 0 };
+  let view = { x: 0, y: 0, scale: 1 };
+  let userMoved = false;
+  const savedPositions = new Map();
+  let suppressClickId = null;
+
+  const types = {
+    concept: tr('Concept', '概念'),
+    method: tr('Method', '方法'),
+    author: tr('Author’s thesis', '作者观点'),
+    supplement: tr('Supplement', '书外补充'),
+  };
+  const relations = {
+    requires: tr('Prerequisite for', '是其先修'),
+    applies: tr('Applies', '应用'),
+    related: tr('Related', '相关'),
+    contrasts: tr('Contrasts', '对比'),
+  };
   const stages = [tr('Unstudied', '未学'), tr('Learned', '已学'), tr('Reviewed', '已复习')];
+
+  const brand = el('div', 'kg-brand');
+  brand.append(brandMark(), el('strong', '', tr('Knowledge map', '知识导图')), stats);
   const search = el('input', 'kg-search');
-  search.placeholder = tr('Find a concept or alias', '查找知识点或别名');
-  search.setAttribute('aria-label', search.placeholder);
-  search.oninput = () => { focused = false; draw(); };
+  search.placeholder = tr('Search concepts…', '搜索知识点或别名…');
+  search.setAttribute('aria-label', tr('Find a concept or alias', '查找知识点或别名'));
+  search.oninput = () => { focused = false; userMoved = false; draw(); };
+
   const mode = button('', () => {
     if (!focused) stars = !stars;
     focused = false;
+    userMoved = false;
     draw();
-    graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, 'kg-mode');
-  const filter = button(tr('Isolated', '孤立点'), () => { focused = false; isolated = !isolated; draw(); }, 'kg-isolated');
-  const focus = button(tr('Neighbors', '关联视图'), () => {
+  const focus = button(tr('Neighbors', '关联'), () => {
     focused = !focused;
     isolated = false;
     search.value = '';
+    userMoved = false;
     draw();
     showCard();
-    graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, 'kg-focus');
-  bar.append(el('strong', '', tr('Knowledge map', '知识导图')), stats, search, mode, focus, filter,
-    button(tr('AI Generate', 'Agent 构图'), () => inspect(null, true), 'kg-ai-trigger'),
-    button(tr('Initialize PDF', 'PDF 初始化'), () => inspect(), 'kg-scan'),
-    button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add'),
-    button(tr('Close', '关闭'), () => dialog.close(), 'kg-close'));
+  const filter = button(tr('Isolated', '孤立点'), () => {
+    focused = false;
+    isolated = !isolated;
+    userMoved = false;
+    draw();
+  }, 'kg-isolated');
+  const aiBtn = button(tr('AI Generate', 'Agent 构图'), () => inspect(null, true), 'kg-ai-trigger');
+  aiBtn.title = tr('Generate knowledge map with Agent', '交给 Agent 生成知识图谱');
+  const scanBtn = button(tr('Initialize', '初始化'), () => inspect(), 'kg-scan');
+  scanBtn.title = tr('Initialize PDF', 'PDF 初始化');
+  const addBtn = button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add');
+  const dockBtn = button('', () => setDocked(!docked), 'kg-dock-toggle');
+  const closeBtn = button('×', () => dialog.close(), 'kg-close');
+  closeBtn.title = tr('Close (Esc)', '关闭 (Esc)');
+  closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
+
+  const barTools = el('div', 'kg-bar-tools');
+  barTools.append(search, mode, focus, filter, aiBtn, scanBtn, addBtn);
+  const winControls = el('div', 'kg-win-controls');
+  if (stageEl) winControls.append(dockBtn);
+  winControls.append(closeBtn);
+  bar.append(brand, barTools, winControls);
+
+  function setDocked(nextDocked) {
+    const target = Boolean(nextDocked && stageEl);
+    if (dialog.open) {
+      ignoreCloses += 1;
+      dialog.close();
+    }
+    docked = target;
+    dialog.classList.toggle('kg-docked', docked);
+    resizer.classList.toggle('hidden', !docked);
+    stageEl?.classList.toggle('kg-dock-open', docked);
+    if (docked) {
+      if ((stageEl?.clientWidth || 0) < 980) bridge?.closeDrawer?.();
+      if (stageEl?.classList.contains('split-vertical') && window.__pdfReaderM1?.isNotesSplitOpen?.()) {
+        window.__pdfReaderM1.closeNotesSplit();
+      }
+      applyDockWidth(dockWidthPct);
+      dialog.show();
+    } else {
+      dialog.showModal();
+    }
+    dockBtn.textContent = docked ? '⤢' : '◧';
+    dockBtn.title = docked ? tr('Expand to full overlay', '放大为全屏视图') : tr('Dock to left sidebar', '停靠到左边栏');
+    dockBtn.setAttribute('aria-label', dockBtn.title);
+    requestAnimationFrame(() => {
+      if (current() && !focused && !userMoved && canvasSize.width) fitView();
+    });
+  }
+
+  // Left-sidebar resizer (drag, double-click reset, keyboard arrows)
+  let resizing = false;
+  resizer.addEventListener('pointerdown', e => {
+    if (!docked || e.button !== 0 || !stageEl) return;
+    e.preventDefault();
+    resizing = true;
+    document.body.classList.add('kg-resizing');
+    try { resizer.setPointerCapture(e.pointerId); } catch {}
+  });
+  resizer.addEventListener('pointermove', e => {
+    if (!resizing || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
+    applyDockWidth(pct);
+  });
+  const endDockResize = e => {
+    if (!resizing) return;
+    resizing = false;
+    document.body.classList.remove('kg-resizing');
+    try {
+      if (e?.pointerId !== undefined) resizer.releasePointerCapture(e.pointerId);
+    } catch {}
+    saveDockWidthPct(dockWidthPct);
+  };
+  resizer.addEventListener('pointerup', endDockResize);
+  resizer.addEventListener('pointercancel', endDockResize);
+  resizer.addEventListener('dblclick', () => {
+    if (!docked) return;
+    applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+    saveDockWidthPct(dockWidthPct);
+  });
+  resizer.addEventListener('keydown', e => {
+    if (!docked) return;
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      applyDockWidth(dockWidthPct + 2);
+      saveDockWidthPct(dockWidthPct);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      applyDockWidth(dockWidthPct - 2);
+      saveDockWidthPct(dockWidthPct);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      applyDockWidth(KG_DEFAULT_WIDTH_PCT);
+      saveDockWidthPct(dockWidthPct);
+    }
+  });
+
+  setDocked(docked);
+  document.getElementById('btn-knowledge')?.classList.add('active');
+  activePanel = {
+    dialog,
+    docId: doc.id,
+    fp: doc.fp,
+    isOpen: () => dialog.open,
+    close: () => dialog.close(),
+    inspect: () => inspect(),
+  };
+
+  // Floating zoom / fit HUD for Star & Route canvas
+  const zoomOutBtn = button('−', () => zoomAt(view.scale / 1.2), 'kg-hud-btn');
+  zoomOutBtn.title = tr('Zoom out', '缩小');
+  const zoomLabel = button('100%', () => fitView(), 'kg-hud-scale');
+  zoomLabel.title = tr('Fit to view', '适配视口');
+  const zoomInBtn = button('+', () => zoomAt(view.scale * 1.2), 'kg-hud-btn');
+  zoomInBtn.title = tr('Zoom in', '放大');
+  const fitBtn = button(tr('Fit', '居中'), () => fitView(), 'kg-hud-btn kg-hud-fit');
+  hud.append(zoomOutBtn, zoomLabel, zoomInBtn, fitBtn);
+
+  function applyTransform() {
+    if (focused || !canvasSize.width) {
+      viewport.style.transform = '';
+      hud.classList.add('hidden');
+      return;
+    }
+    hud.classList.remove('hidden');
+    viewport.style.transform = `translate(${Math.round(view.x)}px, ${Math.round(view.y)}px) scale(${view.scale.toFixed(3)})`;
+    zoomLabel.textContent = `${Math.round(view.scale * 100)}%`;
+  }
+
+  function fitView() {
+    if (focused || !canvasSize.width || !canvasSize.height) return applyTransform();
+    const fw = frame.clientWidth || 720;
+    const fh = frame.clientHeight || 520;
+    let minX = 0, maxX = canvasSize.width, minY = 0, maxY = canvasSize.height;
+    if (stars && sim?.nodes?.length) {
+      minX = Infinity; maxX = -Infinity; minY = Infinity; maxY = -Infinity;
+      for (const n of sim.nodes) {
+        if (n.x < minX) minX = n.x;
+        if (n.x > maxX) maxX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.y > maxY) maxY = n.y;
+      }
+      const padX = 112, padY = 92;
+      minX -= padX; maxX += padX; minY -= padY; maxY += padY;
+    }
+    const bw = Math.max(260, maxX - minX);
+    const bh = Math.max(220, maxY - minY);
+    const scale = Math.max(0.45, Math.min(1.12, Math.min((fw - 36) / bw, (fh - 44) / bh)));
+    view.scale = scale;
+    view.x = (fw - bw * scale) / 2 - minX * scale;
+    view.y = (fh - bh * scale) / 2 - minY * scale;
+    userMoved = false;
+    applyTransform();
+  }
+
+  function zoomAt(nextScale, clientX, clientY) {
+    if (focused || !canvasSize.width) return;
+    const clamped = Math.max(0.45, Math.min(1.85, nextScale));
+    const rect = frame.getBoundingClientRect();
+    const cx = clientX !== undefined ? clientX - rect.left : rect.width / 2;
+    const cy = clientY !== undefined ? clientY - rect.top : rect.height / 2;
+    const ratio = clamped / view.scale;
+    view.x = cx - (cx - view.x) * ratio;
+    view.y = cy - (cy - view.y) * ratio;
+    view.scale = clamped;
+    userMoved = true;
+    applyTransform();
+  }
+
+  // Drag-to-pan on empty canvas space + wheel zoom + double-click fit
+  let drag = null;
+  frame.addEventListener('pointerdown', e => {
+    if (focused || e.button !== 0 || e.target.closest('.kg-node, button, input, select')) return;
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, vx: view.x, vy: view.y };
+    frame.classList.add('is-dragging');
+    try { frame.setPointerCapture(e.pointerId); } catch {}
+  });
+  frame.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    view.x = drag.vx + (e.clientX - drag.sx);
+    view.y = drag.vy + (e.clientY - drag.sy);
+    userMoved = true;
+    applyTransform();
+  });
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag = null;
+    frame.classList.remove('is-dragging');
+  };
+  frame.addEventListener('pointerup', endDrag);
+  frame.addEventListener('pointercancel', endDrag);
+  frame.addEventListener('dblclick', e => {
+    if (!focused && !e.target.closest('.kg-node')) fitView();
+  });
+  frame.addEventListener('wheel', e => {
+    if (focused || !canvasSize.width) return;
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1;
+    zoomAt(view.scale * factor, e.clientX, e.clientY);
+  }, { passive: false });
+  if (typeof ResizeObserver !== 'undefined') {
+    frameResize = new ResizeObserver(() => {
+      if (!focused && !userMoved && canvasSize.width) fitView();
+    });
+    frameResize.observe(frame);
+    if (stageEl) {
+      stageResize = new ResizeObserver(() => {
+        if (docked && current()) applyDockWidth(dockWidthPct);
+      });
+      stageResize.observe(stageEl);
+    }
+  }
+
+  function renderLegend() {
+    legend.replaceChildren();
+    if (focused || !canvasSize.width) {
+      legend.classList.add('hidden');
+      return;
+    }
+    legend.classList.remove('hidden');
+    if (stars) {
+      for (const [cls, label] of [
+        ['st-0', tr('Unstudied', '未学')],
+        ['st-1', tr('Learned', '已学')],
+        ['st-2', tr('Reviewed', '已复习')],
+      ]) {
+        const item = el('span', 'kg-leg-item');
+        item.append(el('i', `kg-leg-dot ${cls}`), el('span', '', label));
+        legend.append(item);
+      }
+    } else {
+      legend.append(el('span', 'kg-leg-item', tr('Left → Right: Prerequisite learning path', '从左到右：按先修依赖排列的学习路线')));
+    }
+  }
 
   async function change(op, fields = {}) {
     if (busy || !current()) return;
@@ -162,11 +829,10 @@ export async function openKnowledge(initialize = false) {
       data = res;
       if (op === 'skip' || op === 'restore') return true;
       selected = data.nodes.find(n => n.id === res.selected) || data.nodes[0];
-      if (op === 'add') { isolated = focused = false; search.value = ''; }
+      if (op === 'add' || op === 'accept_graph') { isolated = focused = false; search.value = ''; userMoved = false; }
       if (!selected) focused = false;
       draw();
       showCard();
-      if (op === 'add') graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     } catch (err) {
       error.textContent = err.message;
     } finally {
@@ -181,10 +847,12 @@ export async function openKnowledge(initialize = false) {
     isolated = false;
     draw();
     showCard();
-    graph.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   function drawFocus() {
+    stopSim();
+    sim = null;
+    canvasSize = { width: 0, height: 0 };
     const around = neighborhood(data.edges, selected.id);
     const groups = [[], [], []];
     for (const n of data.nodes) {
@@ -193,10 +861,13 @@ export async function openKnowledge(initialize = false) {
     }
     const labels = [tr('Prerequisites', '先修知识'), tr('Related', '其他关联'), tr('Next concepts', '后续知识')];
     const center = el('div', 'kg-hub');
-    center.append(star(selected), el('strong', '', selected.name), el('small', '', stages[selected.stage]));
+    center.dataset.stage = selected.stage;
+    center.append(star(selected, 56), el('strong', '', selected.name), el('small', '', stages[selected.stage]));
     graph.append(center);
     if (!around.size) {
       graph.append(el('p', 'kg-empty', tr('No confirmed connections yet.', '尚未确认与其他知识点的关系。')));
+      applyTransform();
+      renderLegend();
       return;
     }
     const columns = el('div', 'kg-neighbors');
@@ -206,6 +877,7 @@ export async function openKnowledge(initialize = false) {
       group.append(el('h3', '', labels[i] + ' · ' + nodes.length));
       for (const n of nodes) {
         const b = button('', () => follow(n.id), 'kg-neighbor');
+        b.dataset.stage = n.stage;
         const kinds = around.get(n.id).links.map(link => {
           if (link.relation === 'requires') return link.incoming
             ? tr('Prerequisite', '先修') : tr('Next concept', '后续');
@@ -219,6 +891,8 @@ export async function openKnowledge(initialize = false) {
     }
     graph.append(columns);
     frame.scrollTop = 0;
+    applyTransform();
+    renderLegend();
   }
 
   function draw() {
@@ -232,86 +906,433 @@ export async function openKnowledge(initialize = false) {
       showCard();
     }
     const rank = ranks(nodes, edges);
-    const ordered = new Map();
-    const cols = Math.max(2, Math.ceil(Math.sqrt(visible.length * 1.3)));
-    const counts = new Map();
-    mode.textContent = stars ? tr('Show route', '学习路线') : tr('Show stars', '切换星图');
-    filter.setAttribute('aria-pressed', isolated);
+    mode.textContent = stars ? tr('Route', '切换路线') : tr('Stars', '切换星图');
+    mode.setAttribute('aria-pressed', 'false');
+    filter.setAttribute('aria-pressed', String(isolated));
     stats.textContent = nodes.filter(n => n.stage).length + '/' + nodes.length + tr(' learned', ' 已学');
     focus.disabled = !selected;
-    focus.setAttribute('aria-pressed', focused);
+    focus.setAttribute('aria-pressed', String(focused));
     frame.classList.toggle('kg-stars', stars && !focused);
+    frame.classList.toggle('kg-route', !stars && !focused);
     graph.classList.toggle('kg-focused', focused);
+    graph.classList.remove('kg-has-hover');
     graph.replaceChildren();
     graph.style.width = graph.style.height = '';
+
     if (focused && selected) {
-      mode.textContent = stars ? tr('Show stars', '切换星图') : tr('Show route', '学习路线');
+      mode.textContent = stars ? tr('Stars', '返回星图') : tr('Route', '返回路线');
       frame.setAttribute('aria-label', tr('Neighbors', '关联视图'));
       drawFocus();
       return;
     }
     frame.setAttribute('aria-label', stars ? tr('Stars', '星图') : tr('Route', '路线图'));
     if (!visible.length) {
-      graph.append(el('p', 'kg-empty', nodes.length ? tr('No matching concepts', '没有匹配的知识点')
-        : tr('Initialize this PDF to review suggestions, or add a concept from the current page.', '先初始化 PDF 审核候选，或从当前页直接添加知识点。')));
+      stopSim();
+      sim = null;
+      canvasSize = { width: 0, height: 0 };
+      const empty = el('div', 'kg-empty-wrap');
+      empty.append(brandMark(), el('p', 'kg-empty', nodes.length
+        ? tr('No matching concepts', '没有匹配的知识点')
+        : tr('Initialize this PDF to review suggestions, or add a concept from the current page.', '点击「初始化」自动梳理全书候选，或点击「＋ 知识点」从当前页添加。')));
+      graph.append(empty);
+      applyTransform();
+      renderLegend();
       return;
     }
-    let width = 0, height = 0;
-    for (const [i, n] of visible.entries()) {
-      const col = stars ? i % cols : rank.get(n.id);
-      const row = counts.get(col) || 0;
-      counts.set(col, row + 1);
-      const x = 97 + col * (stars ? 178 : 220);
-      const y = 69 + row * (stars ? 122 : 90) + (stars && col % 2 ? 35 : 0);
-      ordered.set(n.id, { x, y });
-      width = Math.max(width, x + 97);
-      height = Math.max(height, y + 72);
+
+    stopSim();
+    sim = null;
+    const layout = stars ? constellationLayout(visible, edges, rank) : routeLayout(visible, rank);
+    const { positions: ordered, width, height } = layout;
+    if (stars) {
+      // Preserve dragged positions across redraws; seed brand-new nodes near a neighbor or baseline.
+      const simNodes = visible.map(n => {
+        let pos = savedPositions.get(n.id);
+        if (!pos) {
+          const linked = edges.find(e => (e.source === n.id && savedPositions.has(e.target))
+            || (e.target === n.id && savedPositions.has(e.source)));
+          if (linked) {
+            const peer = savedPositions.get(linked.source === n.id ? linked.target : linked.source);
+            const base = ordered.get(n.id);
+            const ang = Math.atan2(base.y - height / 2, base.x - width / 2);
+            pos = { x: peer.x + Math.cos(ang) * 185, y: peer.y + Math.sin(ang) * 155 };
+          } else {
+            pos = { ...ordered.get(n.id) };
+          }
+          savedPositions.set(n.id, pos);
+        }
+        return { id: n.id, x: pos.x, y: pos.y, vx: 0, vy: 0, pinned: false, el: null };
+      });
+      const byId = new Map(simNodes.map(n => [n.id, n]));
+      sim = { nodes: simNodes, byId, edges: [], alpha: 0, raf: 0, lastTime: 0, dragging: null };
+      for (const sn of simNodes) ordered.set(sn.id, sn);
     }
+
+    canvasSize = { width, height };
     graph.style.width = width + 'px';
     graph.style.height = height + 'px';
-    const lines = svg('svg', { width, height, 'aria-hidden': true });
-    const arrow = svg('marker', { id: 'kg-arrow', viewBox: '0 0 10 10', refX: 9, refY: 5,
-      markerWidth: 7, markerHeight: 7, orient: 'auto', markerUnits: 'userSpaceOnUse' });
-    arrow.append(svg('path', { d: 'M0 0 L10 5 L0 10Z', fill: 'currentColor' }));
-    lines.append(arrow);
-    for (const e of edges) {
+
+    if (!stars && layout.headers) {
+      for (const h of layout.headers) {
+        const cap = el('div', 'kg-stage-col-head', tr(`Stage ${h.stage}`, `第 ${h.stage} 阶段`));
+        cap.style.left = h.x + 'px';
+        cap.style.top = h.y + 'px';
+        graph.append(cap);
+      }
+    }
+
+    const lines = svg('svg', { width, height, 'aria-hidden': 'true' });
+    const defs = svg('defs');
+    const arrow = svg('marker', {
+      id: 'kg-arrow', viewBox: '0 0 10 10', refX: 8.5, refY: 5,
+      markerWidth: 7, markerHeight: 7, orient: 'auto', markerUnits: 'userSpaceOnUse',
+    });
+    arrow.append(svg('path', { d: 'M1 1.5 L9 5 L1 8.5 L2.8 5 Z', fill: 'currentColor' }));
+    defs.append(arrow);
+    const starArrow = svg('marker', {
+      id: 'kg-star-arrow', viewBox: '0 0 10 10', refX: 5, refY: 5,
+      markerWidth: 6.5, markerHeight: 6.5, orient: 'auto', markerUnits: 'userSpaceOnUse',
+    });
+    starArrow.append(svg('path', { d: 'M1 1.5 L8.5 5 L1 8.5 L3 5 Z', fill: '#7dd3fc' }));
+    defs.append(starArrow);
+    lines.append(defs);
+
+    const nodeById = new Map(visible.map(n => [n.id, n]));
+    const edgeEls = [];
+    for (const [idx, e] of edges.entries()) {
       const a = ordered.get(e.source), b = ordered.get(e.target);
       if (!a || !b || (!stars && e.relation !== 'requires')) continue;
-      const dx = stars ? 0 : 78;
-      const path = svg('path', { d: 'M' + (a.x + dx) + ' ' + a.y + ' L' + (b.x - dx) + ' ' + b.y,
-        stroke: 'currentColor', 'stroke-width': e.weight * 1.3, opacity: 0.24 + e.weight * 0.16 });
+      let d;
+      if (stars) {
+        d = starEdgePath(a, b, idx, e.relation);
+      } else {
+        const x1 = a.x + 86, x2 = b.x - 86;
+        const ctrl = Math.max(36, Math.abs(x2 - x1) * 0.44);
+        d = `M${x1} ${a.y} C${x1 + ctrl} ${a.y}, ${x2 - ctrl} ${b.y}, ${x2} ${b.y}`;
+      }
+      const stroke = stars ? relationStroke(e.relation) : 'currentColor';
+      const litEndpoints = (nodeById.get(e.source)?.stage || 0) > 0 || (nodeById.get(e.target)?.stage || 0) > 0;
+      const boundEls = [];
+      if (stars) {
+        const aura = svg('path', {
+          d, fill: 'none', class: 'kg-edge-glow',
+          stroke, 'stroke-width': 4.5 + (e.weight || 2) * 1.4,
+          'stroke-linecap': 'round', opacity: litEndpoints ? 0.16 : 0.08,
+        });
+        aura.dataset.source = e.source;
+        aura.dataset.target = e.target;
+        lines.append(aura);
+        edgeEls.push(aura);
+        boundEls.push(aura);
+      }
+      const path = svg('path', {
+        d,
+        fill: 'none',
+        class: `kg-edge kg-edge-${e.relation}`,
+        stroke,
+        'stroke-width': (stars ? 1.2 : 1.35) + (e.weight || 2) * 0.55,
+        'stroke-linecap': 'round',
+        opacity: (stars ? 0.34 : 0.28) + (e.weight || 2) * 0.17,
+      });
+      path.dataset.source = e.source;
+      path.dataset.target = e.target;
       if (!stars) path.setAttribute('marker-end', 'url(#kg-arrow)');
-      if (e.relation !== 'requires') path.setAttribute('stroke-dasharray', '5 4');
+      else if (e.relation === 'requires') path.setAttribute('marker-mid', 'url(#kg-star-arrow)');
+      if (e.relation !== 'requires') path.setAttribute('stroke-dasharray', e.relation === 'related' ? '3 5' : '6 4');
       lines.append(path);
+      edgeEls.push(path);
+      boundEls.push(path);
+      if (stars && e.relation === 'requires' && litEndpoints) {
+        const flow = svg('path', {
+          d, fill: 'none', class: 'kg-edge-flow',
+          stroke: '#e0f7ff', 'stroke-width': 1.6, 'stroke-linecap': 'round',
+          'stroke-dasharray': '7 29', opacity: 0.65,
+        });
+        flow.dataset.source = e.source;
+        flow.dataset.target = e.target;
+        lines.append(flow);
+        edgeEls.push(flow);
+        boundEls.push(flow);
+      }
+      if (stars && sim) {
+        sim.edges.push({ a, b, idx, relation: e.relation, weight: e.weight || 2, els: boundEls });
+      }
     }
     graph.append(lines);
-    for (const n of visible) {
-      const b = button('', () => { selected = n; draw(); showCard(); }, 'kg-node');
-      const { x, y } = ordered.get(n.id);
-      b.style.left = x + 'px';
-      b.style.top = y + 'px';
-      b.dataset.stage = n.stage;
-      b.dataset.origin = n.origin;
-      b.setAttribute('aria-pressed', n.id === selected?.id);
-      b.title = n.name + ' · ' + stages[n.stage];
-      if (stars) b.append(star(n));
-      b.append(el('span', '', n.name));
-      if (!stars) b.append(el('small', '', stages[n.stage]));
-      graph.append(b);
+
+    const nodeEls = new Map();
+    const adjacent = new Map(visible.map(n => [n.id, new Set([n.id])]));
+    for (const e of edges) {
+      if (adjacent.has(e.source) && adjacent.has(e.target)) {
+        adjacent.get(e.source).add(e.target);
+        adjacent.get(e.target).add(e.source);
+      }
     }
+
+    function setHover(id) {
+      if (sim?.dragging && id !== sim.dragging.id) return;
+      graph.classList.toggle('kg-has-hover', Boolean(id));
+      const lit = id ? adjacent.get(id) : null;
+      for (const [nid, nodeEl] of nodeEls.entries()) {
+        nodeEl.classList.toggle('is-lit', Boolean(lit && lit.has(nid)));
+      }
+      for (const edgeEl of edgeEls) {
+        edgeEl.classList.toggle('is-lit', Boolean(id && (edgeEl.dataset.source === id || edgeEl.dataset.target === id)));
+      }
+    }
+
+    function updateStarDOM() {
+      if (!sim) return;
+      for (const sn of sim.nodes) {
+        if (!sn.el) continue;
+        sn.el.style.setProperty('--kg-x', `${sn.x.toFixed(1)}px`);
+        sn.el.style.setProperty('--kg-y', `${sn.y.toFixed(1)}px`);
+      }
+      for (const se of sim.edges) {
+        const d = starEdgePath(se.a, se.b, se.idx, se.relation);
+        for (const edgeEl of se.els) edgeEl.setAttribute('d', d);
+      }
+    }
+
+    function wakeSim(heat = 0.85) {
+      if (!sim || !stars || focused) return;
+      sim.alpha = Math.max(sim.alpha, heat);
+      if (sim.raf) return;
+      const activeSim = sim;
+      activeSim.lastTime = performance.now();
+      const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+      const tick = now => {
+        if (sim !== activeSim || !current()) {
+          activeSim.raf = 0;
+          return;
+        }
+        const dt = Math.min(2, Math.max(0.5, (now - activeSim.lastTime) / 16.67));
+        activeSim.lastTime = now;
+        const sNodes = activeSim.nodes;
+        const nCount = sNodes.length;
+        const alpha = activeSim.alpha;
+
+        // 1. Pairwise soft repulsion keeps stars airy & clears space when dragging through a cluster.
+        if (nCount >= 2 && nCount <= 180) {
+          const cutoff2 = 320 * 320;
+          for (let i = 0; i < nCount; i += 1) {
+            const na = sNodes[i];
+            for (let j = i + 1; j < nCount; j += 1) {
+              const nb = sNodes[j];
+              const dx = nb.x - na.x;
+              const dy = nb.y - na.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < cutoff2) {
+                const dist = Math.sqrt(d2) || 0.5;
+                const force = (4800 / (d2 + 260)) * alpha * dt;
+                const fx = (dx / dist) * force;
+                const fy = (dy / dist) * force;
+                if (!na.pinned) { na.vx -= fx; na.vy -= fy; }
+                if (!nb.pinned) { nb.vx += fx; nb.vy += fy; }
+              }
+            }
+          }
+        }
+
+        // 2. Elastic edge springs (Hooke's law) so linked stars follow organically like Obsidian.
+        for (const se of activeSim.edges) {
+          const dx = se.b.x - se.a.x;
+          const dy = se.b.y - se.a.y;
+          const dist = Math.hypot(dx, dy) || 0.5;
+          const ideal = 195 - (se.weight - 1) * 18;
+          const k = (0.055 + se.weight * 0.018) * alpha * dt;
+          const pull = (dist - ideal) * k;
+          const fx = (dx / dist) * pull;
+          const fy = (dy / dist) * pull;
+          if (!se.a.pinned) { se.a.vx += fx; se.a.vy += fy; }
+          if (!se.b.pinned) { se.b.vx -= fx; se.b.vy -= fy; }
+        }
+
+        // 3. Soft live-centroid gravity keeps disconnected stars nearby without rubber-banding drags back.
+        if (nCount >= 2) {
+          let cx = 0, cy = 0;
+          for (const sn of sNodes) { cx += sn.x; cy += sn.y; }
+          cx /= nCount; cy /= nCount;
+          const cg = 0.0024 * alpha * dt;
+          for (const sn of sNodes) {
+            if (sn.pinned) continue;
+            sn.vx += (cx - sn.x) * cg;
+            sn.vy += (cy - sn.y) * cg;
+          }
+        }
+
+        // 4. Critically damped integration.
+        const damp = Math.pow(reducedMotion ? 0.65 : 0.82, dt);
+        let maxSpeed = 0;
+        for (const sn of sNodes) {
+          if (sn.pinned) {
+            sn.vx = 0;
+            sn.vy = 0;
+            savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+            continue;
+          }
+          sn.vx *= damp;
+          sn.vy *= damp;
+          const speed = Math.hypot(sn.vx, sn.vy);
+          if (speed > 32) {
+            sn.vx = (sn.vx / speed) * 32;
+            sn.vy = (sn.vy / speed) * 32;
+          }
+          sn.x += sn.vx * dt;
+          sn.y += sn.vy * dt;
+          if (speed > maxSpeed) maxSpeed = speed;
+          savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+        }
+
+        updateStarDOM();
+
+        if (activeSim.dragging) {
+          activeSim.alpha = Math.max(activeSim.alpha * Math.pow(0.99, dt), 0.55);
+          activeSim.raf = requestAnimationFrame(tick);
+        } else {
+          activeSim.alpha *= Math.pow(reducedMotion ? 0.84 : 0.955, dt);
+          if (activeSim.alpha > 0.015 || maxSpeed > 0.14) {
+            activeSim.raf = requestAnimationFrame(tick);
+          } else {
+            activeSim.alpha = 0;
+            activeSim.raf = 0;
+          }
+        }
+      };
+      activeSim.raf = requestAnimationFrame(tick);
+    }
+
+    function selectNode(n) {
+      selected = n;
+      focus.disabled = !selected;
+      for (const [nid, nodeEl] of nodeEls.entries()) {
+        nodeEl.setAttribute('aria-pressed', String(nid === selected?.id));
+      }
+      showCard();
+    }
+
+    for (const n of visible) {
+      const b = button('', () => {
+        if (suppressClickId === n.id) {
+          suppressClickId = null;
+          return;
+        }
+        selectNode(n);
+      }, 'kg-node');
+      const pos = ordered.get(n.id);
+      if (stars && sim) {
+        const sn = sim.byId.get(n.id);
+        sn.el = b;
+        b.style.setProperty('--kg-x', `${sn.x.toFixed(1)}px`);
+        b.style.setProperty('--kg-y', `${sn.y.toFixed(1)}px`);
+      } else {
+        b.style.left = pos.x + 'px';
+        b.style.top = pos.y + 'px';
+      }
+      b.dataset.id = n.id;
+      b.dataset.stage = n.stage;
+      b.dataset.mentions = Math.min(n.mentions || 0, 4);
+      b.dataset.origin = n.origin;
+      b.setAttribute('aria-pressed', String(n.id === selected?.id));
+      b.title = `${n.name} · ${types[n.origin] || n.origin} · ${stages[n.stage]}`;
+      if (stars) b.append(star(n, 74));
+      b.append(el('span', 'kg-node-label', n.name));
+      if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
+      b.addEventListener('mouseenter', () => setHover(n.id));
+      b.addEventListener('mouseleave', () => setHover(null));
+
+      if (stars && sim) {
+        const sn = sim.byId.get(n.id);
+        let nodeDrag = null;
+        b.addEventListener('pointerdown', e => {
+          if (e.button !== 0 || !sim) return;
+          e.stopPropagation();
+          const rect = frame.getBoundingClientRect();
+          const gx = (e.clientX - rect.left - view.x) / view.scale;
+          const gy = (e.clientY - rect.top - view.y) / view.scale;
+          nodeDrag = {
+            pointerId: e.pointerId,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            grabDx: sn.x - gx,
+            grabDy: sn.y - gy,
+            vx: 0,
+            vy: 0,
+            moved: false,
+          };
+          try { b.setPointerCapture(e.pointerId); } catch {}
+        });
+        b.addEventListener('pointermove', e => {
+          if (!nodeDrag || e.pointerId !== nodeDrag.pointerId || !sim) return;
+          const dist = Math.hypot(e.clientX - nodeDrag.startClientX, e.clientY - nodeDrag.startClientY);
+          if (!nodeDrag.moved && dist >= 4.5) {
+            nodeDrag.moved = true;
+            sn.pinned = true;
+            sim.dragging = sn;
+            b.classList.add('is-dragging-node');
+            frame.classList.add('is-node-dragging');
+            setHover(n.id);
+          }
+          if (!nodeDrag.moved) return;
+          const rect = frame.getBoundingClientRect();
+          const gx = (e.clientX - rect.left - view.x) / view.scale;
+          const gy = (e.clientY - rect.top - view.y) / view.scale;
+          const nx = gx + nodeDrag.grabDx;
+          const ny = gy + nodeDrag.grabDy;
+          nodeDrag.vx = clamp(nx - sn.x, -14, 14);
+          nodeDrag.vy = clamp(ny - sn.y, -14, 14);
+          sn.x = nx;
+          sn.y = ny;
+          sn.vx = 0;
+          sn.vy = 0;
+          savedPositions.set(sn.id, { x: sn.x, y: sn.y });
+          userMoved = true;
+          updateStarDOM();
+          wakeSim(0.9);
+        });
+        const finishNodeDrag = e => {
+          if (!nodeDrag || e.pointerId !== nodeDrag.pointerId) return;
+          const wasMoved = nodeDrag.moved;
+          const releaseVx = nodeDrag.vx;
+          const releaseVy = nodeDrag.vy;
+          nodeDrag = null;
+          try { b.releasePointerCapture(e.pointerId); } catch {}
+          if (wasMoved) {
+            sn.pinned = false;
+            sn.vx = releaseVx * 0.32;
+            sn.vy = releaseVy * 0.32;
+            if (sim?.dragging === sn) sim.dragging = null;
+            b.classList.remove('is-dragging-node');
+            frame.classList.remove('is-node-dragging');
+            suppressClickId = n.id;
+            setTimeout(() => { if (suppressClickId === n.id) suppressClickId = null; }, 50);
+            wakeSim(0.55);
+          }
+        };
+        b.addEventListener('pointerup', finishNodeDrag);
+        b.addEventListener('pointercancel', finishNodeDrag);
+      }
+
+      graph.append(b);
+      nodeEls.set(n.id, b);
+    }
+
+    if (!userMoved) fitView();
+    else applyTransform();
+    renderLegend();
   }
 
   function edit(node = {}, seed = {}) {
     details.replaceChildren();
-    const form = el('form', 'kg-form');
+    const form = el('form', 'kg-form kg-edit-form');
     details.scrollTop = 0;
     const sample = node.id ? node : seed;
-    form.append(el('h3', '', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
+    form.append(el('h3', 'kg-sec-title', node.id ? tr('Edit concept', '编辑知识点') : tr('New concept', '新知识点')));
     const name = field(form, tr('Name', '名称'), 'name', sample.name);
     name.required = true;
     name.maxLength = 100;
     const type = field(form, tr('Type', '类型'), 'origin', sample.origin || 'concept', types);
-    field(form, tr('Aliases, separated by commas', '别名，用逗号分隔'), 'aliases', sample.aliases);
+    field(form, tr('Aliases, separated by commas', '别名（逗号分隔）'), 'aliases', sample.aliases);
     const summary = field(form, tr('Explanation or external source', '解释或书外来源'), 'summary', sample.summary);
     const page = field(form, tr('PDF page', 'PDF 页码'), 'page', sample.page || bridge.page);
     page.type = 'number';
@@ -325,8 +1346,8 @@ export async function openKnowledge(initialize = false) {
       quote.value = tray.quote || '';
       bbox = tray.bbox || null;
       anchor.textContent = bbox ? tr('Area attached', '已关联截图区域') : '';
-    });
-    const anchor = el('small', '', bbox ? tr('Area attached', '已关联截图区域') : '');
+    }, 'kg-ghost-btn');
+    const anchor = el('small', 'kg-anchor-note', bbox ? tr('Area attached', '已关联截图区域') : '');
     page.oninput = () => { bbox = null; anchor.textContent = ''; };
     type.onchange = () => {
       const external = type.value === 'supplement';
@@ -339,7 +1360,9 @@ export async function openKnowledge(initialize = false) {
     type.onchange();
     const save = el('button', 'kg-save', tr('Save concept', '保存知识点'));
     save.type = 'submit';
-    form.append(use, anchor, save, button(tr('Cancel', '取消'), seed.candidate ? () => inspect() : showCard));
+    const actions = el('div', 'kg-form-actions');
+    actions.append(button(tr('Cancel', '取消'), seed.candidate ? () => inspect() : showCard, 'kg-ghost-btn'), save);
+    form.append(use, anchor, actions);
     form.onsubmit = e => {
       e.preventDefault();
       change(node.id ? 'edit' : 'add', { ...Object.fromEntries(new FormData(form)), id: node.id || '', bbox, candidate: seed.candidate || '' });
@@ -364,7 +1387,7 @@ export async function openKnowledge(initialize = false) {
 
   function jump(n) {
     if (!current()) return;
-    dialog.close();
+    if (!docked) dialog.close();
     bridge.locateEvidence(n);
   }
 
@@ -373,49 +1396,109 @@ export async function openKnowledge(initialize = false) {
     details.scrollTop = 0;
     const n = selected;
     if (!n) {
-      details.append(el('h3', '', tr('Learning progress', '学习进度')),
-        el('p', '', tr('An outline means unstudied. Learning fills half the star, review fills it completely. Record later mentions to increase its brightness.',
-          '空心表示未学习，学完半填，复习后填满。之后每次确认再次提及，星光增强一档，最多四档。')));
+      const emptyCard = el('div', 'kg-inspector-empty');
+      emptyCard.append(
+        brandMark(),
+        el('h3', '', tr('Constellation Guide', '星图使用说明')),
+        el('p', '', tr(
+          'An outline star means unstudied. Learning fills half the star, review fills it completely. Record later mentions to brighten its glow.',
+          '空心星表示未学习，标记学完后半亮，完成复习后全亮。之后每次记录再次提及，星辉递增一档（最多四档）。',
+        )),
+      );
+      details.append(emptyCard);
       return;
     }
-    details.append(el('small', '', types[n.origin]), el('h2', '', n.name),
-      el('p', '', stages[n.stage] + ' · ' + tr('Mentions ', '再次提及 ') + n.mentions));
-    const summary = el('div', 'kg-summary');
-    renderMdMathInto(summary, n.summary);
-    details.append(summary);
-    if (n.quote) details.append(el('blockquote', '', n.quote));
-    if (n.page) details.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
-    for (const hit of n.evidence || []) {
-      const row = el('div', 'kg-connection');
-      row.append(button(roleName(hit.role) + ' · p.' + hit.page, () => jump(hit), 'kg-source'),
-        el('small', '', hit.quote),
-        button(tr('Unpin source', '移除依据'), () => change('unpin', { ...hit, id: n.id }), 'kg-unpin'));
-      details.append(row);
+
+    const head = el('div', 'kg-card-head');
+    const badge = el('span', 'kg-origin-pill', types[n.origin] || n.origin);
+    badge.dataset.origin = n.origin;
+    head.append(badge, el('h2', '', n.name));
+    const stageMeta = el('p', 'kg-stage-meta', stages[n.stage] + ' · ' + tr('Mentions ', '再次提及 ') + n.mentions);
+    const barTrack = el('div', 'kg-stage-bar');
+    barTrack.dataset.stage = n.stage;
+    barTrack.append(el('span'), el('span'), el('span'));
+    head.append(stageMeta, barTrack);
+    details.append(head);
+
+    const actionRow = el('div', 'kg-card-actions');
+    actionRow.append(
+      button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '记录再次提及')][n.stage],
+        () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'),
+      button(tr('Find in book', '反查'), () => inspect(n), 'kg-lookup'),
+      button(tr('Edit', '编辑'), () => edit(n), 'kg-secondary-btn'),
+      button(tr('Remove', '移除'), e => {
+        e.target.replaceWith(button(tr('Confirm removal with links', '确认移除知识点及其连线'),
+          () => change('remove', { id: n.id }), 'kg-danger-btn'));
+      }, 'kg-danger-ghost'),
+    );
+    details.append(actionRow);
+
+    if (n.summary) {
+      const summary = el('div', 'kg-summary');
+      renderMdMathInto(summary, n.summary);
+      details.append(summary);
+    } else {
+      details.append(el('div', 'kg-summary'));
     }
-    details.append(button(tr('Find in book', '反查课本'), () => inspect(n), 'kg-lookup'));
-    details.append(button([tr('Mark learned', '标记学完'), tr('Finish review', '完成复习'), tr('Record mention', '记录再次提及')][n.stage],
-      () => change(['learn', 'review', 'mention'][n.stage], { id: n.id }), 'kg-progress'));
-    details.append(button(tr('Edit', '编辑'), () => edit(n)), button(tr('Remove', '移除'), e => {
-      e.target.replaceWith(button(tr('Confirm removal with links', '确认移除知识点及其连线'), () => change('remove', { id: n.id })));
-    }));
-    details.append(el('h3', '', tr('Connections', '关系')));
+
+    if (n.quote) {
+      const sourceCard = el('div', 'kg-quote-card');
+      sourceCard.append(el('blockquote', '', n.quote));
+      if (n.page) sourceCard.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+      details.append(sourceCard);
+    } else if (n.page) {
+      const pageRow = el('div', 'kg-page-row');
+      pageRow.append(button(tr('Open page ', '回到第 ') + n.page + tr('', ' 页'), () => jump(n), 'kg-jump'));
+      details.append(pageRow);
+    }
+
+    if (n.evidence?.length) {
+      details.append(el('h3', 'kg-sec-title', tr('Pinned evidence', '已存依据') + ` · ${n.evidence.length}`));
+      for (const hit of n.evidence) {
+        const row = el('div', 'kg-connection kg-evidence-row');
+        const top = el('div', 'kg-conn-top');
+        top.append(
+          button(roleName(hit.role) + ' · p.' + hit.page, () => jump(hit), 'kg-source'),
+          button('×', () => change('unpin', { ...hit, id: n.id }), 'kg-unpin kg-icon-x'),
+        );
+        top.lastChild.title = tr('Unpin source', '移除依据');
+        row.append(top, el('small', '', hit.quote));
+        details.append(row);
+      }
+    }
+
+    const relatedEdges = data.edges.filter(e => e.source === n.id || e.target === n.id);
+    details.append(el('h3', 'kg-sec-title', tr('Connections', '关联关系') + (relatedEdges.length ? ` · ${relatedEdges.length}` : '')));
     const names = new Map(data.nodes.map(it => [it.id, it.name]));
-    for (const edge of data.edges.filter(e => e.source === n.id || e.target === n.id)) {
+    for (const edge of relatedEdges) {
       const row = el('div', 'kg-connection');
       const other = edge.source === n.id ? edge.target : edge.source;
-      row.append(button(names.get(edge.source) + ' → ' + names.get(edge.target), () => follow(other), 'kg-follow'),
-        el('small', '', relations[edge.relation] + ' · ' + edge.weight + '/3 ' + edge.reason),
-        button(tr('Unlink', '移除关系'), () => change('unlink', edge)));
+      const top = el('div', 'kg-conn-top');
+      top.append(
+        button(names.get(edge.source) + ' → ' + names.get(edge.target), () => follow(other), 'kg-follow'),
+        button('×', () => change('unlink', edge), 'kg-icon-x'),
+      );
+      top.lastChild.title = tr('Unlink', '移除关系');
+      const meta = el('small', 'kg-conn-meta',
+        `${relations[edge.relation]} · ${weightDots(edge.weight)}${edge.reason ? ' · ' + edge.reason : ''}`);
+      row.append(top, meta);
       details.append(row);
     }
+
     names.delete(n.id);
     if (!names.size) return;
-    const form = el('form', 'kg-form');
-    field(form, tr('This concept is', '当前知识点与目标的关系'), 'relation', 'requires', relations);
+    const form = el('form', 'kg-form kg-link-form');
+    form.append(el('div', 'kg-link-form-head', tr('Add connection', '建立新关系')));
+    const pair = el('div', 'kg-form-grid');
+    field(pair, tr('Relation', '关系类型'), 'relation', 'requires', relations);
+    field(pair, tr('Strength', '强度'), 'weight', 2, { 1: tr('Weak', '弱'), 2: tr('Medium', '中'), 3: tr('Strong', '强') });
+    form.append(pair);
     field(form, tr('Target', '目标知识点'), 'target', names.keys().next().value, Object.fromEntries(names));
-    field(form, tr('Strength', '联系程度'), 'weight', 2, {1: tr('Weak', '弱'), 2: tr('Medium', '中'), 3: tr('Strong', '强')});
-    field(form, tr('Reason', '依据'), 'reason', '');
-    form.append(el('button', 'kg-link', tr('Save connection', '保存关系')));
+    const reasonInput = field(form, tr('Reason', '关系依据'), 'reason', '');
+    reasonInput.placeholder = tr('Optional note or proof…', '选填：推导或关联说明…');
+    const submitBtn = el('button', 'kg-link', tr('Save connection', '保存关系'));
+    submitBtn.type = 'submit';
+    form.append(submitBtn);
     form.onsubmit = e => {
       e.preventDefault();
       const values = Object.fromEntries(new FormData(form));

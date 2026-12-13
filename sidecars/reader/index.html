@@ -47,9 +47,6 @@
             <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
               <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
             </button>
-            <button id="btn-rotate" type="button" class="icon-btn" title="Rotate 90°" aria-label="Rotate 90°">
-              <svg class="ico" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-            </button>
           </div>
 
           <div class="tb-group tools-group">
@@ -62,6 +59,10 @@
             </button>
             <button id="btn-page-note" type="button" class="icon-btn" title="Add Page Note (N)" aria-label="Page note">
               <svg class="ico" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
+            </button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button id="btn-knowledge" type="button" class="icon-btn kg-entry-btn" title="Knowledge Map (K)" aria-label="Knowledge Map">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 2.5Q13.2 10.8 21.5 12Q13.2 13.2 12 21.5Q10.8 13.2 2.5 12Q10.8 10.8 12 2.5Z"/></svg>
             </button>
             <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
               <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -249,8 +250,10 @@
         </div>
 
         <div id="more-menu" class="floating menu more-menu hidden" role="menu">
-          <button type="button" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
           <button type="button" class="menu-item" data-act="knowledge" id="mi-knowledge">Knowledge map</button>
+          <button type="button" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
+          <div class="menu-sep"></div>
+          <button type="button" class="menu-item" data-act="rotate" id="mi-rotate">Rotate 90°</button>
           <button type="button" class="menu-item" data-act="night" id="mi-night">Dark Pages</button>
           <button type="button" class="menu-item" data-act="auto-hide" id="mi-autohide">Auto-hide Top Bar</button>
           <button type="button" class="menu-item" data-act="native-annots" id="mi-native">Show Native PDF Annotations</button>
@@ -261,7 +264,7 @@
           <button type="button" class="menu-item" data-act="reveal" id="mi-reveal">Show PDF in Finder</button>
           <button type="button" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
           <div class="menu-sep"></div>
-          <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Note · ⌘[/] Back/Fwd · ⌘F Find</div>
+          <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Note · K Map · ⌘F Find</div>
           <div class="menu-sep"></div>
           <button type="button" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v2.0.0 · Check for Updates</button>
         </div>
