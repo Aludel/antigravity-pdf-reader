@@ -9,7 +9,7 @@
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-PDF_READER_HOST=standalone .venv/bin/python server/mcp_server.py --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'
+PDF_READER_HOST=standalone PDF_READER_HOST_AGENT=openai .venv/bin/python server/mcp_server.py --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'
 ```
 
 ## 2. 连接 ChatGPT

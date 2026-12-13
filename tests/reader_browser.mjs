@@ -51,6 +51,7 @@ doc.save(sys.argv[1])
   await once(provider, 'listening');
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
     env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run'),
+      PDF_READER_HOST_AGENT: '', PDF_READER_HOST: 'claude-desktop',
       PDF_READER_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'local-test',
       OPENAI_BASE_URL: 'http://127.0.0.1:' + provider.address().port, PDF_READER_PYTHON: python },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -337,8 +338,25 @@ with pymupdf.open(sys.argv[1]) as doc:
   await taskAnchor.hover({ timeout: 5000 });
   assert.ok(await taskAnchor.getAttribute('title'), 'Pending annotation should expose its status on hover');
   assert.equal((await page.innerText('.pr-task-anchor')).trim(), '', 'On-page task beacon should render pure icon without text label');
-  assert.ok(await page.locator('.pr-task-bbox').count() >= 1, 'Active AI task with bbox should show breathing target highlight');
-  assert.equal(await page.locator('#ai-status-dot.agent-beacon.breathing svg').count(), 1, 'Top status pill should render matching agent SVG beacon');
+  for (const selector of ['.pr-task-anchor .agent-beacon', '#ai-status-dot']) {
+    const icon = page.locator(selector);
+    assert.equal(await icon.getAttribute('data-agent'), 'claude');
+    assert.equal(await icon.locator('svg.ab-svg-claude path').count() > 0, true);
+    assert.ok(await icon.evaluate(el => el.classList.contains('breathing')));
+  }
+  const bounds = await page.locator('.pr-task-bbox').evaluate(box => {
+    const task = window.__pdfReaderM1.state.activeTask;
+    const layer = box.parentElement.getBoundingClientRect();
+    const rect = box.getBoundingClientRect();
+    const [x, y, w, h] = task.anchor_bbox;
+    return {
+      page: Number(box.closest('.page').dataset.pageNumber), expectedPage: task.anchor_page,
+      actual: [rect.left - layer.left, rect.top - layer.top, rect.width, rect.height],
+      expected: [x * layer.width, y * layer.height, w * layer.width, h * layer.height],
+    };
+  });
+  assert.equal(bounds.page, bounds.expectedPage);
+  bounds.actual.forEach((v, i) => assert.ok(Math.abs(v - bounds.expected[i]) <= 1, JSON.stringify(bounds)));
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
   await page.click('#tray-clear-selected');

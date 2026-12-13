@@ -53,9 +53,6 @@ export function resolveAgentBrand(task = null, aiConfig = null) {
       task?.provider,
       task?.model,
       task?.recipient,
-      aiConfig?.provider,
-      aiConfig?.model,
-      aiConfig?.recipient,
     ]
     : [
       task?.agent,
