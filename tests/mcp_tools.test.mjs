@@ -161,6 +161,7 @@ test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and J
   assert.match(html, /id=["']split-resizer["']/, 'index.html must contain #split-resizer');
 
   const jsFiles = [
+    'sidecars/reader/modules/graph-ai.js',
     'sidecars/reader/main.mjs',
     'sidecars/reader/loader.js',
     'sidecars/reader/app.js',
