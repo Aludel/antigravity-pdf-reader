@@ -3118,6 +3118,41 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaises(self.db.PdfError):
             self.store.save_ocr_pages(doc["id"], old["fp"], "en-US", {1: {"text": "stale"}})
 
+    def test_audit_direct_graph_uses_confirmed_range_across_resume(self):
+        import pdf_index
+        doc = self.store.register_doc(str(_build_sample_pdf(self.root / "direct-range.pdf")))
+        params = {"doc": doc["id"], "fp": doc["fp"]}
+        rpc = self.store._dispatch_rpc
+        tokens = []
+        for page in (1, 2):
+            previous = rpc("book_index", dict(params, op="status"))["job"]
+            job = rpc("book_index", dict(params, op="start", first=page, last=page,
+                      token=previous.get("token"), next_page=previous.get("next_page")))["job"]
+            tokens.append(job["token"])
+            with patch.object(pdf_index, "_read_page", return_value=(f"Only page {page}", "text")):
+                rpc("book_index", dict(params, op="advance", token=job["token"], next_page=page))
+        for mode in ("direct", "host"):
+            for bounds in ({}, {"first": 2, "last": 2}):
+                for confirmation in ({}, {"index_token": None}, {"index_token": ""}, {"index_token": tokens[0]}):
+                    with self.subTest(mode=mode, bounds=bounds, confirmation=confirmation):
+                        with self.assertRaisesRegex(self.db.PdfError, "Refresh the index"):
+                            rpc("graph_run", dict(params, op="start", mode=mode, **bounds, **confirmation))
+        self.assertEqual(rpc("graph_run", dict(params, op="status")), {"phase": "idle"})
+        start = dict(params, op="start", mode="direct", first=2, last=2)
+        token = rpc("graph_run", dict(start, index_token=tokens[1]))["token"]
+        batch = rpc("graph_batch", {"token": token})
+        self.assertEqual([p["text"] for p in batch["pages"]], ["Only page 2"])
+        status = rpc("graph_run", dict(params, op="status"))
+        self.assertEqual(status["ranges"], [[2, 2]])
+        resumed = rpc("graph_run", dict(params, op="start", mode="direct", run=status["run"]))
+        self.assertEqual(rpc("graph_batch", resumed)["pages"], batch["pages"])
+        with self.assertRaisesRegex(self.db.PdfError, "expired"):
+            rpc("graph_batch", {"token": token})
+        status = rpc("graph_run", dict(params, op="status"))
+        rpc("graph_run", dict(params, op="discard", run=status["run"]))
+        host = rpc("graph_run", dict(params, op="start", mode="host", index_token=tokens[1]))
+        self.assertEqual([p["page"] for p in self.srv.pdf_graph_batch(host["token"])["pages"]], [1, 2])
+
     def test_host_graph_resume_review_accept_and_revoke(self):
         import pdf_graph
         import pdf_index
@@ -3131,7 +3166,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         job = rpc("book_index", dict(params, op="start", first=1, last=1))["job"]
         with patch.object(pdf_index, "_read_page", return_value=("Alpha is a vector. " + "x"*13000 + " Beta uses Alpha.", "text")):
             rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
-        token = run("start", mode="host")["token"]
+        token = run("start", mode="host", index_token=job["token"])["token"]
         batch = self.srv.pdf_graph_batch
         with self.assertRaisesRegex(self.db.PdfError, "channel"):
             pdf_graph.batch(token, mode="direct")
@@ -3168,7 +3203,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(run("status")["phase"], "idle")
         with self.assertRaises(self.db.PdfError):
             batch(resumed)
-        token = run("start", mode="host")["token"]
+        token = run("start", mode="host", index_token=job["token"])["token"]
         with patch.object(pdf_graph.time, "time", return_value=9999999999):
             with self.assertRaisesRegex(self.db.PdfError, "expired"):
                 batch(token)
@@ -3180,7 +3215,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             batch(token)
         self.assertEqual(run("discard", run=stale["run"])["phase"], "idle")
         # Forgetting a book clears any active graph_runs entry so re-registering starts clean.
-        token_forget = run("start", mode="host")["token"]
+        token_forget = run("start", mode="host", index_token=job["token"])["token"]
         self.assertEqual(batch(token_forget)["step"], 0)
         self.assertTrue(self.store.forget_doc(params["doc"]))
         with self.assertRaises(self.db.PdfError):
@@ -3227,7 +3262,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         st = rpc("book_index", {**params, "op": "status"})
         self.assertEqual((adv["indexed"], st["indexed"], st["total"], adv["job"]["status"]), (1, 1, 2, "done"))
         # Can start a graph run on the indexed subset (1/2 pages) without indexing page 2!
-        token = rpc("graph_run", {**params, "op": "start", "mode": "host", "first": 1, "last": 1})["token"]
+        token = rpc("graph_run", dict(params, op="start", mode="host", first=1, last=1,
+                                      index_token=st["job"]["token"]))["token"]
         batch = self.srv.pdf_graph_batch
         b0 = batch(token)
         self.assertEqual((b0["phase"], b0["total"], b0["scope_count"]), ("extract", 2, 1))
@@ -3287,6 +3323,25 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual([n["name"] for n in filt["nodes"]], ["Chain Rule"])
         self.assertEqual(len(filt["edges"]), 1)
         self.assertEqual(filt["edges"][0]["target_name"], "Gradient Descent")
+
+    def test_knowledge_delta_matches_one_card_with_its_own_ordered_evidence(self):
+        doc = self.store.register_doc(str(_build_sample_pdf(self.root / "delta.pdf")))
+
+        def change(revision, op, **data):
+            return self.store._dispatch_rpc("knowledge", dict(doc=doc["id"], fp=doc["fp"], revision=revision,
+                                                              op=op, delta=True, **data))
+
+        alpha = change(0, "add", name="Alpha", page=1)["selected"]
+        beta = change(1, "add", name="Beta", page=2)["selected"]
+        change(2, "pin", id=alpha, page=1, quote="First card", role="definition")
+        change(3, "pin", id=beta, page=2, quote="Second page", role="definition")
+        delta = change(4, "pin", id=beta, page=1, quote="First page", role="mention", bbox=[.1, .2, .3, .4])
+        full = change(5, "read")
+        self.assertEqual([n["id"] for n in full["nodes"]], [alpha, beta])
+        self.assertEqual(delta, {"ok": True, "revision": 5, "selected": beta, "changed_node": full["nodes"][1]})
+        evidence = delta["changed_node"]["evidence"]
+        self.assertEqual([row["quote"] for row in evidence], ["First page", "Second page"])
+        self.assertEqual(evidence[0]["bbox"], [.1, .2, .3, .4])
 
     def test_index_reviews_and_evidence_preserve_progress(self):
         doc = self.doc_a

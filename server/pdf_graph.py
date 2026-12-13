@@ -267,13 +267,34 @@ def _check(conn, scope, job):
         raise PdfError("PDF, index or OCR changed. Discard this preview and regenerate.")
 
 
+def _ranges(pages):
+    ranges = []
+    for page in pages:
+        if ranges and ranges[-1][1] + 1 == page:
+            ranges[-1][1] = page
+        else:
+            ranges.append([page, page])
+    return ranges
+
+
 def reader(doc, params):
     scope = (doc["id"], doc["fp"])
     op = params.get("op")
-    with contextlib.closing(pdf_store._open_rw()) as conn, pdf_index._transaction(conn, scope, write=True):
-        conn.execute("""CREATE TABLE IF NOT EXISTS graph_runs (
-            doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL, run TEXT UNIQUE,
-            digest TEXT UNIQUE, expires INTEGER, payload TEXT NOT NULL, PRIMARY KEY(doc_id,fp))""")
+    if op == "start":
+        signature = pdf_index._signature(doc["path"])
+        if pdf_store.fingerprint(doc["path"]) != doc["fp"]:
+            raise PdfError("PDF changed. Reopen the PDF.")
+    with contextlib.ExitStack() as stack:
+        conn = pdf_store._open_ro() if op == "status" else pdf_store._open_rw()
+        if not conn:
+            return {"phase": "idle"}
+        stack.callback(conn.close)
+        stack.enter_context(pdf_index._transaction(conn, scope, write=op != "status"))
+        if op == "status" and not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='graph_runs'").fetchone():
+            return {"phase": "idle"}
+        if op == "start" and signature != pdf_index._signature(doc["path"]):
+            raise PdfError("PDF changed. Reopen the PDF.")
         row = conn.execute("SELECT * FROM graph_runs WHERE doc_id=? AND fp=?", scope).fetchone()
         job = json.loads(row["payload"]) if row else None
         if op == "status":
@@ -285,6 +306,7 @@ def reader(doc, params):
                 run=row["run"],
                 page=min(job["cursor"][0], job["total"]),
                 scope_count=len(target_pages) if target_pages else job["total"],
+                ranges=_ranges(target_pages or list(range(1, job["total"] + 1))),
             )
             try:
                 _check(conn, scope, job)
@@ -312,12 +334,18 @@ def reader(doc, params):
                          (secrets.token_hex(16), _digest(token), expires, *scope))
         else:
             index = pdf_index._job(conn, scope)
+            if not index or index["status"] == "running":
+                raise PdfError("Finish indexing the PDF or selected range first.")
+            # New tasks must match the index shown at confirmation, even for all pages.
+            # Resumes above instead validate the original index and saved page selection.
+            index_token = params.get("index_token")
+            if not index_token or index_token != index["token"]:
+                raise PdfError(pdf_index.STALE)
             indexed_pages = [r[0] for r in conn.execute(
                 "SELECT page FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
                 (*scope, pdf_index.VERSION),
             )]
-            if (not index or index["status"] == "running" or not indexed_pages
-                    or pdf_store.fingerprint(doc["path"]) != scope[1]):
+            if not indexed_pages:
                 raise PdfError("Finish indexing the PDF or selected range first.")
             first_p = params.get("first")
             last_p = params.get("last")
