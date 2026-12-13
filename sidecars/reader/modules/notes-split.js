@@ -14,7 +14,7 @@
  * Markdown/KaTeX passes through `renderMdMathInto()`.
  */
 
-import { on } from './bus.js';
+import { emit, on } from './bus.js';
 import { M1State, setLang, tr } from './state.js';
 import { notesMyApi } from './api.js';
 import { renderMdMathInto } from './md-math.js';
@@ -661,6 +661,7 @@ export function openNotesSplit(tab = 'page') {
   stage.classList.add('notes-split-open');
   document.getElementById('btn-page-note')?.classList.add('active');
   applyWidthPct(NS.widthPct);
+  emit('layout:sidebars');
 
   switchTab(tab === 'book' ? 'book' : 'page');
 }
@@ -674,6 +675,7 @@ export function closeNotesSplit() {
   $('split-resizer')?.classList.add('hidden');
   $('stage')?.classList.remove('notes-split-open');
   document.getElementById('btn-page-note')?.classList.remove('active');
+  emit('layout:sidebars');
 }
 
 export function onItemsChanged() {

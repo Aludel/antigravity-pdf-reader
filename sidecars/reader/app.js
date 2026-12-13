@@ -2599,6 +2599,7 @@ let hoverOpenTimer = 0;
 let hoverCloseTimer = 0;
 let hoverPendingId = null;
 let popoverPointerInside = false;
+let popoverCaptureSeq = 0;
 
 function clearHoverTimers() {
   clearTimeout(hoverOpenTimer);
@@ -2619,6 +2620,7 @@ function isHoverExpandable(it) {
   if (!it || !Array.isArray(it.rects) || !it.rects.length) return false;
   if (it.kind === 'ai_note' || it.kind === 'area') return true;
   if (it.kind === 'qa') return Boolean(String(it.answer || it.question || '').trim());
+  if (it.source === 'pdf_native') return Boolean(String(it.comment || it.quote || '').trim());
   return Boolean(String(it.comment || '').trim());
 }
 
@@ -2712,9 +2714,11 @@ function openPopover(it, { focus = false, anchor = null, pinned = true } = {}) {
   pop.classList.toggle('is-hover', !S.popPinned);
 
   const img = $('pop-img');
+  const captureSeq = ++popoverCaptureSeq;
   if ((isAreaAnchor(it) || isQa || it.kind === 'ai_note') && it.image) {
+    img.removeAttribute('src');
     img.classList.remove('hidden');
-    loadCaptureThumb(img, it.image);
+    loadCaptureThumb(img, it.image, { isCurrent: () => popoverCaptureSeq === captureSeq && S.popId === it.id });
   } else {
     img.classList.add('hidden');
     img.removeAttribute('src');
@@ -2747,6 +2751,7 @@ function openPopover(it, { focus = false, anchor = null, pinned = true } = {}) {
 
 function closePopover(commit = true) {
   clearHoverTimers();
+  popoverCaptureSeq += 1;
   const id = S.popId;
   if (!id) return;
   const it = itemById(id) || S.popItem;
@@ -3216,12 +3221,14 @@ function openDrawer(tab = S.drawerTab, focusId = null) {
   S.drawerTab = tab;
   $('drawer').classList.remove('hidden');
   $('btn-drawer').classList.add('active');
+  window.__pdfReaderM1?.relayoutSidebars?.();
   renderDrawer(focusId);
 }
 
 function closeDrawer() {
   $('drawer').classList.add('hidden');
   $('btn-drawer').classList.remove('active');
+  window.__pdfReaderM1?.relayoutSidebars?.();
 }
 
 $('btn-drawer').addEventListener('click', () => (drawerOpen() ? closeDrawer() : openDrawer()));
@@ -3465,6 +3472,7 @@ function loadCaptureThumb(imgEl, relPath, { noCache = false, isCurrent = () => t
   if (!noCache) {
     const cached = captureUrlCache.get(relPath);
     if (cached) {
+      if (!isCurrent()) return;
       revokeThumbUrl(imgEl);
       imgEl.src = cached;
       return;

@@ -52,27 +52,45 @@ function renderLatex(tex, displayMode) {
 
 function renderInlineMarkdown(escapedLine, restorePlaceholders) {
   let s = escapedLine;
-  // Links [label](url)
+  const inlineSlots = [];
+  const stashInline = (html) => {
+    const idx = inlineSlots.length;
+    inlineSlots.push(html);
+    return `\u0001M1IL${idx}\u0001`;
+  };
+  const formatEmphasis = (text) => text
+    // Highlight ==text==
+    .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
+    // Bold **text** and __text__ (word-boundary safe for underscores)
+    .replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^\w])__([^\n]+?)__(?=[^\w]|$)/g, '$1<strong>$2</strong>')
+    // Italic *text* and _text_ (word-boundary safe so snake_case is preserved)
+    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>')
+    // Strikethrough ~~text~~
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  // Links [label](url): stash finished <a> tags before emphasis so underscores in href URLs stay intact
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
-    const href = safeUrl(url);
-    if (!href) return label;
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const href = safeUrl(url.replace(/&amp;/g, '&'));
+    const renderedLabel = formatEmphasis(label);
+    if (!href) return renderedLabel;
+    return stashInline(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${renderedLabel}</a>`);
   });
-  // Highlight ==text==
-  s = s.replace(/==([^=\n]+)==/g, '<mark>$1</mark>');
-  // Bold **text** and __text__ (word-boundary safe for underscores)
-  s = s.replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/(^|[^\w])__([^\n]+?)__(?=[^\w]|$)/g, '$1<strong>$2</strong>');
-  // Italic *text* and _text_ (word-boundary safe so snake_case is preserved)
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
-  s = s.replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>');
-  // Strikethrough ~~text~~
-  s = s.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  s = formatEmphasis(s);
+  s = s.replace(/\u0001M1IL(\d+)\u0001/g, (_, n) => inlineSlots[Number(n)] ?? '');
   return restorePlaceholders(s);
 }
 
-const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?(?:\s*\|\s*:?-{2,}:?)*\s*\|?\s*$/;
+const TABLE_SEP_RE = /^\s*\|?\s*:?-{1,}:?(?:\s*\|\s*:?-{1,}:?)*\s*\|?\s*$/;
 
+function isTableSeparator(line) {
+  const t = line.trim();
+  return t.includes('|') && TABLE_SEP_RE.test(t);
+}
+
+// Note: inline code (`...`) and math ($...$, \(...\), $$...$$, \[...\]) have already been
+// extracted into pipe-free placeholders before splitTableRow runs, so pipes inside math/code
+// (e.g. $|q|$, $a | b$, `x|y`) never split table cells while currency ($50 | $60) stays split.
 function splitTableRow(line) {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
@@ -163,7 +181,7 @@ export function renderMdMath(src) {
   // 7. Block-level Markdown rendering on escaped text
   const lines = escapeHtml(work).split('\n');
   const out = [];
-  const listStack = []; // [{ type: 'ul'|'ol', indent: number }]
+  const listStack = []; // [{ type: 'ul'|'ol', indent: number, liOpen: boolean }]
   let inQuote = false;
   let para = [];
 
@@ -176,6 +194,7 @@ export function renderMdMath(src) {
   const closeListsTo = (minDepth = 0) => {
     while (listStack.length > minDepth) {
       const top = listStack.pop();
+      if (top.liOpen) out.push('</li>');
       out.push(`</${top.type}>`);
     }
   };
@@ -231,7 +250,7 @@ export function renderMdMath(src) {
     closeQuote();
 
     // GFM Pipe Table (header + separator row + 0..N body rows)
-    if (isTableRow(rawLine) && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+    if (isTableRow(rawLine) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = splitTableRow(rawLine);
       const aligns = parseTableAlignments(lines[i + 1]);
       if (headers.length >= 1 && aligns.length >= 1) {
@@ -261,7 +280,7 @@ export function renderMdMath(src) {
       }
     }
 
-    // Nested unordered / ordered / task lists
+    // Nested unordered / ordered / task lists (child lists nest inside parent <li>)
     const lm = /^([ \t]*)(?:([-*+])|(\d+[.)]))\s+(.+)$/.exec(rawLine);
     if (lm) {
       flushPara();
@@ -271,15 +290,26 @@ export function renderMdMath(src) {
       while (listStack.length && indent < listStack[listStack.length - 1].indent) {
         closeListsTo(listStack.length - 1);
       }
-      if (!listStack.length || indent > listStack[listStack.length - 1].indent) {
+      if (!listStack.length) {
         out.push(`<${type}>`);
-        listStack.push({ type, indent });
+        listStack.push({ type, indent, liOpen: false });
+      } else if (indent > listStack[listStack.length - 1].indent) {
+        if (!listStack[listStack.length - 1].liOpen) {
+          out.push('<li>');
+          listStack[listStack.length - 1].liOpen = true;
+        }
+        out.push(`<${type}>`);
+        listStack.push({ type, indent, liOpen: false });
       } else if (listStack[listStack.length - 1].type !== type) {
         closeListsTo(listStack.length - 1);
         out.push(`<${type}>`);
-        listStack.push({ type, indent });
+        listStack.push({ type, indent, liOpen: false });
+      } else if (listStack[listStack.length - 1].liOpen) {
+        out.push('</li>');
+        listStack[listStack.length - 1].liOpen = false;
       }
-      out.push(`<li>${renderInlineMarkdown(itemContent, restore)}</li>`);
+      out.push(`<li>${renderInlineMarkdown(itemContent, restore)}`);
+      listStack[listStack.length - 1].liOpen = true;
       continue;
     }
 
