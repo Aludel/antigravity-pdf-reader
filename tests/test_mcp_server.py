@@ -2417,6 +2417,29 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         change(7, "remove", id=nid)
         self.assertEqual(reviews(), {})
 
+    def test_evidence_region_update_checks_live_ocr_before_commit(self):
+        doc = self.doc_a
+        def change(revision, op, **fields):
+            return self.store._dispatch_rpc("knowledge", {
+                "doc": doc["id"], "fp": doc["fp"], "revision": revision, "op": op, **fields})
+
+        nid = change(0, "add", name="Alpha", page=1)["selected"]
+        pin = {"id": nid, "page": 1, "quote": "Alpha", "role": "mention"}
+        old, moved = [.1, .2, .3, .4], [.2, .2, .3, .4]
+        change(1, "pin", **pin, bbox=old)
+        def recognize(text, box):
+            self.store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
+                1: {"text": text, "blocks": [{"text": text, "bbox": box}]}})
+
+        for text, box in [("Alpha", old), ("Beta", moved)]:
+            recognize(text, box)
+            with self.assertRaisesRegex(self.db.PdfError, "OCR changed"):
+                change(2, "pin", **pin, bbox=moved, ocr_block="Alpha")
+            self.assertEqual(change(2, "read")["nodes"][0]["evidence"][0]["bbox"], old)
+        recognize("Alpha", moved)
+        updated = change(2, "pin", **pin, bbox=moved, ocr_block="Alpha")
+        self.assertEqual(updated["nodes"][0]["evidence"][0]["bbox"], moved)
+
     def test_book_index_upgrades_32_without_replacing_cards(self):
         params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
         self.store._dispatch_rpc("knowledge", {**params, "op": "add", "name": "Alpha", "page": 1, "revision": 0})

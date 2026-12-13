@@ -40,6 +40,19 @@ def _mutate(conn, scope, data):
             raise PdfError("Unknown concept")
         key = (*scope, node, data["page"], quote)
         if op == "pin":
+            # The graph revision does not change when another window runs OCR.
+            # Compare the original block under the same write lock as the replacement.
+            saved = conn.execute("""SELECT bbox FROM knowledge_evidence
+                WHERE doc_id=? AND fp=? AND node_id=? AND page=? AND quote=?""", key).fetchone()
+            if saved and json.loads(saved["bbox"]) != data.get("bbox"):
+                ocr = pdf_db.read_ocr_page_ro(conn, scope[0], data["page"], scope[1])
+                text = data.get("ocr_block")
+                if not text or not data.get("bbox") or not any(
+                    isinstance(block, dict) and block.get("text") == text
+                    and (block.get("bbox") or block.get("rect")) == data["bbox"]
+                    for block in ocr["blocks"]
+                ):
+                    raise PdfError("OCR changed. Refresh and check the region again. OCR 已变化，请刷新后重新核对区域。")
             conn.execute("""INSERT OR REPLACE INTO knowledge_evidence(doc_id,fp,node_id,page,quote,bbox,role)
                 VALUES (?,?,?,?,?,?,?)""", (*key, json.dumps(data.get("bbox")), role))
         else:

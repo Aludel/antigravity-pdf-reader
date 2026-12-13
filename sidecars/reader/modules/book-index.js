@@ -118,9 +118,40 @@ function pageSources(row) {
   return parts;
 }
 
+// Check every saved excerpt, including weaker matches hidden by lookup's one-hit-per-page ranking.
+function checkEvidence(parts, pins, reviews, unreadable) {
+  const locations = new Map();
+  for (const part of parts) {
+    const { text } = part;
+    for (const sentence of statements(text)) {
+      const quote = sentence.slice(0, 500).trim();
+      if (!locations.has(quote)) locations.set(quote, []);
+      locations.get(quote).push(part);
+    }
+  }
+  for (const pin of pins) {
+    const matches = locations.get(pin.quote);
+    if (!matches) {
+      reviews.push({ pin, reason: unreadable ? 'unreadable' : 'missing' });
+      continue;
+    }
+    if (!pin.bbox) continue;
+    const regions = matches.filter(({ bbox }) => Array.isArray(bbox) && bbox.length === 4 &&
+      bbox.every(Number.isFinite) && bbox[2] > 0 && bbox[3] > 0);
+    if (regions.some(({ bbox }) => pin.bbox.every((v, i) => Math.abs(v - bbox[i]) < 0.001))) continue;
+    const distinct = new Map(regions.map(part => [part.bbox.join(','), part]));
+    reviews.push({ pin, reason: 'position', regions: [...distinct.values()] });
+  }
+}
+
 export async function collectIndex(state, node, fetchPages, active) {
   const hits = new Map();
   const empty = [], failed = [];
+  const reviews = [], pending = new Map();
+  for (const pin of node?.evidence || []) {
+    if (!pending.has(pin.page)) pending.set(pin.page, []);
+    pending.get(pin.page).push(pin);
+  }
   let first = 1, count = 0;
   while (first <= state.total && count < state.indexed && active()) {
     const rows = await fetchPages(first);
@@ -129,8 +160,13 @@ export async function collectIndex(state, node, fetchPages, active) {
     const sources = [];
     for (const row of rows) {
       const parts = pageSources(row);
-      if (row.status === 'failed' && !row.ocr.text?.trim()) failed.push(row.page);
+      const unreadable = row.status === 'failed' && !parts.some(part => part.text.trim());
+      if (unreadable) failed.push(row.page);
       else if (!parts.some(part => /\p{L}/u.test(part.text))) empty.push(row.page);
+      if (pending.has(row.page)) {
+        checkEvidence(parts, pending.get(row.page), reviews, unreadable);
+        pending.delete(row.page);
+      }
       sources.push(...parts);
     }
     for (const hit of node ? lookup(sources, node) : candidates(sources)) {
@@ -142,7 +178,10 @@ export async function collectIndex(state, node, fetchPages, active) {
   }
   const results = [...hits.values()];
   if (node) results.sort((a, b) => a.priority - b.priority || a.page - b.page);
-  return { results, empty, failed, count };
+  for (const pins of pending.values()) {
+    for (const pin of pins) reviews.push({ pin, reason: 'unindexed' });
+  }
+  return { results, empty, failed, count, reviews };
 }
 
 export async function inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button }) {
@@ -322,6 +361,32 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
       results.append(gaps);
     }
     if (node) {
+      if (report.reviews.length) {
+        const review = el('details', 'kg-evidence-review');
+        review.open = true;
+        review.append(el('summary', '', tr('Check saved evidence', '已保存依据待复核') + ' · ' + report.reviews.length));
+        const labels = {
+          unreadable: tr('Extraction failed · cannot verify', '提取失败，暂时无法核实'),
+          missing: tr('Excerpt not found in current text', '当前文字中未找到原摘录'),
+          position: tr('OCR region changed or unavailable', 'OCR 区域已变化或不可用'),
+          unindexed: tr('Page not indexed', '该页尚未索引'),
+        };
+        for (const { pin, reason, regions = [] } of report.reviews) {
+          const row = button('', () => jump({ page: pin.page }), 'kg-hit');
+          row.append(el('strong', '', 'p.' + pin.page + ' · ' + labels[reason]), el('span', '', pin.quote));
+          review.append(row);
+          for (const [i, region] of regions.entries()) {
+            const suffix = regions.length > 1 ? ' ' + (i + 1) : '';
+            const actions = el('div', 'kg-gap');
+            actions.append(button(tr('Preview', '查看区域') + suffix, () => jump(region)),
+              button(tr('Update region', '更新区域') + suffix, () => change('pin', {
+                ...pin, id: node.id, bbox: region.bbox, ocr_block: region.text,
+              }), 'kg-update-region'));
+            review.append(actions);
+          }
+        }
+        results.append(review);
+      }
       results.append(el('p', '', tr('Roles are estimates. Pin verified evidence.', '按名称和别名反查。核实后可保存为依据。')));
     }
     const existing = new Set(data.nodes.flatMap(n => [n.name, ...n.aliases.split(/[,，;；]/)]).map(normalize));
@@ -350,7 +415,8 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
       row.append(el('strong', '', label), el('span', '', hit.quote));
       wrap.append(row);
       if (node) {
-        if (!node.evidence?.some(e => e.page === hit.page && e.quote === hit.quote)) {
+        const saved = node.evidence?.find(e => e.page === hit.page && e.quote === hit.quote.trim());
+        if (!saved) {
           wrap.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
         }
       } else {
