@@ -1910,11 +1910,13 @@ def pdf_memory_write(
     page: Annotated[int, Field(description="Optional 1-based page anchor (0 = book-level)")] = 0,
     use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
     concepts: Annotated[list[str] | str | None, Field(description="Optional related concept names from the knowledge map")] = None,
-    idempotency_key: Annotated[str, Field(description="Optional unique key (1..128 chars from [A-Za-z0-9._:/-]) so retrying a lost response replays the prior result instead of appending duplicates")] = "",
+    idempotency_key: Annotated[str, Field(description="Unique key (1..128 chars from [A-Za-z0-9._:/-]). For safe retries supply it from the first call and reuse it with identical arguments. Without a key, a retry can create duplicates.")] = "",
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
 ):
     """Non-destructively initialize a PDF's book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`)
-    or append cross-session reflections and study context. Never overwrites user-edited `AGENTS.md` and never alters knowledge-map mastery stages."""
+    or append cross-session reflections and study context. Never overwrites user-edited `AGENTS.md` and never alters knowledge-map mastery stages.
+    Interrupted writes can roll forward on the next initialization or write. Retry only with the same idempotency key
+    and content. On a conflict, compare the draft at pdf_memory_read().last_conflict.path with the current files."""
     check_rate_limit()
     try:
         d = resolve_doc(doc)
