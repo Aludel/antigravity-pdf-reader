@@ -342,14 +342,14 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   // A rejected deletion followed by a failed refresh must leave the item
   // visible and tell the user that the displayed list may be out of date.
+  const failTrayList = route => route.fulfill({ json: { ok: false, error: 'List unavailable' } });
   await page.route('**/api/tray/remove', route => route.fulfill({
     json: { ok: false, error: 'The tray changed.' },
   }), { times: 1 });
-  await page.route('**/api/tray/list', route => route.fulfill({
-    json: { ok: false, error: 'List unavailable' },
-  }), { times: 1 });
+  await page.route('**/api/tray/list', failTrayList);
   await page.locator('.tray-rm').click();
   await page.locator('#toast:visible').filter({ hasText: /Tray refresh failed|托盘刷新失败/ }).waitFor();
+  await page.unroute('**/api/tray/list', failTrayList);
   assert.match(await page.innerText('#toast'), /The tray changed/);
   assert.equal(await page.locator('.tray-rm').count(), 1);
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.traySig), removeSig);
@@ -417,8 +417,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
     await page.click('#mi-lang');
   }
   const openMap = async () => {
-    await page.click('#btn-more');
-    await page.click('#mi-knowledge');
+    await page.click('#btn-knowledge');
     await page.waitForSelector('#knowledge-map[open]');
   };
   await openMap();

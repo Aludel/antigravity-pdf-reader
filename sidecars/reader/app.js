@@ -573,6 +573,12 @@ function applyI18n() {
   $('link-peek-cta').textContent = t.linkPeekCta;
   $('mi-initialize').textContent = S.lang === 'zh' ? 'PDF 初始化' : 'Initialize PDF';
   $('mi-knowledge').textContent = S.lang === 'zh' ? '知识导图与星图' : 'Knowledge map';
+  if ($('mi-rotate')) $('mi-rotate').textContent = S.lang === 'zh' ? '旋转 90°' : 'Rotate 90°';
+  if ($('btn-knowledge')) {
+    const kLabel = S.lang === 'zh' ? '知识导图 (K)' : 'Knowledge Map (K)';
+    $('btn-knowledge').title = kLabel;
+    $('btn-knowledge').setAttribute('aria-label', kLabel);
+  }
   $('mi-night').textContent = t.darkPages;
   $('mi-autohide').textContent = t.autoHideBar;
   $('mi-native').textContent = t.showNativeAnnots;
@@ -895,8 +901,8 @@ function syncResponsiveLayout() {
   stage.classList.toggle('wide', sw >= 680);
   stage.classList.toggle('split-vertical', sw < 720);
   const vw = viewerShell.clientWidth;
-  viewerShell.classList.toggle('compact', vw < 540);
-  viewerShell.classList.toggle('ultra-compact', vw < 380);
+  viewerShell.classList.toggle('compact', vw < 620);
+  viewerShell.classList.toggle('ultra-compact', vw < 400);
 }
 const layoutResizeObserver = new ResizeObserver(() => {
   syncResponsiveLayout();
@@ -2219,7 +2225,8 @@ $('btn-pen').addEventListener('click', togglePen);
 $('pen-close').addEventListener('click', () => setPen(false));
 $('btn-area').addEventListener('click', toggleAreaMode);
 $('btn-page-note').addEventListener('click', openPageNote);
-$('btn-rotate').addEventListener('click', rotatePages);
+$('btn-rotate')?.addEventListener('click', rotatePages);
+$('btn-knowledge')?.addEventListener('click', () => window.__pdfReaderM1?.openKnowledge?.());
 
 for (const b of document.querySelectorAll('.palette .swatch')) {
   b.addEventListener('click', () => {
@@ -2788,6 +2795,7 @@ $('more-menu').addEventListener('click', async (e) => {
   closeFloating();
   if (act === 'initialize') return window.__pdfReaderM1.openKnowledge(true);
   if (act === 'knowledge') return window.__pdfReaderM1.openKnowledge();
+  if (act === 'rotate') return rotatePages();
   if (act === 'night') {
     S.night = !S.night;
     document.body.classList.toggle('night-pages', S.night);
@@ -3739,7 +3747,7 @@ window.addEventListener('keydown', (e) => {
     if (closeTopmost()) stop();
     return;
   }
-  if (inField || mod || e.altKey || !S.pdf) return;
+  if (inField || mod || e.altKey || !S.pdf || document.querySelector('dialog[open]')) return;
   if (e.key === 'ArrowLeft') {
     stop();
     pdfViewer.previousPage();
@@ -3755,6 +3763,9 @@ window.addEventListener('keydown', (e) => {
   } else if (key === 'n') {
     stop();
     openPageNote();
+  } else if (key === 'k') {
+    stop();
+    window.__pdfReaderM1?.openKnowledge?.();
   }
 }, true);
 
