@@ -122,6 +122,18 @@ def reply(token, answer):
         return {"ok": True}
 
 
+def _renew_pending(owner, digest):
+    # The owner binds the destination as well as the viewer proof and edition.
+    # A poll that lost the race to reply/ack must not change either deadline.
+    with contextlib.closing(pdf_store._open_rw()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = int(time.time())
+        renewed = conn.execute("""UPDATE reader_chat_turns SET lease=MIN(expires, MAX(lease, ?))
+            WHERE digest=? AND owner=? AND receipt IS NULL AND lease>?""",
+            (now + LEASE, digest, owner, now))
+        return bool(renewed.rowcount)
+
+
 def _status(owner, token):
     digest = _digest(token)
     conn = pdf_store._open_ro()
@@ -132,6 +144,14 @@ def _status(owner, token):
         row = _turn(conn, digest, now)
         if row["owner"] != owner:
             raise PdfError(_UNAVAILABLE)
+        # Most polls need neither the writer lock nor a PDF hash.
+        due = row["lease"] < row["expires"] and row["lease"] - now <= LEASE - 20
+        if row["receipt"] is None and due and not _renew_pending(owner, digest):
+            # A reply may already be waiting. Re-read after releasing the writer
+            # instead of closing the turn or running a slow hash under the lock.
+            row = _turn(conn, digest, int(time.time()))
+            if row["owner"] != owner or row["receipt"] is None:
+                raise _Closed(_UNAVAILABLE)
         if row["receipt"] is not None:
             packet = row["ciphertext"]
             if packet is None:
@@ -147,18 +167,6 @@ def _status(owner, token):
             if _turn(conn, digest, int(time.time()))["ciphertext"] != packet:
                 raise _Closed(_UNAVAILABLE)
             return {"ok": True, "status": "ready", "answer": answer}
-        # Most polls need neither the writer lock nor a PDF hash. Only a
-        # viewer with its original proof can extend a live turn, not the Agent.
-        if row["lease"] == row["expires"] or row["lease"] - now > LEASE - 20:
-            return {"ok": True, "status": "pending"}
-
-    with contextlib.closing(pdf_store._open_rw()) as conn, conn:
-        conn.execute("BEGIN IMMEDIATE")
-        now = int(time.time())
-        renewed = conn.execute("""UPDATE reader_chat_turns SET lease=MIN(expires, ?)
-            WHERE digest=? AND owner=? AND lease>?""", (now + LEASE, digest, owner, now))
-        if not renewed.rowcount:
-            raise _Closed(_UNAVAILABLE)
     return {"ok": True, "status": "pending"}
 
 

@@ -58,6 +58,24 @@ async def run():
 asyncio.run(run())
 `], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: mcp.stdout });
+  const checkInstruction = (text, question, excerptKey) => {
+    // Inspect the JSON payload without including the reply token in diagnostics.
+    const parts = text.split('\n');
+    let data;
+    try { data = JSON.parse(parts.pop()); } catch { assert.fail('Expected a JSON question payload'); }
+    const guidance = parts.join('\n');
+    assert.equal(data.question, question);
+    if (excerptKey) {
+      assert.ok(data[excerptKey]);
+      assert.ok(guidance.includes('Use the reviewed excerpt below as the only PDF evidence.'));
+    } else {
+      assert.deepEqual(data, { question });
+      assert.ok(guidance.includes('Question only: no PDF excerpt is attached.'));
+    }
+    assert.ok(guidance.includes('ask the reader to select or attach the relevant text'));
+    assert.ok(guidance.includes('Do not call pdf_current'));
+    return data;
+  };
   const reply = async (text, answer, expected = 'accepted') => {
     const token = text.match(/rc_[0-9a-f]{64}/)?.[0];
     assert.ok(token, 'host received a scoped reply turn');
@@ -172,7 +190,8 @@ asyncio.run(run())
     const view = document.getElementById('viewer-shell').getBoundingClientRect();
     return box.left >= view.left && box.right <= view.right && box.top >= view.top && box.bottom <= view.bottom;
   });
-  await anchored.locator('#reader-chat-question').fill('Explain the selected phrase');
+  const selectedQuestion = 'Explain the selected phrase';
+  await anchored.locator('#reader-chat-question').fill(selectedQuestion);
   await anchored.locator('#reader-chat-question').press('Enter');
   assert.match(await anchored.locator('#reader-chat-preview').textContent(), /Selected text.*\nGradient descent/);
   assert.doesNotMatch(await anchored.locator('#reader-chat-preview').textContent(), /Step size|Minimize the loss/);
@@ -182,7 +201,8 @@ asyncio.run(run())
   assert.equal(await anchored.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'reader-chat-breathe');
   const selectedInstruction = await anchored.evaluate(() => window.agentMessages.at(-1));
   assert.equal(selectedInstruction.id, 'independent-agent');
-  assert.match(selectedInstruction.text, /"selected_excerpt":"Gradient descent"/);
+  const selected = checkInstruction(selectedInstruction.text, selectedQuestion, 'selected_excerpt');
+  assert.equal(selected.selected_excerpt, 'Gradient descent');
   assert.doesNotMatch(selectedInstruction.text, /Step size|Minimize the loss/);
   await anchored.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await anchored.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'none');
@@ -203,6 +223,27 @@ asyncio.run(run())
   const rightBox = await pinned.boundingBox();
   assert.ok(rightBox.x + rightBox.width < rightText.x, 'pane opens on left of the right selection');
   assert.equal(await anchored.locator('#reader-chat-log').isVisible(), false, 'previous answer stays out of the compact new-selection composer');
+  // Cancel a fresh selection after an earlier answer, then retry both with
+  // and without its excerpt. Neither retry belongs to the previous passage.
+  const nextQuestion = 'Explain this paragraph.';
+  const nextInput = anchored.locator('#reader-chat-question');
+  await nextInput.fill(nextQuestion);
+  for (const n of [2, 3, 4]) {
+    const detached = n === 4;
+    if (detached) await anchored.locator('#reader-chat-page').click();
+    assert.equal(await nextInput.inputValue(), nextQuestion);
+    await nextInput.press('Enter');
+    if (detached) assert.match(await anchored.locator('#handoff-title').textContent(), /No PDF text attached/);
+    await anchored.locator('#handoff-confirm').click();
+    await anchored.waitForFunction(count => window.agentMessages.length === count, n);
+    const text = await anchored.evaluate(() => window.agentMessages.at(-1).text);
+    const data = checkInstruction(text, nextQuestion, detached ? undefined : 'selected_excerpt');
+    if (!detached) assert.equal(data.selected_excerpt, 'Right-hand text');
+    assert.ok(text.includes('Use this message only. Do not use previous turns.'));
+    if (!detached) await anchored.locator('#reader-chat-stop').click();
+    else await reply(text, 'Please select the passage or attach its text.');
+  }
+  await anchored.locator('.reader-chat-answer').nth(1).waitFor();
   await anchored.close();
   requests.length = 0;
 
@@ -277,7 +318,8 @@ asyncio.run(run())
   const first = await submit('Explain the learning rate.', 1);
   assert.equal(await page.evaluate(() => window.messages[0].id), 'host-reader');
   assert.ok(!/Gradient descent|Optimization notes|Unshared annotation|Minimize the loss/.test(first));
-  assert.ok(first.includes('Explain the learning rate.'));
+  checkInstruction(first, 'Explain the learning rate.');
+  assert.ok(first.includes('Use this message only. Do not use previous turns.'));
   assert.ok(!JSON.stringify(requests).includes('learning rate'), 'no question sent to local slot storage');
   assert.equal(await page.locator('.reader-chat-answer').count(), 0);
   await page.locator('#reader-chat-collapse').click();
@@ -314,7 +356,9 @@ asyncio.run(run())
   await page.locator('#handoff-confirm').click();
   await page.waitForFunction(() => window.messages.length === 2);
   const second = await page.evaluate(() => window.messages[1].text);
-  assert.ok(second.includes('Gradient descent'));
+  const withPage = checkInstruction(second, 'What happens if it is too large?', 'page_excerpt');
+  assert.match(withPage.page_excerpt, /Gradient descent/);
+  assert.ok(second.includes('For a clear follow-up, use the last in-page answer here only to clarify meaning, never as PDF evidence.'));
   assert.ok(!/Unshared annotation|Explain the learning rate|Optimization notes/.test(second));
   await page.evaluate(() => {
     const fetch = window.sidecar.fetch;

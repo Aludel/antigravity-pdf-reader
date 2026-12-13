@@ -1,6 +1,6 @@
 # PDF Reader for ChatGPT
 
-这是给个人电脑使用的私有 MCP 连接器。阅读器留在本机，ChatGPT 通过 OpenAI Secure MCP Tunnel 调用四个受限工具（当前源码版）。需要有权添加自定义 MCP 服务器的 ChatGPT 工作区、关联的 Platform 隧道和运行密钥。请只将隧道关联到自己信任的工作区。隧道提供传输，持有有效指令且能调用工具的人可以访问对应内容。不要让多人共用此配置。
+这是给个人电脑使用的私有 MCP 连接器。阅读器留在本机，ChatGPT 通过 OpenAI Secure MCP Tunnel 调用三个受限工具。需要有权添加自定义 MCP 服务器的 ChatGPT 工作区、关联的 Platform 隧道和运行密钥。请只将隧道关联到自己信任的工作区。隧道提供传输，持有有效指令且能调用工具的人可以访问对应内容。不要让多人共用此配置。
 
 ## 1. 启动本地阅读器
 
@@ -25,22 +25,23 @@ tunnel-client run --profile pdf-reader
 
 已安装此分支的 Python 包时也可把 MCP 命令设为 `pdf-reader-chatgpt` 的绝对路径。仅使用专用入口，避免把通用服务器或阅读器 HTTP 端口对外开放。
 
-按 [ChatGPT 接入指南](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt/) 进入 Plugins → Add custom MCP server → Tunnel，选择上面的隧道。专用入口无独立 OAuth，使用阅读器签发的任务凭据。核对工具仅有以下四项，再创建插件并在新对话中启用。没有 Tunnel 选项时先检查工作区权限和隧道关联。
+按 [ChatGPT 接入指南](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt/) 进入 Plugins → Add custom MCP server → Tunnel，选择上面的隧道。专用入口无独立 OAuth，使用阅读器签发的任务凭据。核对工具仅有 `pdf_current`、`pdf_add_note`、`pdf_graph_batch` 三项，再创建插件并在新对话中启用。没有 Tunnel 选项时先检查工作区权限和隧道关联。
 
 ## 3. 从阅读器发起
+
+私有连接器不提供 `pdf_chat_reply`。请用「＋ 加入对话」分享选文或截图，在 ChatGPT 中查看回答。回答不会自动出现在 PDF 的页内对话框中。
 
 | 目标 | 本机操作 | ChatGPT 工具 |
 | --- | --- | --- |
 | 比较截图、解释选文 | 选文或框图后点“＋ 加入对话”，勾选材料，填写问题，点击“复制提问指令”，粘贴到已连接的对话 | pdf_current 读取冻结的勾选内容，最多 8 张 PNG。只在聊天回答 |
-| 页内对话 | 点击右下角「对话」，输入问题，可选附本页文字，核对后复制指令至同一 ChatGPT 对话 | pdf_chat_reply 返回一次回答，不写笔记。持有指令且能调用工具的人可在 15 分钟内回答，无法验证答复者身份 |
 | 保存答案 | 选文或框图后点“提问并批注”，核对预览，点击“复制批注指令”并粘贴到对话 | pdf_current 读取任务，pdf_add_note 按原锚点回写一次。在阅读器导出带批注副本 |
 | 按范围建图 | 先索引所需页面，按需 OCR，选择“Agent 生成知识图谱”并复制 Agent 指令 | pdf_graph_batch 分批读取正文和缓存 OCR，提交候选。在阅读器刷新进度、审核、保存 |
 | 连线建议或自测 | 「Agent → 让 Agent 推荐连线」或卡片「更多 → Agent 自测」，核对后复制指令 | pdf_graph_batch 仅获取本次单卡任务，暂存建议。自测令牌仅在授权有效时可读取作答内容，须在阅读器确认进度 |
 
 材料经工具返回给 ChatGPT，输入框不会预先显示图片缩略图。截图过大时可让 ChatGPT 先用 include_capture=false 读取清单，再按 image_index 从 1 开始逐张读取。单张超限需重新框选。扫描页可直接截图提问，建图需要可读文本。
 
-单卡与页内对话指令有效期最多 15 分钟，建图等指令默认有效 24 小时，请勿转发。清空托盘不会撤销已生成的快照。批注可取消，建图可丢弃或续做换令牌。停止 tunnel-client 可断开连接，已进入聊天的内容仍受 ChatGPT 数据设置管理。无需在阅读器中配置直连模型密钥。
+单卡指令有效期最多 15 分钟，建图等指令默认有效 24 小时，请勿转发。清空托盘不会撤销已生成的快照。批注可取消，建图可丢弃或续做换令牌。停止 tunnel-client 可断开连接，已进入聊天的内容仍受 ChatGPT 数据设置管理。无需在阅读器中配置直连模型密钥。
 
 ## English quick guide
 
-Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify only the four tools above are listed (current source). In-page chat instructions include the question and any reviewed excerpt; `pdf_chat_reply` accepts one answer within 15 minutes. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions contain only the token; the answer is available to the host through the authorized tool call until revocation or expiry. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.
+Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify that only `pdf_current`, `pdf_add_note` and `pdf_graph_batch` are listed. Use **Add to chat** for selections and crops. The private connector does not expose `pdf_chat_reply`; chat answers stay in ChatGPT. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions contain only the token; the answer is available to the host through the authorized tool call until revocation or expiry. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Open a collapsible chat over the PDF. Share a question and optionally a reviewed page excerpt with your host Agent. The new `pdf_chat_reply` tool can return a single answer without creating annotations or modifying the source PDF.
+- Open a collapsible chat over the PDF. Share a question and optionally a reviewed page excerpt with your host Agent. The full MCP server’s new `pdf_chat_reply` tool (not available on the private ChatGPT connector) can return a single answer without creating annotations or modifying the source PDF.
 
 - Added resumable AI graph generation with local evidence checks, cross-section review and reader confirmation. The fifteenth MCP tool, `pdf_graph_batch`, stages suggestions for a reader-authorized book token. Direct generation is optional.
 - Export a PDF copy with selectable annotations and optional book notes as an appendix and embedded Markdown. Optional printable annotation summaries and knowledge cards link back to the source pages. Default destinations preserve earlier copies.

@@ -252,7 +252,11 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
   assert.match(initSkill, /pdf_graph_batch/);
   assert.match(initSkill, /review/i);
   const agentRules = readFileSync(join(ROOT, 'rules', 'AGENTS.md'), 'utf-8');
-  assert.match(agentRules, /snapshot\.\n\nOnly when no snapshot was requested/);
+  const inline = skillA.split('## In-page conversation requests\n\n')[1].split('\n\n## Snapshot requests')[0];
+  assert.ok(agentRules.startsWith(inline + '\n\n'), 'packaged skill and host rules must agree on in-page context');
+  assert.match(inline, /missing or insufficient.*ask the reader to select or attach/i);
+  assert.match(inline, /do not call `pdf_current`/i);
+  assert.match(agentRules, /snapshot\.\n\nOnly when no snapshot was requested and the user's question .*call `pdf_current\(\)` on `pdf_reader_mcp` first/);
   assert.match(agentRules, /pdf-init/);
 });
 
