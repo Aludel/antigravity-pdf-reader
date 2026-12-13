@@ -1815,22 +1815,23 @@ class TestMcpEndToEnd(unittest.TestCase):
                 self.srv.pdf_memory_write(target="log", title="Should fail", content="Must not wipe", doc=evil_doc_id)
         self.assertEqual(log_path.read_text("utf-8"), log_before)
 
-        # 8. Failed session card write rolls back STUDY_LOG.md and metadata; failed STATUS.md logs non-fatally.
-        real_write_atomic = self.store.write_text_atomic
-        log_before_rollback = log_path.read_text("utf-8")
+        # 8. A failed card publication must not append a pointer or advance the counter.
+        real_create = self.store.create_markdown
+        log_before_card = log_path.read_text("utf-8")
         entries_before = self.srv.pdf_memory_read(doc=evil_doc_id)["log_entries"]
 
-        def fail_on_session_card(path: Path, text: str) -> None:
+        def fail_on_session_card(path: Path, text: str) -> bool:
             if path.parent.name == "sessions":
                 raise OSError("Simulated disk full")
-            real_write_atomic(path, text)
+            return real_create(path, text)
 
-        with patch.object(self.store, "write_text_atomic", side_effect=fail_on_session_card):
+        with patch.object(self.store, "create_markdown", side_effect=fail_on_session_card):
             with self.assertRaises(self.srv.PdfError):
                 self.srv.pdf_memory_write(
-                    target="session", title="Atomic rollback", content="Should roll back", idempotency_key="sess-rb-1", doc=evil_doc_id
+                    target="session", title="Card unavailable", content="No dangling pointer", idempotency_key="sess-rb-1", doc=evil_doc_id
                 )
-        self.assertEqual(log_path.read_text("utf-8"), log_before_rollback)
+        self.assertEqual(log_path.read_text("utf-8"), log_before_card)
+        self.assertEqual(list(sessions_path.iterdir()), [])
         self.assertEqual(self.srv.pdf_memory_read(doc=evil_doc_id)["log_entries"], entries_before)
 
         # Crash recovery: simulate an interrupted process leaving a staged `pending` session journal in meta.json.
@@ -1855,7 +1856,7 @@ class TestMcpEndToEnd(unittest.TestCase):
             "target": "session",
             "candidate_name": crash_card_name,
             "session_doc": "# Crash Recovery Card\n\nRecovered body.\n",
-            "updated_log": log_before_rollback.rstrip() + "\n\n<!-- pdf-reader:entry id=deadbeef1234 at=2026-12-13 14:20 -->\n## 2026-12-13 14:20 · [session] Crash Recovery Card\n\nRecovered.\n",
+            "updated_log": log_before_card.rstrip() + "\n\n<!-- pdf-reader:entry id=deadbeef1234 at=2026-12-13 14:20 -->\n## 2026-12-13 14:20 · [session] Crash Recovery Card\n\nRecovered.\n",
             "next_log_entries": entries_before + 1,
             "next_last_log_at": "2026-12-13 14:20",
             "idem_key": "crash-key-1",
@@ -3736,40 +3737,254 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
             proc.terminate()
             proc.wait(timeout=5)
 
-    def test_audit_recovery_preserves_external_brief_and_deduplicates_cards(self):
+    def _book_workspace(self):
         import pdf_project as project
+
         doc = self.doc_a
-        project.ensure_book_project(doc)
+        self.srv.pdf_memory_write(doc=doc["id"], target="init")
         folder = project.project_dir_for(doc)
-        brief = folder / "BOOK_BRIEF.md"
-        brief.write_text("external edit")
         meta = project._meta_file_for_slug(project.book_slug(doc))
+        return project, folder, meta
+
+    def test_audit_recovery_preserves_external_brief_and_deduplicates_cards(self):
+        project, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        brief = folder / "BOOK_BRIEF.md"
+        data = json.loads(meta.read_text("utf-8"))
+        data["pending"] = {"target": "brief", "updated_brief": "older draft"}
+        self.store.write_json_atomic(meta, data)
+        brief.write_text("external edit", "utf-8")
         with self.assertRaises(self.store.PdfError):
-            project._recover_pending_tx(folder, meta, {"pending": {"target": "brief", "updated_brief": "older draft"}})
-        self.assertEqual(brief.read_text(), "external edit")
+            self.srv.pdf_memory_write(doc=doc_id, target="init")
+        self.assertEqual(brief.read_text("utf-8"), "external edit")
+        self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+        conflict = self.srv.pdf_memory_read(doc=doc_id)["last_conflict"]
+        self.assertEqual(json.loads(Path(conflict["path"]).read_text("utf-8"))["updated_brief"], "older draft")
+
         real = self.store.write_json_atomic
+
         def fail_final(path, data):
             if path == meta and data.get("log_entries") and "pending" not in data:
                 raise OSError("interrupted metadata commit")
             return real(path, data)
-        fields = dict(target="session", title="audit", content="saved once", idempotency_key="audit-session")
+
+        fields = dict(doc=doc_id, target="session", title="audit", content="saved once", idempotency_key="audit-session")
         with patch.object(self.store, "write_json_atomic", side_effect=fail_final):
-            with self.assertRaises(OSError):
-                project.write_project_memory(doc, **fields)
-        self.assertTrue(project.write_project_memory(doc, **fields)["replayed"])
-        self.assertEqual(len(list((folder / "sessions").glob("*.md"))), 1)
+            with self.assertRaisesRegex(self.store.PdfError, "interrupted metadata commit"):
+                self.srv.pdf_memory_write(**fields)
+        pending = json.loads(meta.read_text("utf-8"))["pending"]
+        self.assertIn("saved once", pending["session_doc"])
         log = folder / "STUDY_LOG.md"
-        self.assertEqual(log.read_text().count("Saved full session note"), 1)
+        after_save = log.read_bytes() + "Later editor text.\n".encode()
+        log.write_bytes(after_save)
+        self.assertTrue(self.srv.pdf_memory_write(**fields)["replayed"])
+        cards = list((folder / "sessions").glob("*.md"))
+        self.assertEqual([p.name for p in cards], [pending["candidate_name"]])
+        self.assertEqual(cards[0].read_text("utf-8"), pending["session_doc"])
+        self.assertEqual(log.read_bytes(), after_save)
+        self.assertEqual(log.read_text("utf-8").count("Saved full session note"), 1)
+        self.assertEqual(self.srv.pdf_memory_read(doc=doc_id)["log_entries"], 1)
         delta = project._log_delta(log, "中文")
         with log.open("ab") as f:
             f.write(delta["append"].encode()[:2])
         project._apply_log_delta(log, delta)
         project._apply_log_delta(log, delta)
-        self.assertTrue(log.read_text().endswith("中文"))
-        log.write_text("external edit")
+        self.assertEqual(log.read_bytes(), after_save + delta["append"].encode())
+        self.assertEqual(log.read_text("utf-8").count(delta["append"]), 1)
+        log.write_text("external edit", "utf-8")
         with self.assertRaises(self.store.PdfError):
             project._apply_log_delta(log, delta)
-        self.assertEqual(log.read_text(), "external edit")
+        self.assertEqual(log.read_text("utf-8"), "external edit")
+
+    def test_book_recovery_legacy_brief_and_empty_log(self):
+        project, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        brief = folder / "BOOK_BRIEF.md"
+        log = folder / "STUDY_LOG.md"
+
+        def recover(pending):
+            data = json.loads(meta.read_text("utf-8"))
+            data["pending"] = pending
+            self.store.write_json_atomic(meta, data)
+            if pending.get("result"):
+                # Explicit ordering even on filesystems with coarse timestamps.
+                os.utime(meta, (meta.stat().st_atime, brief.stat().st_ctime + 5))
+            self.srv.pdf_memory_write(doc=doc_id, target="init")
+            self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+
+        updated = project._upsert_brief_section(brief.read_text("utf-8"), "Plan", "Read this", "2026-12-13 17:00")
+        recover({"target": "brief", "updated_brief": updated})
+        self.assertEqual(brief.read_text("utf-8"), updated)
+        extended = project._upsert_brief_section(updated, "Next", "Read more", "2026-12-13 17:01")
+        recover({"target": "brief", "updated_brief": extended})
+        self.assertEqual(brief.read_text("utf-8"), extended)
+        revised = project._upsert_brief_section(extended, "Plan", "Revised plan", "2026-12-13 17:02")
+        recover({"target": "brief", "updated_brief": revised, "result": {"title": "Plan"}})
+        self.assertEqual(brief.read_text("utf-8"), revised)
+        backup, = (folder / "Recovery").glob("*.json")
+        self.assertEqual(json.loads(backup.read_text("utf-8"))["previous_brief"], extended)
+
+        data = json.loads(meta.read_text("utf-8"))
+        data["pending"] = {"target": "brief", "updated_brief": extended, "result": {"title": "Plan"}}
+        self.store.write_json_atomic(meta, data)
+        edited = revised.replace("Revised plan", "User revision")
+        brief.write_text(edited, "utf-8")
+        with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+            self.srv.pdf_memory_write(doc=doc_id, target="init")
+        self.assertEqual(brief.read_text("utf-8"), edited)
+        log.write_bytes(b"")
+        entry = "<!-- pdf-reader:entry id=abc123 at=2026-12-13 17:01 -->\n## First entry\n\nBody\n"
+        recover({"target": "log", "updated_log": entry, "next_log_entries": 1})
+        self.assertEqual(log.read_text("utf-8"), entry)
+        log.write_text(entry + "External tail\n", "utf-8")
+        recover({"target": "log", "updated_log": entry, "next_log_entries": 1})
+        self.assertEqual(log.read_text("utf-8"), entry + "External tail\n")
+        self.assertEqual(self.srv.pdf_memory_read(doc=doc_id)["log_entries"], 1)
+
+    def test_book_recovery_conflicting_log_keeps_draft_without_publishing_card(self):
+        _, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        fields = dict(doc=doc_id, target="session", title="Notes", content="Saved draft", idempotency_key="draft-1")
+        with patch.object(self.store, "create_markdown", side_effect=OSError("interrupted card")):
+            with self.assertRaisesRegex(self.store.PdfError, "interrupted card"):
+                self.srv.pdf_memory_write(**fields)
+        staged = json.loads(meta.read_text("utf-8"))["pending"]
+        log = folder / "STUDY_LOG.md"
+        log.write_text("editor's replacement", "utf-8")
+        with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+            self.srv.pdf_memory_write(**fields)
+        self.assertEqual(list((folder / "sessions").iterdir()), [])
+        self.assertEqual(log.read_text("utf-8"), "editor's replacement")
+        self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+        memory = self.srv.pdf_memory_read(doc=doc_id)
+        self.assertEqual(memory["log_entries"], 0)
+        archived = json.loads(Path(memory["last_conflict"]["path"]).read_text("utf-8"))
+        self.assertEqual(archived["session_doc"], staged["session_doc"])
+        self.assertEqual(archived["delta"], staged["delta"])
+        with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+            self.srv.pdf_memory_write(**fields)
+        self.assertEqual(list((folder / "sessions").iterdir()), [])
+        result = self.srv.pdf_memory_write(doc=doc_id, target="log", title="Next", content="New study")
+        self.assertEqual(result["log_entries"], 1)
+        self.assertTrue(log.read_text("utf-8").startswith("editor's replacement"))
+        self.assertIn("New study", log.read_text("utf-8"))
+        self.assertNotIn("Saved draft", log.read_text("utf-8"))
+
+    def test_book_recovery_no_clobber_session_and_hard_linked_log(self):
+        _, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        log = folder / "STUDY_LOG.md"
+        other = self.root / "second-copy.md"
+        os.link(log, other)
+        original = other.read_bytes()
+        self.srv.pdf_memory_write(doc=doc_id, target="log", title="Local", content="Only this book")
+        self.assertEqual(other.read_bytes(), original)
+        self.assertFalse(other.samefile(log))
+        self.assertIn("Only this book", log.read_text("utf-8"))
+
+        before = log.read_bytes()
+        link = os.link
+
+        def editor_creates_card(src, dst, *args, **kwargs):
+            if Path(dst).parent == folder / "sessions":
+                Path(dst).write_text("Independent card", "utf-8")
+            return link(src, dst, *args, **kwargs)
+
+        with patch.object(os, "link", side_effect=editor_creates_card):
+            with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+                self.srv.pdf_memory_write(doc=doc_id, target="session", title="Simultaneous", content="My card")
+        self.assertEqual(log.read_bytes(), before)
+        cards = list((folder / "sessions").glob("*.md"))
+        self.assertEqual([c.read_text("utf-8") for c in cards], ["Independent card"])
+        self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+        self.assertIn("My card", Path(self.srv.pdf_memory_read(doc=doc_id)["last_conflict"]["path"]).read_text("utf-8"))
+        self.assertTrue(self.srv.pdf_memory_write(doc=doc_id, target="init")["ok"])
+
+    def test_book_recovery_rechecks_edit_at_publication(self):
+        project, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        exchange = project._replace_with_backup
+        for target, name in (("brief", "BOOK_BRIEF.md"), ("log", "STUDY_LOG.md")):
+            with self.subTest(target=target):
+                path = folder / name
+                original = path.read_bytes()
+                changed = b"!" + original[1:]
+
+                def edit_at_swap(staged, destination):
+                    if destination == path and path.read_bytes() == original:
+                        if target == "log":
+                            # Same inode, size and timestamps; the original digest is what matters.
+                            prior = path.stat()
+                            path.write_bytes(changed)
+                            os.utime(path, ns=(prior.st_atime_ns, prior.st_mtime_ns))
+                        else:
+                            replacement = folder / "editor-copy.md"
+                            replacement.write_bytes(changed)
+                            os.replace(replacement, path)
+                    return exchange(staged, destination)
+
+                with patch.object(project, "_replace_with_backup", side_effect=edit_at_swap):
+                    with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+                        self.srv.pdf_memory_write(doc=doc_id, target=target, title="Race", content="Do not overwrite")
+                self.assertEqual(path.read_bytes(), changed)
+                self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+                self.assertTrue(self.srv.pdf_memory_write(doc=doc_id, target="init")["ok"])
+
+    def test_book_recovery_retries_after_card_publication_and_deduplicates_racing_calls(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+
+        project, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        log = folder / "STUDY_LOG.md"
+        before = log.read_bytes()
+        fields = dict(doc=doc_id, target="session", title="Study", content="A complete card", idempotency_key="key-1")
+        with patch.object(project, "_replace_with_backup", side_effect=OSError("interrupted before log")):
+            with self.assertRaisesRegex(self.store.PdfError, "interrupted before log"):
+                self.srv.pdf_memory_write(**fields)
+        pending = json.loads(meta.read_text("utf-8"))["pending"]
+        card = folder / "sessions" / pending["candidate_name"]
+        self.assertEqual(card.read_text("utf-8"), pending["session_doc"])
+        self.assertEqual(log.read_bytes(), before)
+        self.assertEqual(self.srv.pdf_memory_read(doc=doc_id)["log_entries"], 0)
+        self.assertIn("pending", json.loads(meta.read_text("utf-8")))
+
+        barrier = Barrier(2, timeout=10)
+
+        def retry():
+            barrier.wait()
+            return self.srv.pdf_memory_write(**fields)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            other = worker.submit(retry)
+            self.assertTrue(retry()["replayed"])
+            self.assertTrue(other.result(timeout=15)["replayed"])
+        self.assertEqual(list((folder / "sessions").glob("*.md")), [card])
+        self.assertEqual(card.read_text("utf-8"), pending["session_doc"])
+        self.assertEqual(log.read_bytes(), before + pending["delta"]["append"].encode())
+        self.assertEqual(self.srv.pdf_memory_read(doc=doc_id)["log_entries"], 1)
+        self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+
+    def test_book_recovery_archive_is_retryable_after_interrupted_metadata_commit(self):
+        project, folder, meta = self._book_workspace()
+        doc_id = self.doc_a["id"]
+        log = folder / "STUDY_LOG.md"
+        data = json.loads(meta.read_text("utf-8"))
+        data["pending"] = {"target": "log", "delta": project._log_delta(log, "unpublished")}
+        self.store.write_json_atomic(meta, data)
+        log.write_text("replacement", "utf-8")
+        with patch.object(self.store, "write_json_atomic", side_effect=OSError("interrupted archive commit")):
+            with self.assertRaisesRegex(self.store.PdfError, "interrupted archive commit"):
+                self.srv.pdf_memory_write(doc=doc_id, target="init")
+        self.assertEqual(json.loads(meta.read_text("utf-8"))["pending"], data["pending"])
+        with self.assertRaisesRegex(self.store.PdfError, "conflict"):
+            self.srv.pdf_memory_write(doc=doc_id, target="init")
+        memory = self.srv.pdf_memory_read(doc=doc_id)
+        archived = Path(memory["last_conflict"]["path"])
+        self.assertEqual(list((folder / "Recovery").glob("*.json")), [archived])
+        self.assertEqual(json.loads(archived.read_text("utf-8")), data["pending"])
+        self.assertNotIn("pending", json.loads(meta.read_text("utf-8")))
+        self.assertEqual(log.read_text("utf-8"), "replacement")
 
     def test_submission_replay_and_retry_after_tray_cleanup(self) -> None:
         doc = self.doc_a["id"]

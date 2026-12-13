@@ -180,7 +180,7 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 | `pdf_graph_batch` | Write (staged) | Use a user-authorized book token to read indexed batches (range or whole book), enforce DAG & evidence rules, and stage concepts, supplements and relationships for review. |
 | `pdf_knowledge_read` | Read-Only | Inspect a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
 | `pdf_memory_read` | Read-Only | Inspect a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) and live plugin state summary without creating or modifying files. |
-| `pdf_memory_write` | Write (Non-destructive) | Initialize a book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) or record cross-session study reflections without overwriting `AGENTS.md` or altering mastery progress. |
+| `pdf_memory_write` | Write (Non-destructive) | Initialize a book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) or record cross-session study reflections without overwriting `AGENTS.md` or altering mastery progress. Interrupted writes can finish later. For a safe retry, reuse the original `idempotency_key` and identical content. |
 
 ---
 
