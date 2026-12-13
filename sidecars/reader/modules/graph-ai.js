@@ -29,9 +29,11 @@ export function reconcile(data, job) {
 
 function review(job, container, { data, sync, change, active, el, button }, discard) {
   const { nodes, edges } = reconcile(data, job);
+  const suppCount = nodes.filter(n => n.origin === 'supplement').length;
+  const bookCount = nodes.length - suppCount;
   container.append(el('p', '', tr(
-    `${nodes.length} new concepts · ${edges.length} links · ${job.skipped} unreadable pages · ${job.rejected} rejected`,
-    `${nodes.length} 个新知识点 · ${edges.length} 条关系 · 跳过 ${job.skipped} 页无文字页 · 过滤 ${job.rejected} 条无效建议`)));
+    `${bookCount} new concepts${suppCount ? ` · ${suppCount} external supplements` : ''} · ${edges.length} links · ${job.skipped} unreadable pages · ${job.rejected} rejected`,
+    `${bookCount} 个新知识点${suppCount ? ` · ${suppCount} 个书外补充` : ''} · ${edges.length} 条关系 · 跳过 ${job.skipped} 页无文字页 · 过滤 ${job.rejected} 条无效建议`)));
   const labels = { requires: tr('Prerequisite', '先修'), applies: tr('Application', '应用'),
     related: tr('Related', '相关'), contrasts: tr('Contrast', '对比') };
   const checked = new Map();
@@ -43,8 +45,16 @@ function review(job, container, { data, sync, change, active, el, button }, disc
     box.checked = true;
     checked.set(entry, box);
     const title = entry.name || `${entry.source} → ${entry.target} · ${labels[entry.relation]} · ${entry.weight}/3`;
-    label.append(box, el('strong', '', title), el('p', '', entry.summary || entry.reason || ''),
-      el('small', '', `p.${entry.page} · ${entry.quote}`));
+    label.append(box, el('strong', '', title));
+    if (entry.origin === 'supplement') {
+      const tag = el('span', 'kg-origin-pill kg-supp-badge', tr('External supplement', '书外补充'));
+      tag.dataset.origin = 'supplement';
+      label.append(' ', tag);
+    }
+    const meta = entry.origin === 'supplement'
+      ? tr('External prerequisite (not defined in this PDF) · confirm to add as supplement', '书外前置补充（原书未展开讲解）· 勾选后作为书外卡片入图')
+      : `p.${entry.page} · ${entry.quote}`;
+    label.append(el('p', '', entry.summary || entry.reason || ''), el('small', '', meta));
     container.append(label);
   }
   if (!checked.size) { container.append(discard); return; }
@@ -83,7 +93,7 @@ function review(job, container, { data, sync, change, active, el, button }, disc
 }
 
 export function graphPanel(ctx) {
-  const { doc, state, active, el, button, config } = ctx;
+  const { doc, state, active, el, button, config, autoOpen = false } = ctx;
   const panel = el('details', 'kg-ai');
   const status = el('p');
   status.setAttribute('role', 'status');
@@ -150,8 +160,14 @@ export function graphPanel(ctx) {
       controls.append(refresh, discard);
       return;
     }
-    status.textContent = idle ? tr('Choose who reads this book.', '选择处理全书的 AI。') :
-      job.phase === 'done' ? tr('Ready for review', '生成完成，请核对原文与关系') :
+    const rangeReady = state.indexed > 0 && state.job.status !== 'running';
+    const fullReady = state.indexed === state.total && state.job.status === 'done';
+    status.textContent = idle
+      ? (fullReady
+        ? tr('Whole book indexed. Choose who builds the map.', '全书已索引完成，可交给 Agent 生成知识图谱。')
+        : tr(`${state.indexed}/${state.total} pages indexed. Generate from indexed pages now, or finish indexing first.`,
+          `已索引 ${state.indexed}/${state.total} 页，可先按已索引范围交给 Agent 生成，或继续索引更多章节。`))
+      : job.phase === 'done' ? tr('Ready for review', '生成完成，请核对原文、书外补充与关系') :
       (job.phase === 'review' ? tr('Cross-section review', '跨章节复核') :
         tr('Next page ', '下一页 ') + job.page + '/' + job.total) + tr(' · Batches saved: ', ' · 已保存批次 ') + job.step;
     if (job.phase === 'done') {
@@ -159,13 +175,13 @@ export function graphPanel(ctx) {
       if (!current()) return;
       review(job, preview, { ...ctx, data: latest }, discard);
     }
-    else if (state.indexed !== state.total || state.job.status !== 'done') {
-      status.textContent = tr('Finish indexing the whole book first.', '请先完成全书索引。');
+    else if (!rangeReady) {
+      status.textContent = tr('Index at least one range (or the whole book) first.', '请先完成至少一个章节范围或全书的本地索引。');
     } else {
       if (idle || job.mode === 'host') {
         controls.append(el('small', '', tr(
-          'The host agent can read all indexed text and cached OCR via MCP for 24 hours. Resuming replaces the token. Only suggestions are staged.',
-          '宿主 Agent 可用令牌在 24 小时内分批读取全书索引文字和缓存 OCR，只能提交建议。续做会替换旧令牌。')));
+          'The host agent reads your indexed text and cached OCR via MCP for 24 hours and stages concepts, supplements and links for review. Resuming replaces the token.',
+          '宿主 Agent 通过令牌在 24 小时内分批读取已索引文字和缓存 OCR，仅暂存知识点、书外补充与关系建议。续做会替换旧令牌。')));
         const chat = window.sidecar?.conversationId;
         async function handoff(send) {
           const dest = send ? chat : tr('clipboard', '剪贴板');
@@ -222,5 +238,14 @@ export function graphPanel(ctx) {
       refresh.click();
     }
   };
+  if (autoOpen) {
+    panel.open = true;
+    queueMicrotask(() => {
+      if (current() && panel.open && !busy && !controls.childElementCount) {
+        controls.append(refresh);
+        refresh.click();
+      }
+    });
+  }
   return panel;
 }

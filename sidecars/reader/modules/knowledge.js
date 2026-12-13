@@ -585,6 +585,8 @@ export async function openKnowledge(initialize = false) {
     userMoved = false;
     draw();
   }, 'kg-isolated');
+  const aiBtn = button(tr('AI Generate', 'Agent 构图'), () => inspect(null, true), 'kg-ai-trigger');
+  aiBtn.title = tr('Generate knowledge map with Agent', '交给 Agent 生成知识图谱');
   const scanBtn = button(tr('Initialize', '初始化'), () => inspect(), 'kg-scan');
   scanBtn.title = tr('Initialize PDF', 'PDF 初始化');
   const addBtn = button(tr('+ Concept', '＋ 知识点'), () => edit(), 'kg-add');
@@ -594,7 +596,7 @@ export async function openKnowledge(initialize = false) {
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
   const barTools = el('div', 'kg-bar-tools');
-  barTools.append(search, mode, focus, filter, scanBtn, addBtn);
+  barTools.append(search, mode, focus, filter, aiBtn, scanBtn, addBtn);
   const winControls = el('div', 'kg-win-controls');
   if (stageEl) winControls.append(dockBtn);
   winControls.append(closeBtn);
@@ -1379,8 +1381,8 @@ export async function openKnowledge(initialize = false) {
     return data;
   }
 
-  function inspect(node = null) {
-    inspectBook({ doc, node, data, sync: syncGraph, details, current, error, edit, jump, change, showCard, el, button });
+  function inspect(node = null, autoOpenAi = false) {
+    inspectBook({ doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
   }
 
   function jump(n) {

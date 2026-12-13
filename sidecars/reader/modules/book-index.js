@@ -185,7 +185,7 @@ export async function collectIndex(state, node, fetchPages, active) {
   return { results, empty, failed, count, reviews };
 }
 
-export async function inspectBook({ doc, node, data, sync, details, current, error, edit, jump, change, showCard, el, button }) {
+export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, details, current, error, edit, jump, change, showCard, el, button }) {
   const section = el('section', 'kg-results');
   details.replaceChildren(section);
   details.scrollTop = 0;
@@ -197,7 +197,7 @@ export async function inspectBook({ doc, node, data, sync, details, current, err
   status.setAttribute('role', 'status');
   const actions = el('div', 'kg-actions');
   const results = el('div', 'kg-index-results');
-  const refresh = () => inspectBook({ doc, node, data, sync, details, current, error, edit, jump, change, showCard, el, button });
+  const refresh = () => inspectBook({ doc, node, data, sync, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
   section.append(title, progress, status, actions, results, button(tr('Back', '返回'), showCard));
   let state, seq = 0;
   function fail(err) {
@@ -288,8 +288,15 @@ export async function inspectBook({ doc, node, data, sync, details, current, err
     if (unfinished) actions.append(button(tr('Resume', '继续初始化'), () => start('resume'), 'kg-resume'));
     if (!node || !indexed) options();
     if (!indexed) {
-      results.append(el('p', '', tr('Choose a range. Local text and cached OCR only. Suggestions need your approval.',
-        '选择页码范围。仅使用本地文字和已有 OCR，候选经确认才加入图谱。')));
+      results.append(el('p', '', autoOpenAi
+        ? tr('Index a chapter range or the whole PDF first, then launch Agent generation below.',
+          '请先选择章节范围或全书完成本地文本索引，随后即可在下方启动 Agent 构图。')
+        : tr('Choose a range. Local text and cached OCR only. Suggestions need your approval.',
+          '选择页码范围。仅使用本地文字和已有 OCR，候选经确认才加入图谱。')));
+      if (!node) {
+        const valid = () => active() && details.contains(section);
+        results.append(graphPanel({ doc, state, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
+      }
     } else {
       const turn = ++seq;
       readResults(turn).catch(err => { if (active() && turn === seq) fail(err); });
@@ -309,7 +316,7 @@ export async function inspectBook({ doc, node, data, sync, details, current, err
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
-    if (!node) results.append(graphPanel({ doc, state: cached, data, sync, active: valid, change, el, button, config: M1State.aiConfig }));
+    if (!node) results.append(graphPanel({ doc, state: cached, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
     function ocrButton(getPage) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();

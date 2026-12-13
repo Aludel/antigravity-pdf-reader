@@ -7,7 +7,7 @@ Thank you for your interest in improving **PDF Reader** across **Google Antigrav
 A key design goal of this plugin is **zero npm dependency bloat** paired with **shared atomic storage** between the Node.js reader UI and the Python MCP server:
 
 - `sidecars/reader/` — Dual-mode `pdf.js` reader (`main.mjs`, `app.js`, `loader.js`, `modules/*.js`). Runs natively via `sidecar_sdk` inside Antigravity, or over built-in `node:http` (`127.0.0.1`) in standalone mode for Claude Desktop and DeepSeek Harness.
-- `server/mcp_server.py` — `FastMCP` server (`pdf_reader_mcp`) exposing 15 tools for reading, search, rendering, OCR, navigation, annotations and export. `pdf_current` reads live selections or frozen tasks and chat handoffs.
+- `server/mcp_server.py` — `FastMCP` server (`pdf_reader_mcp`) exposing 16 tools for reading, search, rendering, OCR, navigation, annotations, export, and knowledge maps. `pdf_current` reads live selections or frozen tasks and chat handoffs.
 - `bin/mcp-launcher.mjs` — Cross-platform Node stdio launcher that discovers Python 3 (`mcp` + `pymupdf` / `pypdf`, or `uv`) and starts `mcp_server.py`.
 - `skills/pdf-reader/SKILL.md` & `rules/AGENTS.md` — Agent skill instructions and `<PDF_READER_REQUEST>` handling rules.
 

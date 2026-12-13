@@ -43,6 +43,7 @@ const EXPECTED_TOOLS = [
   'pdf_edit_note',
   'pdf_export_notes',
   'pdf_graph_batch',
+  'pdf_knowledge_read',
 ];
 
 const REQUIRED_HINTS = [
@@ -90,7 +91,7 @@ function httpRequest(port, path, headers, payload = null) {
   });
 }
 
-test('manifest.json and server/mcp_server.py declare all 15 tools with 4 boolean hints', () => {
+test('manifest.json and server/mcp_server.py declare all 16 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
   assert.deepEqual(manifestToolNames, EXPECTED_TOOLS);
@@ -145,8 +146,18 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
   const skillB = readFileSync(join(ROOT, '.agents', 'skills', 'pdf-reader', 'SKILL.md'), 'utf-8');
   assert.equal(skillA, skillB, 'skills/pdf-reader/SKILL.md and .agents/skills/pdf-reader/SKILL.md must be identical');
   assert.match(skillA, /^## Snapshot requests\n\nFor an explicit .*?\n\n## Live reading questions/m);
+  for (const rel of ['SKILL.md', join('references', 'rubric-examples.md')]) {
+    const initA = readFileSync(join(ROOT, 'skills', 'pdf-init', rel), 'utf-8');
+    const initB = readFileSync(join(ROOT, '.agents', 'skills', 'pdf-init', rel), 'utf-8');
+    assert.equal(initA, initB, `skills/pdf-init/${rel} and .agents/skills/pdf-init/${rel} must be identical`);
+  }
+  const initSkill = readFileSync(join(ROOT, 'skills', 'pdf-init', 'SKILL.md'), 'utf-8');
+  assert.match(initSkill, /^---\nname:\s*pdf-init\ndescription:/);
+  assert.match(initSkill, /pdf_graph_batch/);
+  assert.match(initSkill, /review/i);
   const agentRules = readFileSync(join(ROOT, 'rules', 'AGENTS.md'), 'utf-8');
   assert.match(agentRules, /snapshot\.\n\nOnly when no snapshot was requested/);
+  assert.match(agentRules, /pdf-init/);
 });
 
 test('legacy store.mjs, transcript.mjs, #composer and #ask-fab are removed and JS passes node --check', () => {
@@ -197,9 +208,10 @@ test('DeepSeek Harness Cordis plugin entry registers pdf-reader skill cleanly', 
     },
     { notesDir: '/tmp/pdf-notes-test' },
   );
-  assert.equal(registered.length, 1);
-  assert.equal(registered[0].name, 'pdf-reader');
+  assert.equal(registered.length, 2);
+  assert.deepEqual(registered.map((s) => s.name), ['pdf-reader', 'pdf-init']);
   assert.match(registered[0].content, /pdf_search/);
+  assert.match(registered[1].content, /pdf_graph_batch/);
 });
 
 test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test', () => {

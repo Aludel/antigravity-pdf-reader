@@ -3,7 +3,7 @@
   "name": "pdf-reader",
   "display_name": "PDF Reader",
   "version": "2.0.0",
-  "description": "Local pdf.js context canvas & 15-tool MCP server: 1-step area crop, dual-column read, BM25 search, native annotations, macOS OCR, and Typora drafts.",
+  "description": "Local pdf.js context canvas & 16-tool MCP server: 1-step area crop, dual-column read, BM25 search, native annotations, macOS OCR, and Typora drafts.",
   "long_description": "Read local PDFs side-by-side with Claude Desktop using Pure Context Supply Mode (no conflicting second chat box): select text or Option+drag to crop equations/figures and ask directly in Claude's native chat box. Includes 4-color text & area highlights, book page offset, jump history, link hover peek, Night Mode, dual-column clean extraction, BM25 + TOC section multi-doc search, native PDF annotation read & safe copy export, macOS Vision OCR, and Markdown drafts for manual review in Typora (~/Documents/PDF Notes/).",
   "author": {
     "name": "Aludel",
@@ -46,7 +46,8 @@
     { "name": "pdf_add_note", "description": "Append a text highlight, high-res area capture note (bbox), or page note and prepare Markdown drafts" },
     { "name": "pdf_edit_note", "description": "Update or permanently delete an existing plugin highlight, area note, or page note and prepare Markdown drafts" },
     { "name": "pdf_export_notes", "description": "Export Markdown notes (and optionally open Typora/Finder) or create a PDF copy with selected annotations, optional book notes, Markdown attachment, printable summary and knowledge cards" },
-    { "name": "pdf_graph_batch", "description": "Read an authorized book batch and stage graph suggestions for reader review" }
+    { "name": "pdf_graph_batch", "description": "Read an authorized book batch and stage graph suggestions for reader review" },
+    { "name": "pdf_knowledge_read", "description": "Read-only inspection of a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, and evidence)" }
   ],
   "user_config": {
     "notes_dir": {

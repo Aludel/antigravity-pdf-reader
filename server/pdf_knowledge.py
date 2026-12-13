@@ -45,12 +45,27 @@ def _accept_graph(conn, scope, data):
         return page, quote
 
     for item in nodes:
-        page, quote = evidence(item)
+        if not isinstance(item, dict):
+            raise PdfError("Invalid concept.")
         name = _text(item, "name", 100)
         origin = item.get("origin", "concept")
-        if not name or origin not in ("concept", "method", "author"):
+        if not name or origin not in ("concept", "method", "author", "supplement"):
             raise PdfError("Invalid concept.")
         nk = _norm_key(name)
+        if origin == "supplement":
+            summary = _text(item, "summary", 1000)
+            if not summary:
+                raise PdfError("Provide the supplement text or source.")
+            if nk in ids:
+                selected = selected or ids[nk]
+                continue
+            ids[nk] = _mutate(conn, scope, dict(
+                op="add", name=name, origin="supplement", page=0, quote="",
+                summary=summary, aliases=_text(item, "aliases", 500),
+            ))
+            selected = selected or ids[nk]
+            continue
+        page, quote = evidence(item)
         if nk in ids:
             selected = selected or ids[nk]
             continue

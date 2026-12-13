@@ -1759,6 +1759,105 @@ def pdf_graph_batch(
     return pdf_graph.batch(token, step, proposal)
 
 
+@mcp.tool(
+    annotations={
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": False,
+    }
+)
+def pdf_knowledge_read(
+    doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
+    concept: Annotated[str, Field(description="Optional concept name or alias substring filter; returns matching nodes and their direct connections")] = "",
+    include_edges: Annotated[bool, Field(description="Include confirmed relationships between concepts")] = True,
+    include_evidence: Annotated[bool, Field(description="Include pinned secondary evidence excerpts on each concept")] = True,
+    only_isolated: Annotated[bool, Field(description="Only return concepts with zero confirmed connections")] = False,
+):
+    """Pure read-only inspection of a PDF's saved knowledge map (concepts, supplements, mastery stages,
+    relationships, and pinned evidence). Never mutates the graph or learning progress."""
+    import unicodedata
+
+    check_rate_limit()
+    try:
+        d = resolve_doc_readonly(doc)
+        nodes, edges = pdf_store.read_knowledge_ro(d)
+        connected = {e["source"] for e in edges} | {e["target"] for e in edges}
+        by_id = {n["id"]: n["name"] for n in nodes}
+        stats = {
+            "total_nodes": len(nodes),
+            "learned": sum(1 for n in nodes if int(n.get("stage") or 0) >= 1),
+            "reviewed": sum(1 for n in nodes if int(n.get("stage") or 0) >= 2),
+            "supplements": sum(1 for n in nodes if n.get("origin") == "supplement"),
+            "isolated": sum(1 for n in nodes if n["id"] not in connected),
+            "total_edges": len(edges),
+        }
+
+        def norm(s: str) -> str:
+            return unicodedata.normalize("NFKC", str(s or "")).strip().casefold()
+
+        filtered_nodes = nodes
+        if only_isolated:
+            filtered_nodes = [n for n in filtered_nodes if n["id"] not in connected]
+        term = norm(concept)
+        if term:
+            filtered_nodes = [
+                n for n in filtered_nodes
+                if term in norm(n.get("name", "")) or term in norm(n.get("aliases", ""))
+            ]
+        visible_ids = {n["id"] for n in filtered_nodes}
+
+        out_nodes = []
+        for n in filtered_nodes[:300]:
+            entry = {
+                "id": n["id"],
+                "name": n["name"],
+                "origin": n["origin"],
+                "aliases": n.get("aliases", ""),
+                "summary": n.get("summary", ""),
+                "page": n.get("page", 0),
+                "quote": n.get("quote", ""),
+                "stage": int(n.get("stage") or 0),
+                "mentions": int(n.get("mentions") or 0),
+                "isolated": n["id"] not in connected,
+            }
+            if include_evidence and n.get("evidence"):
+                entry["evidence"] = n["evidence"]
+            out_nodes.append(entry)
+
+        out_edges = []
+        if include_edges:
+            for e in edges:
+                if term:
+                    if e["source"] not in visible_ids and e["target"] not in visible_ids:
+                        continue
+                elif only_isolated:
+                    continue
+                out_edges.append({
+                    "source": e["source"],
+                    "source_name": by_id.get(e["source"], ""),
+                    "target": e["target"],
+                    "target_name": by_id.get(e["target"], ""),
+                    "relation": e["relation"],
+                    "weight": int(e.get("weight") or 2),
+                    "reason": e.get("reason", ""),
+                })
+
+        return {
+            "ok": True,
+            "doc_id": d["id"],
+            "name": d.get("name"),
+            "stats": stats,
+            "nodes": out_nodes,
+            "edges": out_edges[:500],
+            "truncated": len(filtered_nodes) > 300 or len(out_edges) > 500,
+        }
+    except PdfError:
+        raise
+    except Exception as exc:
+        raise PdfError(f"Failed to read knowledge map: {exc}") from exc
+
+
 TOOLS = {
     fn.__name__: fn
     for fn in (
@@ -1777,6 +1876,7 @@ TOOLS = {
         pdf_edit_note,
         pdf_export_notes,
         pdf_graph_batch,
+        pdf_knowledge_read,
     )
 }
 

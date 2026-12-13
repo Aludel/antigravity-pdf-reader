@@ -17,7 +17,12 @@ for (const path of [
   'sidecars/reader/vendor/katex/katex.min.js',
   'sidecars/reader/vendor/katex/katex.min.css',
   ...readdirSync('sidecars/reader/modules').filter(f => f.endsWith('.js')).map(f => 'sidecars/reader/modules/' + f),
-  '.agents/skills/pdf-reader/SKILL.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
+  '.agents/skills/pdf-reader/SKILL.md',
+  '.agents/skills/pdf-init/SKILL.md',
+  '.agents/skills/pdf-init/references/rubric-examples.md',
+  'skills/pdf-init/SKILL.md',
+  'skills/pdf-init/references/rubric-examples.md',
+  'LICENSE', 'THIRD_PARTY_NOTICES.md',
 ]) assert.ok(files.has(path), 'Missing npm asset: ' + path);
 assert.ok([...files].some(path => path.startsWith('sidecars/reader/vendor/katex/fonts/') && path.endsWith('.woff2')));
 console.log('npm package contents verified:', files.size, 'files');
