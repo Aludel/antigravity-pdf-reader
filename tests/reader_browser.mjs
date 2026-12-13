@@ -342,14 +342,14 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   // A rejected deletion followed by a failed refresh must leave the item
   // visible and tell the user that the displayed list may be out of date.
+  const failTrayList = route => route.fulfill({ json: { ok: false, error: 'List unavailable' } });
   await page.route('**/api/tray/remove', route => route.fulfill({
     json: { ok: false, error: 'The tray changed.' },
   }), { times: 1 });
-  await page.route('**/api/tray/list', route => route.fulfill({
-    json: { ok: false, error: 'List unavailable' },
-  }), { times: 1 });
+  await page.route('**/api/tray/list', failTrayList);
   await page.locator('.tray-rm').click();
   await page.locator('#toast:visible').filter({ hasText: /Tray refresh failed|托盘刷新失败/ }).waitFor();
+  await page.unroute('**/api/tray/list', failTrayList);
   assert.match(await page.innerText('#toast'), /The tray changed/);
   assert.equal(await page.locator('.tray-rm').count(), 1);
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.traySig), removeSig);
@@ -417,8 +417,7 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
     await page.click('#mi-lang');
   }
   const openMap = async () => {
-    await page.click('#btn-more');
-    await page.click('#mi-knowledge');
+    await page.click('#btn-knowledge');
     await page.waitForSelector('#knowledge-map[open]');
   };
   await openMap();
@@ -446,6 +445,50 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.click('.kg-follow');
   assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
   await page.click('.kg-focus');
+  // Verify default left-sidebar dock, resizer width adjustment, and Obsidian-style spring dragging.
+  assert.ok(await page.locator('#knowledge-map.kg-docked').isVisible());
+  assert.ok(await page.locator('#kg-resizer').isVisible());
+  const boxBeforeResize = await page.locator('#knowledge-map').boundingBox();
+  const resizerBox = await page.locator('#kg-resizer').boundingBox();
+  await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(resizerBox.x + 140, resizerBox.y + 120, { steps: 6 });
+  await page.mouse.up();
+  const boxWidened = await page.locator('#knowledge-map').boundingBox();
+  assert.ok(boxWidened.width > boxBeforeResize.width + 60, `expected widened dock: ${boxBeforeResize.width} -> ${boxWidened.width}`);
+  const resizerAfterWiden = await page.locator('#kg-resizer').boundingBox();
+  await page.mouse.move(resizerAfterWiden.x + resizerAfterWiden.width / 2, resizerAfterWiden.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(resizerAfterWiden.x - 100, resizerAfterWiden.y + 120, { steps: 6 });
+  await page.mouse.up();
+  const boxNarrowed = await page.locator('#knowledge-map').boundingBox();
+  assert.ok(boxNarrowed.width < boxWidened.width - 40, `expected narrowed dock: ${boxWidened.width} -> ${boxNarrowed.width}`);
+  await page.locator('#kg-resizer').focus();
+  await page.keyboard.press('ArrowRight');
+  const boxKeyWidened = await page.locator('#knowledge-map').boundingBox();
+  assert.ok(boxKeyWidened.width > boxNarrowed.width + 8, `expected keyboard ArrowRight to widen dock: ${boxNarrowed.width} -> ${boxKeyWidened.width}`);
+
+  // Drag star Alpha freely and verify connected neighbor & SVG edge follow via live spring physics.
+  const alphaNode = page.locator('.kg-node').filter({ hasText: /^Alpha$/ });
+  const prereqNode = page.locator('.kg-node').filter({ hasText: /^Prerequisite$/ });
+  const alphaBefore = await alphaNode.boundingBox();
+  const prereqBefore = await prereqNode.boundingBox();
+  const edgeBefore = await page.locator('.kg-edge').first().getAttribute('d');
+  await page.mouse.move(alphaBefore.x + alphaBefore.width / 2, alphaBefore.y + 34);
+  await page.mouse.down();
+  await page.mouse.move(alphaBefore.x + alphaBefore.width / 2 + 130, alphaBefore.y + 34 + 60, { steps: 12 });
+  await page.waitForTimeout(260);
+  await page.mouse.up();
+  await page.waitForTimeout(260);
+  const alphaAfter = await alphaNode.boundingBox();
+  const prereqAfter = await prereqNode.boundingBox();
+  const edgeAfter = await page.locator('.kg-edge').first().getAttribute('d');
+  const alphaMove = Math.hypot(alphaAfter.x - alphaBefore.x, alphaAfter.y - alphaBefore.y);
+  const prereqMove = Math.hypot(prereqAfter.x - prereqBefore.x, prereqAfter.y - prereqBefore.y);
+  assert.ok(alphaMove > 60, `expected dragged star to move, got ${alphaMove}`);
+  assert.ok(prereqMove > 6, `expected connected star to follow via spring physics, got ${prereqMove}`);
+  assert.notEqual(edgeAfter, edgeBefore, 'expected SVG edge path to track dragged stars');
+
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode');
   assert.ok(await page.locator('.kg-node').count() === 2);
@@ -457,6 +500,12 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await openMap();
   await page.waitForSelector('.kg-node[data-stage="2"]');
   assert.equal(await page.locator('.kg-connection').count(), 1);
+  // In left-sidebar docked mode, jumping navigates the PDF while keeping the sidebar open.
+  await page.click('.kg-jump');
+  assert.equal(await page.isVisible('#knowledge-map'), true);
+  // Expanding to modal mode closes on jump so the PDF is unobstructed.
+  await page.click('.kg-dock-toggle');
+  assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
   await page.click('.kg-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await openMap();
