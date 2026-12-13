@@ -1,0 +1,114 @@
+import { tr } from './state.js';
+
+const byId = id => document.getElementById(id);
+
+// Ask on every export. Never reuse one book's sharing choices for another book.
+export function choosePdfExport(name) {
+  const dialog = byId('pdf-export');
+  if (dialog.open) return null;
+  byId('pdf-export-title').textContent = tr('Export a PDF copy', '导出 PDF 副本');
+  byId('pdf-export-name').textContent = name;
+  const fields = [
+    ['include_ai', tr('AI annotations, agent items and saved Q&A', 'AI 批注、智能体标记和已保存的问答')],
+    ['include_highlights', tr('Highlighter strokes', '荧光笔高亮')],
+    ['include_annotations', tr('Area boxes and highlight comments', '区域框和高亮批注文字')],
+    ['include_page_notes', tr('Page notes', '逐页笔记')],
+    ['include_book_notes', tr('Book notes and Markdown attachment', '整书笔记和 Markdown 附件')],
+    ['include_summary', tr('Printable summary of selected annotations', '已选批注汇总（可打印）')],
+    ['include_knowledge', tr('Knowledge cards, relationships and supplements', '知识卡片、关系和书外补充')],
+  ];
+  const list = byId('pdf-export-fields');
+  list.replaceChildren();
+  const inputs = fields.map(([key, title]) => {
+    if (key === 'include_ai' || key === 'include_book_notes') {
+      const heading = document.createElement('h3');
+      heading.textContent = key === 'include_ai' ? tr('On original pages', '原页标记') : tr('Appendices', '文末附录');
+      list.append(heading);
+    }
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = key;
+    input.checked = key !== 'include_knowledge';
+    label.append(input, title);
+    list.append(label);
+    return input;
+  });
+  const presets = byId('pdf-export-presets');
+  presets.replaceChildren();
+  const custom = byId('pdf-export-custom');
+  custom.open = false;
+  const choices = [
+    ['review', tr('Study copy', '复习版'), key => key !== 'include_knowledge',
+      tr('AI notes, highlights, comments and page notes on the original pages, plus book notes and a printable summary.',
+        '原页保留 AI 批注、荧光笔、区域标记和逐页笔记。文末附整书笔记和可打印的批注汇总。')],
+    ['all', tr('With knowledge cards', '含知识卡片'), () => true,
+      tr('Study copy plus saved cards, relationships and supplements.', '复习版的全部内容，另附已保存的知识卡片、关系和书外补充。')],
+    ['marks', tr('My highlights only', '仅个人高亮'), key => key === 'include_highlights',
+      tr('Adds only your highlights, without comments or notes.', '只添加你画的荧光笔标记，不附带评论或笔记。')],
+  ];
+  function describe() {
+    const selected = inputs.filter(input => input.checked);
+    const match = choices.find(([, , select]) => inputs.every(input => input.checked === select(input.name)));
+    for (const button of presets.children) {
+      button.setAttribute('aria-pressed', String(button.dataset.preset === match?.[0]));
+    }
+    byId('pdf-export-selection').textContent = match?.[3] || (selected.length
+      ? selected.map(input => input.parentElement.textContent).join(' · ')
+      : tr('Copy the original without adding reader notes.', '仅复制原件，不添加阅读器内容。'));
+    custom.querySelector('summary').textContent = tr('Customize', '自定义内容') + ' · ' + selected.length + '/' + inputs.length;
+    const book = inputs.find(input => input.name === 'include_book_notes').checked;
+    byId('pdf-export-help').textContent = (book
+      ? tr('Book notes include a Markdown attachment. Saved drafts take priority. ', '整书笔记优先使用已保存的草稿，并附 Markdown 原文。')
+      : '') + tr('The original stays unchanged. Its existing annotations and attachments remain in the copy.',
+        '原件不变，副本保留原有批注和附件。');
+  }
+  for (const [id, title, select] of choices) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.preset = id;
+    button.textContent = title;
+    button.onclick = () => {
+      for (const input of inputs) input.checked = select(input.name);
+      describe();
+    };
+    presets.append(button);
+  }
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.dataset.preset = 'none';
+  clear.textContent = tr('Clear all', '全部取消');
+  clear.onclick = () => {
+    for (const input of inputs) input.checked = false;
+    describe();
+  };
+  list.append(clear);
+  list.onchange = describe;
+  describe();
+  byId('pdf-export-cancel').textContent = tr('Cancel', '取消');
+  byId('pdf-export-confirm').textContent = tr('Export copy', '导出副本');
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'confirm'
+        ? Object.fromEntries(inputs.map(input => [input.name, input.checked])) : null);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+export function pdfExportInfo(result, options) {
+  const parts = [tr(`${result.exported_items} items`, `已导出 ${result.exported_items} 条标记与笔记`)];
+  if (result.skipped_items) {
+    const pages = result.skipped_pages.slice(0, 8).join(', ') + (result.skipped_pages.length > 8 ? '…' : '');
+    parts.push(tr(`Skipped ${result.skipped_items} items on missing pages ${pages}`,
+      `已跳过 ${result.skipped_items} 条越界批注（页码 ${pages}）`));
+  }
+  if (result.appendix_pages) {
+    parts.push(tr(`Appendix pages: ${result.appendix_pages}`, `附录 ${result.appendix_pages} 页`));
+  }
+  if (options.include_book_notes && !result.book_pages) parts.push(tr('No book notes', '整书笔记为空'));
+  if (options.include_summary && !result.summary_pages) parts.push(tr('No annotations to summarize', '无批注可汇总'));
+  if (options.include_knowledge && !result.knowledge_pages) parts.push(tr('No saved cards', '没有已保存的卡片'));
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}

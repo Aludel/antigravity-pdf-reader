@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -333,7 +333,9 @@ class StoreWorker {
 
 const worker = new StoreWorker();
 let visionWorker = null;
+let exportWorker = null;
 process.on('exit', () => {
+  exportWorker?.shutdown();
   visionWorker?.shutdown();
   worker.shutdown();
 });
@@ -1118,15 +1120,24 @@ api('/api/export', async (d) => {
   const openMode = d.open || (format === 'annotated_pdf' ? 'finder' : 'none');
 
   if (format === 'annotated_pdf') {
-    const res = await worker.call('export_annotated_pdf', {
-      doc: doc.id,
-      ...(d.output_path ? { output_path: String(d.output_path) } : {}),
-    }, 90000);
+    if (exportWorker) throw new Error('Another PDF export is running.');
+    // A stalled save must never block the storage queue or a subsequent export.
+    const isolated = exportWorker = new StoreWorker();
+    let res;
+    try {
+      res = await isolated.call('export_annotated_pdf', {
+        doc: doc.id, fp: d.fp, options: d.options, deadline_ms: Date.now() + 90000,
+        ...(d.output_path ? { output_path: String(d.output_path) } : {}),
+      }, 90000);
+    } finally {
+      isolated.shutdown();
+      exportWorker = null;
+    }
     const outPath = String(res?.path || '');
     if (!outPath) return { ok: false, error: 'Failed to export annotated PDF' };
     if (openMode === 'finder') await openPathDefault(outPath, { reveal: true });
     else if (openMode === 'typora' || openMode === 'external') await openPathDefault(outPath);
-    return { ok: true, path: outPath, format: 'annotated_pdf' };
+    return { ...res, ok: true, path: outPath, format: 'annotated_pdf' };
   }
 
   const res = await worker.call('write_markdown', { doc: doc.id });
