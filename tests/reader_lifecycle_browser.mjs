@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,7 +51,8 @@ for index, path in enumerate(sys.argv[1:]):
         window.setTimeout = (fn, delay, ...args) => schedule(fn, delay === 1500 ? 30_000 : delay, ...args);
       });
     }
-    await page.goto(origin + '/?file=' + encodeURIComponent(file) + '&page=1');
+    await options.prepare?.(page);
+    await page.goto(origin + '/?file=' + encodeURIComponent(file) + (options.resume ? '' : '&page=1'));
     await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
     return page;
   }
@@ -176,6 +177,107 @@ for index, path in enumerate(sys.argv[1:]):
       await current(page, 'Alpha');
       assert.equal(await visiblePage(page, 4), 'Fixture 0 page 4');
       assert.equal(await page.evaluate(() => window.__pdfReaderBridge.page), 4);
+      await page.close();
+    },
+    async crossTabPosition() {
+      const older = await open(alpha), newer = await open(alpha);
+      const doc = await older.evaluate(() => window.__pdfReaderBridge.doc);
+      const isPosition = n => response => response.url().endsWith('/api/doc/meta')
+        && response.request().postDataJSON()?.last_page === n;
+      const nextPosition = async (page, n) => {
+        const write = page.waitForResponse(isPosition(n));
+        await jump(page, n);
+        return write;
+      };
+
+      // The earlier user action's request hasn't reached the gateway yet.
+      let earlierArrived, releaseEarlier;
+      const earlier = new Promise(resolve => { earlierArrived = resolve; });
+      const delayedWrite = async route => {
+        if (route.request().postDataJSON()?.last_page !== 4) return route.continue();
+        await new Promise(resolve => { releaseEarlier = resolve; earlierArrived(); });
+        await route.continue();
+      };
+      await older.route('**/api/doc/meta', delayedWrite);
+      const earlierWrite = nextPosition(older, 4);
+      try {
+        await earlier;
+        assert.ok((await nextPosition(newer, 3)).ok());
+      } finally {
+        releaseEarlier?.();
+      }
+      assert.ok((await earlierWrite).ok(), 'ignore a superseded request without a conflict');
+      await older.unroute('**/api/doc/meta', delayedWrite);
+      assert.equal((await api(newer, '/api/doc', { doc: doc.id })).doc.last_page, 3);
+      const restoredWrites = [];
+      const reopened = await open(alpha, { resume: true, prepare: page => page.on('request', request => {
+        if (request.url().endsWith('/api/doc/meta') && request.postDataJSON()?.last_page !== undefined) {
+          restoredWrites.push(request.postDataJSON());
+        }
+      }) });
+      assert.equal(await visiblePage(reopened, 3), 'Fixture 0 page 3');
+      await register(reopened, beta);
+      await choose(reopened, 'Beta'); // Would flush a pending save from a passive restore.
+      await current(reopened, 'Beta');
+      assert.equal(restoredWrites.length, 0);
+      await reopened.close();
+
+      // The reverse delivery order must not create a lost-update conflict.
+      // Both panes observed the same edition and may not have polled yet.
+      const oldFirst = await holdResponse(older, '/api/doc/meta', body => body.last_page === 2);
+      const oldAck = nextPosition(older, 2);
+      const releaseOld = await oldFirst.wait();
+      try {
+        assert.ok((await nextPosition(newer, 1)).ok());
+      } finally {
+        await releaseOld();
+      }
+      const completed = await oldAck;
+      assert.ok(completed.ok());
+      await oldFirst.unroute();
+      const retry = await api(older, '/api/doc/meta', completed.request().postDataJSON());
+      assert.ok(retry.ok, 'replaying a known request remains successful');
+      assert.equal((await api(newer, '/api/doc', { doc: doc.id })).doc.last_page, 1);
+      assert.equal((await api(older, '/api/doc/meta', { doc: doc.id, fp: doc.fp, last_page: 4 })).doc.last_page, 1,
+        'an unstamped legacy pane cannot overwrite an ordered position');
+      await older.close();
+      await newer.close();
+    },
+    async positionGuards() {
+      const page = await open(alpha);
+      const changing = join(root, 'Edition.pdf');
+      // Keep a unique path and fingerprint, independent of the other tests.
+      execFileSync(python, ['-c', `
+import pymupdf, sys
+with pymupdf.open() as pdf:
+    for n in range(4):
+        pdf.new_page().insert_text((84, 100), f'Old edition page {n + 1}')
+    pdf.save(sys.argv[1])
+`, changing]);
+      const first = await register(page, changing);
+      const original = { doc: first.id, fp: first.fp, last_page: 2 };
+      const time = await page.evaluate(() => Math.round((performance.timeOrigin + performance.now()) * 1000));
+      const lowID = '0'.repeat(32), highID = 'f'.repeat(32);
+      const save = args => api(page, '/api/doc/meta', { ...original, ...args });
+      assert.equal((await save({ last_page_intent: [time - 301_000_000, lowID] })).doc.last_page, 1);
+      assert.equal((await save({ last_page_intent: [time + 30_000_000, highID] })).doc.last_page, 1);
+      // Arrival-order independence also holds for exact timestamp ties.
+      assert.equal((await save({ last_page_intent: [time, lowID] })).doc.last_page, 2);
+      const latest = await save({ last_page: 3, last_page_intent: [time, highID] });
+      assert.equal(latest.doc.last_page, 3);
+      assert.equal((await save({ last_page_intent: [time, lowID] })).doc.last_page, 3);
+      assert.equal((await save({ last_page: 3, last_page_intent: [time, highID] })).doc.last_page, 3);
+      const offset = await api(page, '/api/doc/meta', { doc: first.id, fp: first.fp, pdf_offset: 3 });
+      assert.deepEqual(offset.doc.last_page_intent, latest.doc.last_page_intent);
+
+      copyFileSync(beta, changing);
+      const next = await register(page, changing);
+      assert.equal(next.id, first.id);
+      assert.notEqual(next.fp, first.fp);
+      assert.equal(next.last_page, 1);
+      assert.equal(next.last_page_intent, undefined);
+      assert.equal((await save({ last_page_intent: [time + 1, highID] })).ok, false);
+      assert.equal((await save({ fp: next.fp, last_page_intent: [time, lowID] })).doc.last_page, 2);
       await page.close();
     },
     async drawer() {

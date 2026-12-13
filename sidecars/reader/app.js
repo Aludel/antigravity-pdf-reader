@@ -436,6 +436,7 @@ const S = {
   navSeq: 0,
   loadToken: 0,
   initialPage: 1,
+  resumeOnly: false,
   outline: null,
   tocUsesPageGroups: false,
   library: [],
@@ -1066,22 +1067,29 @@ function visiblePages() {
   }
 }
 
+let restoringSavedPage = false;
 eventBus.on('pagesinit', () => {
-  if (S.zoomMode === 'custom' && Number.isFinite(S.customScale) && S.customScale >= 0.1 && S.customScale <= 10) {
-    pdfViewer.currentScale = S.customScale;
-  } else {
-    pdfViewer.currentScaleValue = S.zoomMode === 'page-fit' ? 'page-fit' : 'page-width';
+  // An automatic restore must not look like a new page interaction.
+  restoringSavedPage = S.resumeOnly;
+  try {
+    if (S.zoomMode === 'custom' && Number.isFinite(S.customScale) && S.customScale >= 0.1 && S.customScale <= 10) {
+      pdfViewer.currentScale = S.customScale;
+    } else {
+      pdfViewer.currentScaleValue = S.zoomMode === 'page-fit' ? 'page-fit' : 'page-width';
+    }
+    updateZoomLabel(pdfViewer.currentScale, pdfViewer.currentScaleValue);
+    if (S.initialPage > 1) pdfViewer.currentPageNumber = S.initialPage;
+    updatePageUI();
+  } finally {
+    restoringSavedPage = false;
   }
-  updateZoomLabel(pdfViewer.currentScale, pdfViewer.currentScaleValue);
-  if (S.initialPage > 1) pdfViewer.currentPageNumber = S.initialPage;
-  updatePageUI();
 });
 
 eventBus.on('pagechanging', ({ pageNumber }) => {
   S.page = pageNumber;
   updatePageUI();
   reportState();
-  saveLastPage();
+  if (!restoringSavedPage) saveLastPage();
   window.__pdfReaderM1?.onPageChanged?.(S.page);
 });
 
@@ -1121,10 +1129,17 @@ let lastPageTimer = 0;
 let pendingLastPage = null;
 const lastPageWrites = new Map();
 const editionKey = (doc, fp) => doc + '/' + fp;
+const lastPageViewId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+let lastPageActionUs = 0;
 
 function saveLastPage() {
   if (!S.doc || !S.loadedFp) return;
-  pendingLastPage = { doc: S.doc.id, fp: S.loadedFp, last_page: S.page };
+  // Timestamp the turn, not the debounced write. Tabs on this device use
+  // the high-resolution epoch clock; ensure strict ordering within a pane
+  // even when the browser rounds two timestamps to the same value.
+  lastPageActionUs = Math.max(lastPageActionUs + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
+  pendingLastPage = { doc: S.doc.id, fp: S.loadedFp, last_page: S.page,
+    last_page_intent: [lastPageActionUs, lastPageViewId] };
   clearTimeout(lastPageTimer);
   lastPageTimer = setTimeout(flushLastPage, 1500);
 }
@@ -1141,7 +1156,7 @@ function flushLastPage() {
   const promise = previous.then(() => api('/api/doc/meta', snapshot)).catch(() => {}).finally(() => {
     if (lastPageWrites.get(key)?.promise === promise) lastPageWrites.delete(key);
   });
-  lastPageWrites.set(key, { page: snapshot.last_page, promise });
+  lastPageWrites.set(key, { page: snapshot.last_page, intent: snapshot.last_page_intent, promise });
 }
 
 function updatePageUI() {
@@ -1764,7 +1779,7 @@ async function requestDocument(resolveDoc, { page = 0, loading = '', requestedAt
   const previous = pendingOpen;
   let cancel;
   const cancelled = new Promise(resolve => { cancel = () => resolve(null); });
-  const resumePages = new Map([...lastPageWrites].map(([key, entry]) => [key, entry.page]));
+  const resumePages = new Map(lastPageWrites);
   const attempt = pendingOpen = { cancelled, cancel, resumePages, load: null, closePassword: null };
   openGeneration++;
   disposeOpen(previous);
@@ -1856,7 +1871,11 @@ async function openDoc(doc, page, attempt) {
   flushLastPage();
   S.loadToken++;
   const key = editionKey(doc.id, doc.fp);
-  const resumePage = lastPageWrites.get(key)?.page ?? attempt.resumePages.get(key) ?? doc.last_page;
+  const localPosition = lastPageWrites.get(key) ?? attempt.resumePages.get(key);
+  const [action, view] = localPosition?.intent || [0, ''];
+  const [savedAction, savedView] = doc.last_page_intent || [0, ''];
+  const resumePage = action > savedAction || (action === savedAction && view > savedView)
+    ? localPosition.page : doc.last_page;
   attempt.load = null; // Ownership moves from the pending attempt to the viewer.
   const dz = loadDocZoom(doc.id);
   if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
@@ -1888,6 +1907,7 @@ async function openDoc(doc, page, attempt) {
     outline: null,
     tocUsesPageGroups: false,
     initialPage: clamp(page || resumeFailedPage || resumePage || 1, 1, pdf.numPages),
+    resumeOnly: !page,
     backStack: [],
     forwardStack: [],
   });

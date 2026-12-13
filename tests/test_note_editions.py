@@ -117,3 +117,62 @@ class TestNoteEditions(unittest.TestCase):
             mcp_server.pdf_export_notes(doc=did, include_book_notes=True, format="annotated_pdf", open_in="none")
         self.assertEqual(conflicting.read_bytes(), original)
         self.assertEqual(copied.read_bytes(), original)
+
+    def test_markdown_ownership_accepts_comments_and_legacy_omissions(self):
+        doc = self.book("Ownership.pdf", "Ownership example")
+        did = doc["id"]
+        md = pdf_store.markdown_path(doc)
+        body = f"{pdf_store.USER_START}\nKeep this note.\n{pdf_store.USER_END}\n"
+        for header in (
+            "",
+            "---\ntitle: Ordinary legacy notes\n---\n",
+            "---\n---\n",
+            f'\ufeff---\n"doc_id" : "{did.upper()}" # file editor note\n'
+            f"source_fp: '{doc['fp']}' # original checksum\n...\n",
+            f"---\ndoc_id: {did} # unquoted\nsource_fp: {doc['fp']}\n"
+            "other_metadata:\n  doc_id: a description, not the owner\n---\n",
+        ):
+            with self.subTest(header=header):
+                md.write_bytes((header + body).replace("\n", "\r\n").encode("utf-8"))
+                read = pdf_store._dispatch_rpc("notes_my_read", {"doc": did})
+                self.assertEqual(read["my_notes"], "Keep this note.")
+                self.assertEqual(mcp_server.pdf_notes(doc=did)["notes_markdown"], str(md))
+
+    def test_markdown_ownership_conflicts_leave_editor_and_exports_blocked(self):
+        doc = self.book("Owner.pdf", "One book")
+        other = self.book("Other.pdf", "Another book")
+        did = doc["id"]
+        md = pdf_store.markdown_path(doc)
+        body = f"{pdf_store.USER_START}\nNotes awaiting review.\n{pdf_store.USER_END}\n"
+        cases = (
+            (f"doc_id: {other['id']} # from the other notebook", "belongs to another PDF"),
+            (f"'source_fp': \"{other['fp']}\" # annotated manually", "belongs to another PDF"),
+            ("doc_id: unknown # imported from a text editor", "ownership metadata is malformed"),
+            ("source_fp: []", "ownership metadata is malformed"),
+            (f'doc_id: "{did}\'', "ownership metadata is malformed"),
+            (f"doc_id: {did}\n  continued value", "ownership metadata is malformed"),
+            (f"doc_id: {did}\ndoc_id: {did}", "ownership metadata is malformed"),
+        )
+        for metadata, error in cases:
+            with self.subTest(metadata=metadata):
+                md.write_text(f"---\n{metadata}\n---\n\n{body}", "utf-8")
+                before = md.read_bytes()
+                self.assertIsNone(mcp_server.pdf_notes(doc=did)["notes_markdown"])
+                with self.assertRaisesRegex(pdf_store.PdfError, error):
+                    pdf_store._dispatch_rpc("notes_my_read", {"doc": did})
+                with self.assertRaisesRegex(pdf_store.PdfError, error):
+                    pdf_store._dispatch_rpc("notes_my_write", {
+                        "doc": did, "my_notes": "Unrelated edit.",
+                        "base_my_notes_version": pdf_store.my_notes_version(""),
+                    })
+                with self.assertRaisesRegex(pdf_store.PdfError, error):
+                    mcp_server.pdf_export_notes(doc=did, format="annotated_pdf",
+                                                 include_book_notes=True, open_in="none")
+                self.assertEqual(md.read_bytes(), before)
+
+        # The fast path and the full-read path must both reject an incomplete
+        # ownership header instead of assuming the fields are absent.
+        md.write_text("---\ntitle: " + "a" * 70_000 + "\n---\n" + body, "utf-8")
+        self.assertIsNone(mcp_server.pdf_notes(doc=did)["notes_markdown"])
+        with self.assertRaisesRegex(pdf_store.PdfError, "incomplete or too large"):
+            pdf_store._dispatch_rpc("notes_my_read", {"doc": did})

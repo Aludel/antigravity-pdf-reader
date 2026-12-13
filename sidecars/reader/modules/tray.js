@@ -12,7 +12,6 @@ const thumbCache = new Map();
 let initialized = false;
 let busy = false;
 let previewEpoch = 0;
-let promptReady = false;
 let pendingList = null;
 let manualCopyCurrent = null;
 
@@ -314,11 +313,12 @@ async function readTray(pending) {
   try {
     const res = await trayApi.list(doc);
     if (M1State.doc !== doc || pendingList !== pending) return false;
-    if (setTray(res.items || [], res.sig || '0:0') && !promptReady) {
-      promptReady = true;
-      setTrayPrompt(res.tray_prompt);
-      renderTray();
-    }
+    // The SQLite version tracks materials, not the edition-scoped draft.
+    // A faster write may have already supplied newer items; recover the saved
+    // prompt independently, but never override local input or initialize twice.
+    const restorePrompt = !M1State.trayPromptReady && typeof res.tray_prompt === 'string';
+    if (restorePrompt) setTrayPrompt(res.tray_prompt);
+    if (!setTray(res.items || [], res.sig || '0:0') && restorePrompt) renderTray();
     return true;
   } catch {
     return false;
@@ -328,7 +328,7 @@ async function readTray(pending) {
 export function getTrayDraftState() {
   // An opening heartbeat must not replace the edition's saved draft with
   // an empty input while the initial tray fetch is still in flight.
-  return promptReady && M1State.doc?.fp
+  return M1State.trayPromptReady && M1State.doc?.fp
     ? { tray_prompt: M1State.trayPrompt, tray_prompt_fp: M1State.doc.fp } : {};
 }
 
@@ -446,10 +446,7 @@ async function handleClearTray(onlySelected) {
     const res = await trayApi.clear(renderedDoc, onlySelected, M1State.traySig);
     if (M1State.doc === renderedDoc) {
       if (!setTray(res.items, res.sig)) return;
-      if (!res.items.length) {
-        setTrayPrompt('');
-        promptReady = true;
-      }
+      if (!res.items.length) setTrayPrompt('');
       getBridge()?.reportState?.();
     }
   } catch (err) {
@@ -475,7 +472,6 @@ export function initTray() {
     promptInput.addEventListener('compositionstart', () => { composing = true; });
     promptInput.addEventListener('compositionend', () => { composing = false; });
     promptInput.addEventListener('input', () => {
-      promptReady = true;
       setTrayPrompt(promptInput.value);
       getBridge()?.reportState?.();
     });
@@ -517,7 +513,7 @@ export function initTray() {
   on('state:ai-config', renderTray);
   on('state:doc', ({ doc, changed }) => {
     if (changed) {
-      promptReady = false;
+      pendingList = null;
       closePreviewModal();
       promptDialog?.close();
       document.getElementById('handoff-review')?.close('cancel');

@@ -57,6 +57,10 @@ class PdfError(Exception):
     """User-facing error (message is shown to the agent or UI)."""
 
 
+class DuplicateAnnotation(PdfError):
+    """A generated annotation ID may be retried; other write failures cannot."""
+
+
 def _local_iso() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -1036,7 +1040,7 @@ def _insert_annotation_tx(conn: sqlite3.Connection, doc_id: str, item: dict[str,
             _annotation_params(doc_id, item, now=now),
         )
     except sqlite3.IntegrityError as exc:
-        raise PdfError(f"Annotation already exists: {item['id']}") from exc
+        raise DuplicateAnnotation(f"Annotation already exists: {item['id']}") from exc
 
 
 def _legacy_file_sig(path: Path) -> str:
@@ -1371,23 +1375,31 @@ def save_items_rw(conn: sqlite3.Connection, doc_id: str, items: list[dict[str, A
         raise
 
 
-def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> int:
+def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any], *,
+                         check_file=None, publish_capture=None, rollback_capture=None) -> int:
     """Insert a new annotation row atomically, rejecting duplicate `(doc_id, id)`."""
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
-        if item.get("source_fp"):
-            current = conn.execute("SELECT fp FROM documents WHERE id=?", (doc_id,)).fetchone()
-            if not current or current[0] != item["source_fp"]:
+        source_fp = item.get("source_fp")
+        if source_fp or check_file is not None:
+            current = conn.execute("SELECT fp,path FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if not current or (source_fp and current["fp"] != source_fp):
                 raise PdfError("Document changed before saving annotation.")
         _insert_annotation_tx(conn, doc_id, item, now=now)
         ver = _bump_items_version_tx(conn, doc_id)
         _bump_lib_version_tx(conn)
+        if check_file is not None:
+            check_file(current["path"])
+        if publish_capture is not None:
+            publish_capture()
         conn.execute("COMMIT")
         return ver
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
+            if rollback_capture is not None:
+                rollback_capture()
         raise
 
 

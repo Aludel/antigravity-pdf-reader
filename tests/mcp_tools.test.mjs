@@ -931,6 +931,57 @@ test('late tray polls cannot undo a selection or resurrect removed items', async
   assert.equal(setTray([{ id: 'two' }], 'db:1'), true);
 });
 
+test('stale tray response still restores the saved prompt without reverting materials', async (t) => {
+  const { M1State, setDoc, setTray } = await import('../sidecars/reader/modules/state.js');
+  const { trayApi } = await import('../sidecars/reader/modules/api.js');
+  const { getTrayDraftState, refreshTray } = await import('../sidecars/reader/modules/tray.js');
+  const book = { id: 'reopened', fp: 'current-edition' };
+  const pending = [];
+  t.mock.method(trayApi, 'list', () => new Promise(resolve => pending.push(resolve)));
+  globalThis.document = { getElementById: () => null };
+  t.after(() => { delete globalThis.document; });
+
+  setDoc(book);
+  const initial = refreshTray(book);
+  assert.deepEqual(getTrayDraftState(), {});
+  const materials = [{ id: 'newly-added', selected: true }];
+  setTray(materials, 'db:2');
+  pending[0]({ items: [], sig: 'db:1', tray_prompt: 'Previously saved draft' });
+  assert.equal(await initial, true);
+  assert.deepEqual(M1State.trayItems, materials);
+  assert.equal(M1State.traySig, 'db:2');
+  assert.deepEqual(getTrayDraftState(), {
+    tray_prompt: 'Previously saved draft',
+    tray_prompt_fp: book.fp,
+  });
+
+  // Item revisions do not order drafts, and a later read must not initialize twice.
+  const subsequent = refreshTray(book);
+  pending[1]({ items: materials, sig: 'db:2', tray_prompt: 'Older draft copy' });
+  assert.equal(await subsequent, true);
+  assert.equal(M1State.trayPrompt, 'Previously saved draft');
+});
+
+test('pending tray reads cannot replace a local edit or an intentional empty prompt', async (t) => {
+  const { setDoc, setTrayPrompt } = await import('../sidecars/reader/modules/state.js');
+  const { trayApi } = await import('../sidecars/reader/modules/api.js');
+  const { getTrayDraftState, refreshTray } = await import('../sidecars/reader/modules/tray.js');
+  globalThis.document = { getElementById: () => null };
+  t.after(() => { delete globalThis.document; });
+  let resolve;
+  t.mock.method(trayApi, 'list', () => new Promise(done => { resolve = done; }));
+
+  for (const [fp, text] of [['edition-with-edit', 'Newer local draft'], ['edition-with-empty', '']]) {
+    const book = { id: 'edited-book', fp };
+    setDoc(book);
+    const initial = refreshTray(book);
+    setTrayPrompt(text);
+    resolve({ items: [], sig: 'db:1', tray_prompt: 'A previous draft' });
+    assert.equal(await initial, true);
+    assert.deepEqual(getTrayDraftState(), { tray_prompt: text, tray_prompt_fp: fp });
+  }
+});
+
 test('tray refresh shares an in-flight request only within the same open edition', async (t) => {
   const { M1State, setDoc } = await import('../sidecars/reader/modules/state.js');
   const { trayApi } = await import('../sidecars/reader/modules/api.js');
@@ -951,13 +1002,15 @@ test('tray refresh shares an in-flight request only within the same open edition
   const afterWrite = refreshTray(revised, { afterWrite: true });
   assert.equal(mock.mock.callCount(), 3);
   assert.deepEqual(pending.map(it => it.fp), ['old', 'new', 'new']);
-  pending[1].resolve({ items: [{ id: 'before-write' }], sig: 'db:2' });
+  pending[1].resolve({ items: [{ id: 'before-write' }], sig: 'db:2', tray_prompt: 'Superseded prompt' });
   assert.equal(await second, false);
-  pending[2].resolve({ items: [{ id: 'current' }], sig: 'db:3' });
+  assert.equal(M1State.trayPrompt, '');
+  pending[2].resolve({ items: [{ id: 'current' }], sig: 'db:3', tray_prompt: 'New edition prompt' });
   assert.equal(await afterWrite, true);
-  pending[0].resolve({ items: [{ id: 'obsolete' }], sig: 'db:9' });
+  pending[0].resolve({ items: [{ id: 'obsolete' }], sig: 'db:9', tray_prompt: 'Discarded edition prompt' });
   assert.deepEqual(await Promise.all([first, repeat]), [false, false]);
   assert.deepEqual(M1State.trayItems, [{ id: 'current' }]);
+  assert.equal(M1State.trayPrompt, 'New edition prompt');
 });
 
 test('a completed MCP replay never copies a stale instruction or restarts polling', async (t) => {

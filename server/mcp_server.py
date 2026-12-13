@@ -90,7 +90,6 @@ from pdf_store import (  # noqa: E402
     match_doc,
     modify_item,
     new_doc_id,
-    new_item_id,
     normalize_input_path,
     one_line,
     page_header,
@@ -100,7 +99,6 @@ from pdf_store import (  # noqa: E402
     register_doc,
     render_markdown,
     sanitize_file_stem,
-    save_capture_png,
     save_doc_page_count,
     sort_items,
     stem_of,
@@ -1683,8 +1681,7 @@ def pdf_add_note(
             }
 
         d = resolve_doc(doc)
-        if not pdf_store._verified_book(d):
-            raise PdfError("PDF changed. Reopen before adding a note.")
+        expected_file = pdf_store._verified_annotation_file(d, d["fp"])
         total = _page_count_readonly(d)
         target_page = _resolve_target_page_readonly(d, page, total, use_book_page=use_book_page)
         if bbox is None and not clean_quote and not clean_comment:
@@ -1694,22 +1691,18 @@ def pdf_add_note(
         warning = None
         if bbox is not None:
             png, _w, _h, clean_bbox = pdf_layout.crop_page_png(d["path"], target_page, bbox, dpi=240, max_side=2400)
-            item_id = new_item_id("area")
-            rel_img = save_capture_png(item_id, png)
             item = append_item(
                 d["id"],
                 {
-                    "id": item_id,
                     "kind": "area",
                     "page": target_page,
                     "color": color,
                     "rects": [clean_bbox],
-                    "image": rel_img,
                     "quote": clean_quote,
                     "comment": clean_comment,
                     "anchor_fp": d.get("fp") or "",
                 },
-                sync=sync, expected_fp=d["fp"],
+                sync=sync, expected_fp=d["fp"], expected_file=expected_file, capture_png=png,
             )
             label = f"{COLOR_LABELS[color]} (Area)"
         elif clean_quote:
@@ -1725,11 +1718,12 @@ def pdf_add_note(
             item = append_item(
                 d["id"],
                 {"kind": "highlight", "page": target_page, "quote": clean_quote, "comment": clean_comment, "color": color, "rects": []},
-                sync=sync, expected_fp=d["fp"],
+                sync=sync, expected_fp=d["fp"], expected_file=expected_file,
             )
             label = COLOR_LABELS[color]
         else:
-            item = append_item(d["id"], {"kind": "note", "page": target_page, "comment": clean_comment}, sync=sync, expected_fp=d["fp"])
+            item = append_item(d["id"], {"kind": "note", "page": target_page, "comment": clean_comment},
+                               sync=sync, expected_fp=d["fp"], expected_file=expected_file)
             label = "Page Note"
 
         return {

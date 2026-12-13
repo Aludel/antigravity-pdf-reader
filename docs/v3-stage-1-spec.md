@@ -197,7 +197,7 @@ CREATE TABLE IF NOT EXISTS notes_drafts (
 ### 2.4 迁移后的既有调用路径
 
 - `pdf_edit_note(note_id)` 省略 doc 时由存储门面按批注 ID 查询所属文档，按 id 索引列出匹配书目（迁移前遍历旧存储）。唯一命中时编辑；多书命中返回候选 doc_id，等待调用方指定书目后才写入。显式 doc 按复合主键 (doc_id,id) 定位。
-- `cleanup_orphan_captures` 在迁移完成后从 SQLite 批注、托盘、所有未终结任务快照以及运行时 active_context 收集引用。保留原有文件年龄门槛。引用读取失败则跳过清理。删除前与截图引用的创建及发布使用同一跨进程互斥机制，在锁内复查引用；迁移期间暂停清理。
+- **后续修订：** 阅读器启动时不自动删除已发布的截图。外部 Markdown 编辑器不受阅读器锁约束，扫描后仍可能写入引用；任务到期只撤回读取权限。内部维护清单可用 `find_capture_review_candidates` 只读查看当前没有已知引用的旧截图；清单不是删除授权。
 - 迁移并读回每条历史问答的 conversation_id 和 answered_at，保留原值，旧记录缺失字段时使用空字符串。
 
 ## 3. 后端接口契约（RPC / HTTP / MCP）

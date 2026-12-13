@@ -435,6 +435,7 @@ function publicDoc(d) {
     path: d.path,
     pages: d.pages || 0,
     last_page: d.last_page || 1,
+    ...(d.last_page_intent && { last_page_intent: d.last_page_intent }),
     pdf_offset: Number(d.pdf_offset) || 0,
     page_labels: d.page_labels || null,
     opened_at: d.opened_at || '',
@@ -1161,13 +1162,17 @@ api('/api/doc', async (d) => {
 api('/api/doc/meta', async (d) => {
   const patch = {};
   if (d.pages != null) patch.pages = parseInt(d.pages, 10) || 0;
-  if (d.last_page != null) patch.last_page = parseInt(d.last_page, 10) || 1;
+  if (d.last_page != null) {
+    if (typeof d.fp !== 'string' || !d.fp) return jsonError(400, 'Reading position requires a PDF edition.');
+    patch.last_page = parseInt(d.last_page, 10) || 1;
+  }
   if (d.meta_title != null) patch.meta_title = String(d.meta_title);
   if (d.pdf_offset != null) patch.pdf_offset = parseInt(d.pdf_offset, 10) || 0;
   if (d.page_labels !== undefined) patch.page_labels = d.page_labels;
   const res = await worker.call('update_doc', {
     doc: String(d.doc || ''),
     ...(d.fp ? { fp: String(d.fp) } : {}),
+    ...(patch.last_page !== undefined && d.last_page_intent !== undefined && { last_page_intent: d.last_page_intent }),
     patch,
   });
   const doc = cacheDoc(res?.doc);

@@ -176,6 +176,18 @@ _MY_NOTES_LINE_RE = re.compile(
     r"|(?P<marker><!-- My Notes:(?P<role>start|end)(?=[ \t])[^\r\n]*?-->))[ \t]*\r?$",
     re.MULTILINE,
 )
+_MY_NOTES_SCAN_RE = re.compile(r"^(?: {0,3}(?:`{3,}|~{3,})[^\r\n]*|[^\r\n]*(?:<!--|-->)[^\r\n]*)\r?$",
+                               re.MULTILINE)
+_HTML_COMMENT_TOKEN_RE = re.compile(r"<!--|-->|`+")
+_MD_FRONT_MATTER_LIMIT = 65_536
+_MD_FRONT_MATTER_OPEN_RE = re.compile(r"\A\ufeff?---[ \t]*(?:\r?\n|$)")
+_MD_FRONT_MATTER_END_RE = re.compile(r"^(?:---|\.\.\.)[ \t]*(?:#[^\r\n]*)?\r?$", re.MULTILINE)
+_MD_OWNER_KEY_RE = re.compile(
+    r"""^(?P<key>"doc_id"|'doc_id'|doc_id|"source_fp"|'source_fp'|source_fp)[ \t]*(?::(?P<value>.*)|$)"""
+)
+_MD_OWNER_VALUE_RE = re.compile(
+    r"""(?:"([0-9a-f]+)"|'([0-9a-f]+)'|([0-9a-f]+))(?:[ \t]+#.*)?[ \t]*""", re.IGNORECASE | re.ASCII
+)
 
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ITEM_ID_RE = re.compile(r"^[a-z]{2}_[A-Za-z0-9_]{6,60}$")
@@ -200,6 +212,9 @@ STRING_FIELDS = [
 ]
 
 META_FIELDS = {"pages", "last_page", "meta_title", "opened_at", "pdf_offset", "page_labels"}
+_READER_POSITION_VIEW_RE = re.compile(r"[0-9a-f]{32}")
+_READER_POSITION_MAX_AGE_US = 5 * 60 * 1_000_000
+_READER_POSITION_FUTURE_US = 5 * 1_000_000
 
 
 # `PdfError` is imported from `pdf_db` above so both modules raise the identical exception class.
@@ -599,6 +614,33 @@ def public_doc(doc: dict | None) -> dict | None:
     return out
 
 
+def _reader_position_key(doc_id: str) -> str:
+    return f"reader_position:{doc_id}"
+
+
+def _parse_reader_position(value: Any) -> tuple[int, str] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        return None
+    action, view = value
+    if type(action) is not int or not 0 < action <= 2**53 - 1:
+        return None
+    if not isinstance(view, str) or not _READER_POSITION_VIEW_RE.fullmatch(view):
+        return None
+    return action, view
+
+
+def _reader_position(conn: sqlite3.Connection, doc: dict) -> tuple[int, str] | None:
+    raw = pdf_db._read_meta_ro(conn, _reader_position_key(doc["id"]))
+    if raw:
+        try:
+            fp, action, view = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if fp == doc["fp"]:
+            return _parse_reader_position((action, view))
+    return None
+
+
 def register_doc(value: str, touch: bool = True, *, expected_fp: str | None = None) -> dict:
     p, st, fp = validate_local_pdf(value)
     if expected_fp is not None and fp != expected_fp:
@@ -610,6 +652,7 @@ def register_doc(value: str, touch: bool = True, *, expected_fp: str | None = No
             lib = pdf_db.load_library_ro(conn)
             docs = list(lib["docs"].values())
             doc = match_doc(docs, p, fp)
+            reset_position = doc is None or doc.get("fp") != fp
             now = local_iso()
             if doc is None:
                 doc_id = new_doc_id(lib, fp)
@@ -668,9 +711,11 @@ def register_doc(value: str, touch: bool = True, *, expected_fp: str | None = No
                     doc["opened_at"] = now
                 doc["updated_at"] = now
             pdf_db._upsert_doc_tx(conn, doc, now=now)
+            if reset_position:
+                conn.execute("DELETE FROM schema_meta WHERE key = ?", (_reader_position_key(doc["id"]),))
+            result = dict(doc, last_page_intent=_reader_position(conn, doc))
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
-            result = dict(doc)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -690,7 +735,11 @@ def get_doc(doc_id: str) -> dict | None:
     conn = _open_ro()
     if conn is not None:
         try:
-            return pdf_db.get_doc_ro(conn, did)
+            conn.execute("BEGIN")
+            doc = pdf_db.get_doc_ro(conn, did)
+            if doc:
+                doc["last_page_intent"] = _reader_position(conn, doc)
+            return doc
         finally:
             conn.close()
     d = load_library()["docs"].get(did)
@@ -703,7 +752,9 @@ def list_docs() -> list[dict]:
     return [public_doc(d) for d in docs if isinstance(d, dict)]  # type: ignore[misc]
 
 
-def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | None:
+def update_doc_meta(
+    doc_id: str, patch: dict, fp: str | None = None, *, last_page_intent: Any = None
+) -> dict | None:
     """Update allowed document metadata fields (including `pdf_offset` & `page_labels`).
 
     If `fp` is provided (not None), the update only applies when `doc["fp"] == fp`.
@@ -722,7 +773,28 @@ def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | N
             if fp is not None and doc.get("fp") != fp:
                 conn.execute("COMMIT")
                 return None
-            for k, v in (patch or {}).items():
+            patch = patch or {}
+            position = _reader_position(conn, doc)
+            incoming = _parse_reader_position(last_page_intent)
+            if "last_page" in patch:
+                # Order is a same-device resume hint, not a wall-clock lease.
+                # Bound stale/future input; after a large backward clock jump
+                # a fresh action can replace the now-future saved watermark.
+                now_us = time.time_ns() // 1000
+                accepted = (
+                    incoming is not None and fp == doc["fp"]
+                    and now_us - _READER_POSITION_MAX_AGE_US <= incoming[0] <= now_us + _READER_POSITION_FUTURE_US
+                    and (position is None or position[0] > now_us + _READER_POSITION_FUTURE_US or incoming > position)
+                )
+                legacy = last_page_intent is None and position is None
+                if not accepted and not legacy:
+                    # A duplicate, stale, malformed or legacy write after an
+                    # ordered write must not change the saved position.
+                    patch = {k: v for k, v in patch.items() if k != "last_page"}
+                    if not patch:
+                        conn.execute("COMMIT")
+                        return dict(doc, last_page_intent=position)
+            for k, v in patch.items():
                 if k not in META_FIELDS:
                     continue
                 if k == "pages":
@@ -741,6 +813,12 @@ def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | N
                         continue
                     if n >= 1:
                         doc["last_page"] = n
+                        if incoming is not None:
+                            position = incoming
+                            conn.execute(
+                                "INSERT OR REPLACE INTO schema_meta(key, value) VALUES (?, ?)",
+                                (_reader_position_key(doc["id"]), json.dumps([doc["fp"], *position])),
+                            )
                 elif k == "pdf_offset":
                     try:
                         n = int(v)
@@ -760,7 +838,7 @@ def update_doc_meta(doc_id: str, patch: dict, fp: str | None = None) -> dict | N
             pdf_db._upsert_doc_tx(conn, doc, now=now)
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
-            result = dict(doc)
+            result = dict(doc, last_page_intent=position)
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
@@ -938,11 +1016,7 @@ def clean_rects(rects: Any) -> list[list[float]]:
     return out
 
 
-def save_capture_png(item_id: str, data_or_base64: bytes | str) -> str:
-    """Validate and atomically save a PNG capture to `.pdfnotes/captures/<id>.png`."""
-    sid = str(item_id or "")
-    if not ITEM_ID_RE.match(sid) or not (sid.startswith("ar_") or sid.startswith("qa_") or sid.startswith("tr_")):
-        raise PdfError("Invalid capture item id (must start with ar_, qa_, or tr_)")
+def _capture_png_bytes(data_or_base64: bytes | str) -> bytes:
     if isinstance(data_or_base64, (bytes, bytearray)):
         buf = bytes(data_or_base64)
     else:
@@ -955,9 +1029,16 @@ def save_capture_png(item_id: str, data_or_base64: bytes | str) -> str:
         raise PdfError("Capture is not a valid PNG image")
     if len(buf) > MAX_CAPTURE_BYTES:
         raise PdfError("Capture image exceeds 12 MB")
+    return buf
+
+
+def save_capture_png(item_id: str, data_or_base64: bytes | str) -> str:
+    """Validate and atomically save a PNG capture to `.pdfnotes/captures/<id>.png`."""
+    sid = str(item_id or "")
+    if not ITEM_ID_RE.match(sid) or not (sid.startswith("ar_") or sid.startswith("qa_") or sid.startswith("tr_")):
+        raise PdfError("Invalid capture item id (must start with ar_, qa_, or tr_)")
     rel = f".pdfnotes/captures/{sid}.png"
-    abs_path = NOTES_ROOT / rel
-    write_bytes_atomic(abs_path, buf)
+    write_bytes_atomic(NOTES_ROOT / rel, _capture_png_bytes(data_or_base64))
     return rel
 
 
@@ -1080,29 +1161,102 @@ def after_items_changed(doc_id: str, sync: dict | None = None) -> None:
     pdf_project.refresh_status_best_effort_by_id(doc_id, ensure=False)
 
 
+def _annotation_file_generation(path: str) -> tuple[str, str] | None:
+    import pdf_index
+
+    try:
+        return path, pdf_index._signature(path)
+    except OSError:
+        return None
+
+
+def _verified_annotation_file(doc: dict, expected_fp: str) -> tuple[str, str]:
+    generation = _annotation_file_generation(doc["path"])
+    try:
+        if (doc["fp"] == expected_fp and generation and _verified_book(doc)
+                and _annotation_file_generation(doc["path"]) == generation):
+            return generation
+    except OSError:
+        pass
+    raise PdfError("PDF changed. Reopen before saving.")
+
+
+def _check_annotation_file(path: str, generation: tuple[str, str]) -> None:
+    # Keep full fingerprinting and PDF rendering outside the SQLite write lock.
+    if _annotation_file_generation(path) != generation:
+        raise PdfError("PDF changed. Reopen before saving.")
+
+
+class _StagedAnnotationCapture:
+    def __init__(self, temporary: Path, destination: Path):
+        self.relative = destination.relative_to(NOTES_ROOT).as_posix()
+        self.temporary = temporary
+        self.destination = destination
+        self.identity = temporary.stat()
+        self.published = False
+
+    def publish(self) -> None:
+        if os.path.lexists(self.destination):
+            raise PdfError("Capture name already in use. Try again.")
+        os.replace(self.temporary, self.destination)
+        self.published = True
+
+    def rollback(self) -> None:
+        """Only demote our own published image after a confirmed database rollback."""
+        if self.published:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(self.identity, self.destination.lstat()):
+                    os.replace(self.destination, self.temporary)
+
+
+@contextlib.contextmanager
+def _stage_annotation_capture(kind: str, data: str | bytes | None):
+    if data is None:
+        yield None
+        return
+    png = _capture_png_bytes(data)
+    prefix = "qa_" if kind == "qa" else "ar_"
+    with FileLock(CAPTURES_DIR / ".captures"), tempfile.TemporaryDirectory(
+        dir=CAPTURES_DIR, prefix=".pending-annotation-", ignore_cleanup_errors=True,
+    ) as temp:
+        staged = Path(temp) / "stage.png"
+        staged.write_bytes(png)
+        capture = _StagedAnnotationCapture(staged, CAPTURES_DIR / (prefix + secrets.token_hex(16) + ".png"))
+        yield capture
+
+
 def append_item(doc_id: str, patch: dict, author: str = "agent", *,
-                sync: dict | None = None, expected_fp: str | None = None) -> dict:
+                sync: dict | None = None, expected_fp: str | None = None,
+                expected_file: tuple[str, str] | None = None, capture_png: bytes | None = None) -> dict:
     """Append a new highlight, area capture, or page note without modifying/deleting existing items."""
     if not DOC_ID_RE.match(str(doc_id or "")):
         raise PdfError("Invalid doc_id")
     explicit_id = bool(ITEM_ID_RE.match(str((patch or {}).get("id") or "")))
     item = sanitize_item(patch, None, author=author)
     d = _require_doc(doc_id)
-    if expected_fp is not None and (d["fp"] != expected_fp or not _verified_book(d)):
+    generation = _verified_annotation_file(d, expected_fp) if expected_fp is not None else None
+    if expected_file is not None and generation != expected_file:
         raise PdfError("PDF changed. Reopen before saving.")
+    check_file = (lambda path: _check_annotation_file(path, generation)) if generation is not None else None
     item["source_fp"] = d["fp"]
-    validate_item(item)
-    with _legacy_write_connection(doc_file(doc_id)) as conn:
-        for _attempt in range(3):
-            try:
-                pdf_db.insert_annotation_rw(conn, doc_id, item)
-                break
-            except PdfError:
-                if explicit_id:
-                    raise
-                item["id"] = new_item_id(str(item.get("kind") or "highlight"))
-        else:
-            pdf_db.insert_annotation_rw(conn, doc_id, item)
+    if capture_png is not None and item["kind"] != "area":
+        raise PdfError("A new capture belongs to an area note.")
+
+    with _stage_annotation_capture(item["kind"], capture_png) as capture:
+        if capture:
+            item["image"] = capture.relative
+        validate_item(item)
+        with _legacy_write_connection(doc_file(doc_id)) as conn:
+            for attempt in range(4):
+                try:
+                    pdf_db.insert_annotation_rw(conn, doc_id, item, check_file=check_file,
+                                                publish_capture=capture.publish if capture else None,
+                                                rollback_capture=capture.rollback if capture else None)
+                    break
+                except pdf_db.DuplicateAnnotation:
+                    if explicit_id or attempt == 3:
+                        raise
+                    item["id"] = new_item_id(item["kind"])
     after_items_changed(doc_id, sync)
     return item
 
@@ -1155,23 +1309,17 @@ def upsert_item(
     p = dict(patch or {})
     img_b64 = image_base64 or p.pop("image_base64", None) or p.pop("image_data_url", None)
 
-    if expected_fp is not None:
-        loaded = _require_doc(doc_id)
-        if loaded["fp"] != expected_fp or not _verified_book(loaded):
-            raise PdfError("PDF changed. Reopen before saving.")
+    generation = (_verified_annotation_file(_require_doc(doc_id), expected_fp)
+                  if expected_fp is not None else None)
 
-    saved_capture = None
-
-    def _commit_upsert() -> dict:
-        nonlocal saved_capture
-        if img_b64:
-            kind = p.get("kind") if p.get("kind") in KINDS else "area"
+    kind = p.get("kind") if p.get("kind") in KINDS else "area"
+    with _stage_annotation_capture(kind, img_b64 or None) as capture:
+        if capture:
             item_id = p.get("id") if ITEM_ID_RE.match(str(p.get("id") or "")) else new_item_id(kind)
             if not (str(item_id).startswith("ar_") or str(item_id).startswith("qa_")):
                 item_id = new_item_id("qa" if kind == "qa" else "area")
             p["id"] = item_id
-            saved_capture = save_capture_png(new_item_id("qa" if kind == "qa" else "area"), img_b64)
-            p["image"] = saved_capture
+            p["image"] = capture.relative
         with _legacy_write_connection(doc_file(doc_id)) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -1197,23 +1345,18 @@ def upsert_item(
                     item["edit_version"] = _edit_version(item)
                 pdf_db._bump_items_version_tx(conn, doc_id)
                 pdf_db._bump_lib_version_tx(conn)
+                if generation is not None:
+                    current = conn.execute("SELECT path FROM documents WHERE id=?", (doc_id,)).fetchone()
+                    _check_annotation_file(current["path"], generation)
+                if capture:
+                    capture.publish()
                 conn.execute("COMMIT")
-                return item
             except BaseException:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
+                    if capture:
+                        capture.rollback()
                 raise
-
-    if img_b64:
-        with FileLock(CAPTURES_DIR / ".captures"):
-            try:
-                item = _commit_upsert()
-            except BaseException:
-                if saved_capture:
-                    (NOTES_ROOT / saved_capture).unlink(missing_ok=True)
-                raise
-    else:
-        item = _commit_upsert()
     after_items_changed(doc_id, sync)
     return item
 
@@ -1308,16 +1451,16 @@ def _scan_markdown_capture_refs() -> set[str]:
     return referenced
 
 
-def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
-    """Remove unreferenced `.pdfnotes/captures/*.png` files older than `min_age_seconds`.
+def find_capture_review_candidates(min_age_seconds: float = 86400.0) -> list[Path]:
+    """Read-only inventory of old captures that have no known reference.
 
-    Aborts without deleting anything if SQLite, legacy document JSON, or reader state is unreadable,
-    or if migration is in progress. Preserves captures referenced by annotations, capture_tray,
-    non-terminal ai_tasks snapshots, the active context, Markdown and pending drafts.
-    Does not delete anything if an earlier migration was incomplete.
+    A candidate is not proof that a file is safe to delete. External Markdown
+    editors, copied notes, and backups can create a reference after any scan,
+    and do not share our library lock. Never remove a capture based on this scan.
+    An incomplete migration or unreadable reference source yields no candidates.
     """
     if not CAPTURES_DIR.is_dir():
-        return 0
+        return []
     with FileLock(CAPTURES_DIR / ".captures"):
         referenced: set[str] = set()
         if DB_FILE.is_file():
@@ -1325,21 +1468,21 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
             try:
                 conn = pdf_db.connect_ro(DB_FILE)
                 if conn is None or not pdf_db.is_migrated_ro(conn):
-                    return 0
+                    return []
                 pdf_db.check_legacy_writer_conflict_ro(conn, LIBRARY_FILE, DOCS_DIR)
                 if conn.execute("SELECT 1 FROM schema_meta WHERE key = 'v2_migration_warnings'").fetchone():
-                    return 0
+                    return []
                 referenced.update(pdf_db.list_referenced_captures_ro(conn))
                 remaining = _CAPTURE_SCAN_LIMIT
                 for (draft,) in conn.execute("SELECT draft_text FROM notes_drafts WHERE draft_text IS NOT NULL"):
                     raw = draft.encode("utf-8")
                     remaining -= len(raw)
                     if remaining < 0:
-                        return 0
+                        return []
                     referenced.update(_markdown_capture_refs(raw))
             except (sqlite3.Error, ValueError, PdfError, OSError) as exc:
-                print(f"[pdf-reader] capture cleanup skipped for {DB_FILE}: {exc}", file=sys.stderr)
-                return 0
+                print(f"[pdf-reader] capture inventory skipped for {DB_FILE}: {exc}", file=sys.stderr)
+                return []
             finally:
                 if conn is not None:
                     conn.close()
@@ -1349,8 +1492,8 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
             except FileNotFoundError:
                 doc_paths = []
             except OSError as exc:
-                print(f"[pdf-reader] capture cleanup skipped for {DOCS_DIR}: {exc}", file=sys.stderr)
-                return 0
+                print(f"[pdf-reader] capture inventory skipped for {DOCS_DIR}: {exc}", file=sys.stderr)
+                return []
             for doc_path in doc_paths:
                 if doc_path.suffix != ".json":
                     continue
@@ -1365,34 +1508,34 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
                         if image:
                             referenced.add(os.path.basename(image))
                 except (OSError, ValueError) as exc:
-                    print(f"[pdf-reader] capture cleanup skipped for {doc_path}: {exc}", file=sys.stderr)
-                    return 0
+                    print(f"[pdf-reader] capture inventory skipped for {doc_path}: {exc}", file=sys.stderr)
+                    return []
 
         try:
             if runtime_scope_matches():
                 state = json.loads(STATE_FILE.read_text("utf-8"))
             elif os.path.lexists(STATE_FILE):
-                return 0
+                return []
             else:
                 state = {}
         except FileNotFoundError as exc:
             if STATE_FILE.is_symlink():
-                print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
-                return 0
+                print(f"[pdf-reader] capture inventory skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+                return []
             state = {}
         except (OSError, ValueError) as exc:
-            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: {exc}", file=sys.stderr)
-            return 0
+            print(f"[pdf-reader] capture inventory skipped for {STATE_FILE}: {exc}", file=sys.stderr)
+            return []
 
         active_context = state.get("active_context") if isinstance(state, dict) else None
         if not isinstance(state, dict) or (active_context is not None and not isinstance(active_context, dict)):
-            print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid reader state", file=sys.stderr)
-            return 0
+            print(f"[pdf-reader] capture inventory skipped for {STATE_FILE}: invalid reader state", file=sys.stderr)
+            return []
         if active_context:
             capture = active_context.get("capture_path")
             if capture is not None and not isinstance(capture, str):
-                print(f"[pdf-reader] capture cleanup skipped for {STATE_FILE}: invalid capture path", file=sys.stderr)
-                return 0
+                print(f"[pdf-reader] capture inventory skipped for {STATE_FILE}: invalid capture path", file=sys.stderr)
+                return []
             if capture:
                 referenced.add(os.path.basename(capture.strip()))
         referenced = {name.lower() for name in referenced}
@@ -1406,19 +1549,19 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                print(f"[pdf-reader] capture cleanup failed for {png}: {exc}", file=sys.stderr)
+                print(f"[pdf-reader] capture inventory failed for {png}: {exc}", file=sys.stderr)
                 continue
             if stat.S_ISREG(before.st_mode) and now - before.st_mtime >= min_age_seconds:
                 candidates.append((png, before))
         if not candidates:
-            return 0
+            return []
         try:
             referenced.update(_scan_markdown_capture_refs())
         except (OSError, ValueError) as exc:
-            print(f"[pdf-reader] Markdown capture scan skipped cleanup: {exc}", file=sys.stderr)
-            return 0
+            print(f"[pdf-reader] Markdown capture inventory skipped: {exc}", file=sys.stderr)
+            return []
 
-        removed = 0
+        candidates_for_review: list[Path] = []
         for png, before in candidates:
             if png.name.lower() in referenced:
                 continue
@@ -1427,13 +1570,12 @@ def cleanup_orphan_captures(min_age_seconds: float = 86400.0) -> int:
                 if (os.path.samestat(before, current) and
                         (before.st_ctime_ns, before.st_mtime_ns, before.st_size)
                         == (current.st_ctime_ns, current.st_mtime_ns, current.st_size)):
-                    png.unlink()
-                    removed += 1
+                    candidates_for_review.append(png)
             except FileNotFoundError:
                 continue
             except OSError as exc:
-                print(f"[pdf-reader] capture cleanup failed for {png}: {exc}", file=sys.stderr)
-        return removed
+                print(f"[pdf-reader] capture inventory failed for {png}: {exc}", file=sys.stderr)
+        return sorted(candidates_for_review)
 
 
 def delete_item(doc_id: str, item_id: str, *, sync: dict | None = None, expected_fp=None, expected_version=None) -> dict | None:
@@ -1795,12 +1937,73 @@ def render_item(it: dict) -> list[str]:
     return out
 
 
+def _markdown_front_matter(text: str) -> tuple[re.Match | None, re.Match | None]:
+    opening = _MD_FRONT_MATTER_OPEN_RE.match(text)
+    if opening is None:
+        return None, None
+    closing = _MD_FRONT_MATTER_END_RE.search(text, opening.end(), _MD_FRONT_MATTER_LIMIT + 1)
+    if closing is not None and closing.end() >= _MD_FRONT_MATTER_LIMIT:
+        closing = None
+    return opening, closing
+
+
+def _can_open_document_comment(line: str) -> bool:
+    # An indented code line or a quoted line does not open a top-level
+    # comment that could hide an unquoted My Notes marker later.
+    return not line.startswith("    ") and not line.lstrip(" ").startswith(("\t", ">"))
+
+
+def _html_comment_depth(line: str, depth: int) -> int:
+    """Preserve marker examples in balanced comment blocks, even if nested."""
+    if "<!--" not in line and "-->" not in line:
+        return depth
+    tokens = list(_HTML_COMMENT_TOKEN_RE.finditer(line))
+    next_tick: dict[int, int] = {}
+    tick_closes: dict[int, int] = {}
+    for i in range(len(tokens) - 1, -1, -1):
+        token = tokens[i][0]
+        if token.startswith("`"):
+            size = len(token)
+            if size in next_tick:
+                tick_closes[i] = next_tick[size]
+            next_tick[size] = i
+
+    i = 0
+    while i < len(tokens):
+        match = tokens[i]
+        token = match[0]
+        if token == "-->":
+            depth = max(0, depth - 1)
+        else:
+            if not depth:
+                start = match.start()
+                backslash = start
+                while backslash and line[backslash - 1] == "\\":
+                    backslash -= 1
+                if (start - backslash) % 2:
+                    i += 1
+                    continue
+                if token.startswith("`") and i in tick_closes:
+                    i = tick_closes[i] + 1
+                    continue
+            if token == "<!--":
+                depth += 1
+        i += 1
+    return depth
+
+
 def _my_notes_markers(text: str) -> tuple[re.Match, re.Match] | None:
-    """Locate a unique pair of whole-line marker comments outside fenced code."""
+    """Locate a unique pair of whole-line delimiters outside code and HTML comments."""
     start = end = None
     fence = ""
-    for match in _MY_NOTES_LINE_RE.finditer(text):
-        marker = match["fence"]
+    comment_depth = 0
+    _, header_end = _markdown_front_matter(text)
+    for line in _MY_NOTES_SCAN_RE.finditer(text, header_end.end() if header_end else 0):
+        if comment_depth:
+            comment_depth = _html_comment_depth(line[0], comment_depth)
+            continue
+        match = _MY_NOTES_LINE_RE.fullmatch(text, line.start(), line.end())
+        marker = match["fence"] if match else None
         if fence:
             if marker and marker.startswith(fence) and not match["info"].strip(" \t"):
                 fence = ""
@@ -1808,6 +2011,10 @@ def _my_notes_markers(text: str) -> tuple[re.Match, re.Match] | None:
         if marker:
             if marker.startswith("~") or "`" not in match["info"]:
                 fence = marker
+                continue
+        if not match or not match["role"]:
+            if _can_open_document_comment(line[0]):
+                comment_depth = _html_comment_depth(line[0], comment_depth)
             continue
         if match["role"] == "start":
             if start is not None or end is not None:
@@ -1901,13 +2108,19 @@ def rewrite_markdown_image_paths(md_text: str, dest_dir: Path) -> str:
         return md_text
     start, end = (m.start() for m in markers)
     offset = 0
+    _, header_end = _markdown_front_matter(md_text)
     fence: tuple[str, str] | None = None
+    comment_depth = 0
     for raw_line in md_text.splitlines(keepends=True):
-        in_notes = start <= offset <= end
+        preserve = start <= offset <= end or (header_end is not None and offset < header_end.end())
         offset += len(raw_line)
         line = raw_line.rstrip("\r\n")
         ending = raw_line[len(line):]
-        if in_notes:
+        if preserve:
+            result.append(raw_line)
+            continue
+        if comment_depth:
+            comment_depth = _html_comment_depth(line, comment_depth)
             result.append(raw_line)
             continue
         # Indented/quoted fences in generated list items end with that
@@ -1926,6 +2139,8 @@ def rewrite_markdown_image_paths(md_text: str, dest_dir: Path) -> str:
             fence = marker["indent"], marker["fence"]
             result.append(raw_line)
             continue
+        if _can_open_document_comment(line):
+            comment_depth = _html_comment_depth(line, comment_depth)
         image = image_line.fullmatch(line)
         if not image:
             result.append(raw_line)
@@ -1984,13 +2199,37 @@ def _render_markdown_preserving_marker(
 
 
 def _check_markdown_owner(text: str, doc: dict) -> None:
-    if not text.startswith("---\n") or "\n---\n" not in text[4:]:
+    """Validate present ownership scalars, allowing genuinely absent legacy fields."""
+    opening, closing = _markdown_front_matter(text)
+    if opening is None:
         return
-    metadata = text[4:].split("\n---\n", 1)[0]
-    for field, expected in (("doc_id", doc["id"]), ("source_fp", doc["fp"])):
-        owners = re.findall(rf"^{field}:[ \t]*[\"']?([a-fA-F0-9]+)[\"']?[ \t]*$",
-                           metadata, flags=re.MULTILINE)
-        if any(owner.lower() != expected.lower() for owner in owners):
+    if closing is None:
+        raise PdfError("Markdown front matter is incomplete or too large. The file was preserved.")
+    lines = [line for line in text[opening.end():closing.start()].splitlines()
+             if line.strip() and not line.lstrip().startswith("#")]
+    if not lines:
+        return
+    indent = min(len(line) - len(line.lstrip(" \t")) for line in lines)
+    seen: set[str] = set()
+    owner_continues = False
+    for line in lines:
+        current_indent = len(line) - len(line.lstrip(" \t"))
+        if current_indent > indent:
+            if owner_continues:
+                raise PdfError("Markdown ownership metadata is malformed. The file was preserved.")
+            continue
+        owner = _MD_OWNER_KEY_RE.fullmatch(line[indent:])
+        owner_continues = owner is not None
+        if owner is None:
+            continue
+        field = owner["key"].strip("'\"")
+        value = _MD_OWNER_VALUE_RE.fullmatch((owner["value"] or "").lstrip(" \t"))
+        if value is None or field in seen or "\t" in line[:indent]:
+            raise PdfError("Markdown ownership metadata is malformed. The file was preserved.")
+        seen.add(field)
+        actual = next(group for group in value.groups() if group is not None)
+        expected = str(doc["id" if field == "doc_id" else "fp"])
+        if actual.lower() != expected.lower():
             raise PdfError("Markdown belongs to another PDF or edition. The file was preserved.")
 
 
@@ -2010,7 +2249,7 @@ def _owned_markdown_path(doc: dict) -> Path | None:
                 conn.close()
         if md.is_file():
             with md.open("r", encoding="utf-8") as source:
-                _check_markdown_owner(source.read(65536), doc)
+                _check_markdown_owner(source.read(_MD_FRONT_MATTER_LIMIT + 1), doc)
         elif md.exists():
             return None
     except (OSError, PdfError, UnicodeError):
@@ -2371,7 +2610,7 @@ def notes_my_write(
     did = doc["id"]
     new_notes = _normalize_my_notes(my_notes)
     if extract_user_section(f"{USER_START}\n{new_notes}\n{USER_END}\n") != new_notes:
-        raise PdfError("Close open Markdown code fences and wrap examples of the My Notes markers in a code block. "
+        raise PdfError("Close open Markdown code fences or HTML comments and put My Notes marker examples in a code block. "
                        "Your saved notes were not changed.")
     base_ver = str(base_my_notes_version or "")
     exp_draft = int(expected_draft_version or 0)
@@ -3436,23 +3675,141 @@ def ai_task_complete(
     return result
 
 
-def _publish_upload_exclusive(src: Path, target: Path) -> None:
-    """Publish complete bytes, without replacing a file or symlink another writer created."""
+# Unsupported operation, cross-device, or link-specific permission errors.
+_UPLOAD_UNSUPPORTED = getattr(errno, "ENOTSUP", getattr(errno, "ENOSYS", errno.EINVAL))
+_UPLOAD_FALLBACK_ERRORS = frozenset(
+    code for name in ("EXDEV", "ENOTSUP", "EOPNOTSUPP", "EPERM", "EACCES", "ENOSYS", "EINVAL")
+    if (code := getattr(errno, name, None)) is not None
+)
+
+
+def _rename_upload_exclusive(src: Path, target: Path) -> None:
+    """Move completed bytes atomically, but never replace any destination."""
+    if os.name == "nt":
+        # Unlike POSIX rename(), Windows os.rename() fails if the target exists.
+        os.rename(src, target)
+        return
+
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+    except (ImportError, OSError) as exc:
+        raise OSError(_UPLOAD_UNSUPPORTED, "No atomic, no-replace rename is available") from exc
+    if sys.platform == "darwin":
+        rename = getattr(libc, "renamex_np", None)
+        args = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        values = (os.fsencode(src), os.fsencode(target), 0x00000004)  # RENAME_EXCL
+    elif sys.platform.startswith("linux"):
+        rename = getattr(libc, "renameat2", None)
+        args = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        values = (-100, os.fsencode(src), -100, os.fsencode(target), 1)  # AT_FDCWD, RENAME_NOREPLACE
+    else:
+        rename = None
+    if rename is None:
+        raise OSError(_UPLOAD_UNSUPPORTED, "No atomic, no-replace rename is available")
+    rename.argtypes = args
+    rename.restype = ctypes.c_int
+    if rename(*values) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(target))
+
+
+def _same_upload(path: Path, size: int, fp: str, existing=None) -> bool:
+    """Compare a regular file without treating symlinks as matching imports."""
+    try:
+        st = existing if existing is not None else path.lstat()
+        return (stat.S_ISREG(st.st_mode) and st.st_size == size and fingerprint(str(path)) == fp
+                and os.path.samestat(st, path.lstat()))
+    except OSError:
+        return False
+
+
+def _copy_upload(src: Path, out: BinaryIO, size: int, fp: str) -> None:
+    digest = hashlib.sha256()
+    read = 0
+    with src.open("rb") as incoming:
+        while chunk := incoming.read(1024 * 1024):
+            read += len(chunk)
+            if read > size:
+                break
+            out.write(chunk)
+            digest.update(chunk)
+    if read != size or digest.hexdigest() != fp:
+        raise PdfError("PDF changed during import. Drop it again to retry.")
+    out.flush()
+    os.fsync(out.fileno())
+
+
+def _discard_upload_stage(directory: Path, staged: Path | None) -> None:
+    if staged is not None:
+        staged.unlink(missing_ok=True)
+    # Only remove the private directory if empty; never recursively delete files.
+    with contextlib.suppress(OSError):
+        directory.rmdir()
+
+
+def _discard_unregistered_upload(path: Path, fp: str) -> None:
+    # An interruption after the database commit must not delete the PDF that
+    # the library already points to. If we cannot check, keep the complete file.
+    try:
+        conn = _open_ro()
+        if conn is not None:
+            with contextlib.closing(conn):
+                if conn.execute("SELECT 1 FROM documents WHERE path=? AND fp=?",
+                                (str(path.resolve()), fp)).fetchone():
+                    return
+    except (OSError, sqlite3.Error, PdfError):
+        return
+    _discard_upload_stage(path.parent, path)
+
+
+def _publish_upload_exclusive(src: Path, target: Path, size: int, fp: str) -> tuple[Path, bool]:
+    """Return the actual completed file and whether its private folder needs rollback."""
     try:
         os.link(src, target)
+        return target, False
     except OSError as exc:
-        if exc.errno != errno.EXDEV:
+        if exc.errno not in _UPLOAD_FALLBACK_ERRORS:
             raise
-        tmp = None
+        cross_device = exc.errno == getattr(errno, "EXDEV", None)
+
+    # A destination-side copy is necessary for a cross-device import; keeping
+    # it fully contained here also guarantees the source survives a failed move.
+    prefix = f".pdf-reader-import-{fp[:16]}-"
+    for previous in target.parent.glob(prefix + "*"):
         try:
-            with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".upload-", suffix=".tmp", delete=False) as dst:
-                tmp = Path(dst.name)
-                with src.open("rb") as incoming:
-                    shutil.copyfileobj(incoming, dst)
-            os.link(tmp, target)
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
+            if stat.S_ISDIR(previous.lstat().st_mode) and _same_upload(previous / target.name, size, fp):
+                return previous / target.name, False
+        except OSError:
+            continue
+    directory = Path(tempfile.mkdtemp(dir=target.parent, prefix=prefix))
+    staged = directory / target.name
+    created = keep = False
+    try:
+        with staged.open("xb") as out:
+            created = True
+            _copy_upload(src, out, size, fp)
+        if cross_device:
+            try:
+                os.link(staged, target)
+                return target, False
+            except OSError as exc:
+                if exc.errno not in _UPLOAD_FALLBACK_ERRORS:
+                    raise
+        try:
+            _rename_upload_exclusive(staged, target)
+            return target, False
+        except OSError as exc:
+            if exc.errno not in _UPLOAD_FALLBACK_ERRORS:
+                raise
+        # FAT and network filesystems can lack both operations. Keep the fully
+        # written PDF inside its exclusively allocated private directory, not in
+        # a partially written public filename or via a blind POSIX rename.
+        keep = True
+        return staged, True
+    finally:
+        if not keep:
+            _discard_upload_stage(directory, staged if created else None)
 
 
 def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
@@ -3488,28 +3845,34 @@ def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
             raise
     try:
         with FileLock(IMPORT_DIR / ".upload"):
+            staged = False
             for i in range(1, 10_001):
                 target = IMPORT_DIR / (f"{stem}.pdf" if i == 1 else f"{stem} ({i}).pdf")
                 try:
                     existing = target.lstat()
                 except FileNotFoundError:
                     try:
-                        _publish_upload_exclusive(src, target)
+                        target, staged = _publish_upload_exclusive(src, target, src_size, src_fp)
                         break
                     except FileExistsError:
                         # A competing process won after lstat. Never overwrite.
+                        if _same_upload(target, src_size, src_fp):
+                            break
                         continue
                     except OSError as exc:
                         raise PdfError("Cannot safely import this PDF without replacing another file.") from exc
-                if stat.S_ISREG(existing.st_mode) and existing.st_size == src_size:
-                    try:
-                        if fingerprint(str(target)) == src_fp and os.path.samestat(existing, target.lstat()):
-                            break
-                    except OSError:
-                        continue
+                if _same_upload(target, src_size, src_fp, existing):
+                    break
             else:
                 raise PdfError("Too many PDFs with this name. Rename the file before importing.")
-            doc = register_doc(str(target), expected_fp=src_fp)
+            try:
+                doc = register_doc(str(target), expected_fp=src_fp)
+            except BaseException:
+                # A private unpublished stage can be discarded. Never unlink a
+                # public target (or a reused file) that someone could have changed.
+                if staged:
+                    _discard_unregistered_upload(target, src_fp)
+                raise
             if temp_path:
                 src.unlink(missing_ok=True)
     finally:
@@ -3706,7 +4069,8 @@ def _dispatch_rpc(method: str, params: dict) -> Any:
         patch = p.get("patch") if isinstance(p.get("patch"), dict) else {
             k: p[k] for k in META_FIELDS if k in p
         }
-        updated = update_doc_meta(doc_id, patch, fp=str(fp) if fp is not None else None)
+        updated = update_doc_meta(doc_id, patch, fp=str(fp) if fp is not None else None,
+                                  last_page_intent=p.get("last_page_intent"))
         return {"doc": public_doc(updated)}
 
     if method == "forget_doc":
@@ -4010,10 +4374,8 @@ def run_stdio_worker() -> int:
         ai_task_expire_stale()
     except Exception as exc:
         print(f"[pdf-reader] stale task sweep failed: {exc}", file=sys.stderr)
-    try:
-        cleanup_orphan_captures()
-    except Exception as exc:
-        print(f"[pdf-reader] capture cleanup failed: {exc}", file=sys.stderr)
+    # Published capture paths can be referenced by external editors at any time.
+    # Expire access to stale tasks, but never delete their capture files at startup.
     next_card_cleanup = 0
     for raw_line in sys.stdin:
         line = raw_line.strip()

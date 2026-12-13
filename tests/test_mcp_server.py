@@ -823,7 +823,7 @@ class TestMcpEndToEnd(unittest.TestCase):
         with self.srv.FileLock(target, timeout=0.1):
             self.assertTrue(target.with_suffix(".json.lockfile").exists())
 
-    def test_capture_cleanup_preserves_files_when_references_cannot_be_read(self) -> None:
+    def test_capture_inventory_preserves_files_when_references_cannot_be_read(self) -> None:
         store = self.srv.pdf_store
         store.claim_runtime_scope()
         capture = store.CAPTURES_DIR / "ar_example.png"
@@ -836,24 +836,24 @@ class TestMcpEndToEnd(unittest.TestCase):
 
         state_file.write_text("{", encoding="utf-8")
         with patch("sys.stderr") as stderr:
-            self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertEqual(store.find_capture_review_candidates(min_age_seconds=0), [])
             self.assertIn(str(state_file), stderr.write.call_args_list[0].args[0])
         self.assertTrue(capture.exists())
 
         store.write_json_atomic(state_file, {"active_context": {"capture_path": str(capture)}})
-        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+        self.assertEqual(store.find_capture_review_candidates(min_age_seconds=0), [])
         self.assertTrue(capture.exists())
 
         store.write_json_atomic(state_file, {})
         broken_doc.write_text("{", encoding="utf-8")
         with patch("sys.stderr") as stderr:
-            self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertEqual(store.find_capture_review_candidates(min_age_seconds=0), [])
             self.assertIn(str(broken_doc), stderr.write.call_args_list[0].args[0])
         self.assertTrue(capture.exists())
 
         broken_doc.unlink()
-        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 1)
-        self.assertFalse(capture.exists())
+        self.assertEqual(store.find_capture_review_candidates(min_age_seconds=0), [capture])
+        self.assertTrue(capture.exists())
 
     def test_pdf_navigate_writes_nav_request_cleanly(self) -> None:
         opened = self.srv.pdf_open(path=str(self.pdf_path), page=1, launch_browser=False)
@@ -2016,7 +2016,7 @@ setInterval(() => {}, 500);
 class TestM1SqliteStorageMigration(unittest.TestCase):
     """M1 PR #1 acceptance tests: SQLite WAL engine, v2->v3 lossless migration,
     read-only isolation, OCR mirror retry, cross-book note_id disambiguation,
-    SQLite-backed orphan capture cleanup, and poll_sigs RPC."""
+    SQLite-backed capture reference inventory, and poll_sigs RPC."""
 
     def setUp(self) -> None:
         import pdf_db
@@ -2329,7 +2329,7 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         with self.assertRaises(self.db.PdfError):
             self.store.update_doc_meta(doc["id"], {"last_page": 1})
 
-    def test_sqlite_cleanup_orphan_captures_and_fail_closed(self) -> None:
+    def test_sqlite_capture_inventory_fails_closed(self) -> None:
         doc = self.store.register_doc(str(self.pdf_a))
         self.store.CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
         png_bytes = self.store.PNG_SIG + b"\x00" * 32
@@ -2400,21 +2400,21 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
             {"active_context": {"capture_path": str(keep_state)}},
         )
 
-        removed = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
-        self.assertEqual(removed, 2)
+        candidates = self.store.find_capture_review_candidates(min_age_seconds=0.0)
+        self.assertCountEqual(candidates, [drop_orphan, drop_done_task])
         for p in (keep_annot, keep_tray, keep_task, keep_state):
             self.assertTrue(p.exists(), f"{p.name} must be preserved")
-        self.assertFalse(drop_orphan.exists())
-        self.assertFalse(drop_done_task.exists())
+        self.assertTrue(drop_orphan.exists())
+        self.assertTrue(drop_done_task.exists())
 
         # Fail-closed when runtime state is corrupt
         extra = self.store.CAPTURES_DIR / "ar_20260101_000007_0000.png"
         extra.write_bytes(png_bytes)
         self.store.STATE_FILE.write_text("{corrupt", "utf-8")
-        self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0.0), 0)
+        self.assertEqual(self.store.find_capture_review_candidates(min_age_seconds=0.0), [])
         self.assertTrue(extra.exists())
 
-    def test_capture_cleanup_protects_markdown_proposals_and_pending_sqlite_notes(self) -> None:
+    def test_capture_inventory_protects_markdown_proposals_and_pending_sqlite_notes(self) -> None:
         doc = self.store.register_doc(str(self.pdf_a))
         self.store.CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
         original, proposal, recovery, draft, orphan = [
@@ -2453,10 +2453,15 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         )
         self.assertEqual(json.loads(result.stdout)["id"], "startup")
         self.assertTrue(json.loads(result.stdout)["ok"], result.stdout)
-        self.assertFalse(orphan.exists())
+        self.assertTrue(orphan.exists(), "the work process must not delete a capture even before it has a reference")
         self.assertTrue(all(image.exists() for image in (original, proposal, recovery, draft)))
+        self.assertEqual(self.store.find_capture_review_candidates(min_age_seconds=0), [orphan])
+        # An outside editor can save a reference immediately after an inventory.
+        self.store.markdown_path(doc).write_text(f"![late](.pdfnotes/captures/{orphan.name})\n", encoding="utf-8")
+        self.assertTrue(orphan.exists())
+        self.assertNotIn(orphan, self.store.find_capture_review_candidates(min_age_seconds=0))
 
-    def test_capture_cleanup_skips_incomplete_migration_or_uninspectable_markdown(self) -> None:
+    def test_capture_inventory_skips_incomplete_migration_or_uninspectable_markdown(self) -> None:
         self.store.register_doc(str(self.pdf_a))
         self.store.CAPTURES_DIR.mkdir(parents=True, exist_ok=True)
         image = self.store.CAPTURES_DIR / "ar_fixture_uncertain.png"
@@ -2464,14 +2469,14 @@ class TestM1SqliteStorageMigration(unittest.TestCase):
         conn = self.db.connect_rw(self.store.DB_FILE)
         try:
             conn.execute("INSERT INTO schema_meta(key, value) VALUES ('v2_migration_warnings', '[]')")
-            self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertEqual(self.store.find_capture_review_candidates(min_age_seconds=0), [])
             self.assertTrue(image.exists())
             conn.execute("DELETE FROM schema_meta WHERE key = 'v2_migration_warnings'")
         finally:
             conn.close()
         (self.notes_dir / "oversized.md").write_text("large document", encoding="utf-8")
         with patch.object(self.store, "_CAPTURE_SCAN_LIMIT", 4):
-            self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0), 0)
+            self.assertEqual(self.store.find_capture_review_candidates(min_age_seconds=0), [])
         self.assertTrue(image.exists())
 
     def test_stdio_worker_poll_sigs_rpc(self) -> None:
@@ -2992,14 +2997,14 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "not both"):
             self.srv.pdf_current(task_id="tk_1", handoff_id=hid)
 
-        # Unexpired handoff protects its 2 PNGs from orphan cleanup, while unselected #2 is cleaned
-        removed_before = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
-        self.assertEqual(removed_before, 1)
+        # An unexpired handoff protects the two selected PNGs in the inventory.
+        before = self.store.find_capture_review_candidates(min_age_seconds=0.0)
+        self.assertEqual(before, [self.notes_dir / t2["item"]["image_rel"]])
         self.assertTrue((self.notes_dir / t1["item"]["image_rel"]).exists())
-        self.assertFalse((self.notes_dir / t2["item"]["image_rel"]).exists())
+        self.assertTrue((self.notes_dir / t2["item"]["image_rel"]).exists())
         self.assertTrue((self.notes_dir / t3["item"]["image_rel"]).exists())
 
-        # Expire the handoff -> pdf_current raises expired error and cleanup releases its 2 PNGs
+        # Expiry blocks MCP access immediately; exiting this reference set does not delete image files.
         conn = self.db.connect_rw(self.store.DB_FILE)
         try:
             conn.execute("UPDATE ai_tasks SET expires_at = 1 WHERE id = ?", (storage_id,))
@@ -3008,10 +3013,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
         with self.assertRaisesRegex(self.db.PdfError, "expired"):
             self.srv.pdf_current(handoff_id=hid)
-        removed_after = self.store.cleanup_orphan_captures(min_age_seconds=0.0)
-        self.assertEqual(removed_after, 2)
-        self.assertFalse((self.notes_dir / t1["item"]["image_rel"]).exists())
-        self.assertFalse((self.notes_dir / t3["item"]["image_rel"]).exists())
+        after = self.store.find_capture_review_candidates(min_age_seconds=0.0)
+        self.assertCountEqual(after, [self.notes_dir / item["item"]["image_rel"] for item in (t1, t2, t3)])
+        self.assertTrue(all(path.is_file() for path in after))
 
     def test_two_mcp_tasks_across_docs_snapshot_isolation_and_add_note_closeout(self) -> None:
         doc_a = self.doc_a["id"]
@@ -4787,7 +4791,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         direct = {**req, "execution_mode": "direct", "owner_id": "gw-single", "single_destination": "mock-model"}
         first = store._dispatch_rpc("ai_task_create", direct)["task"]
         store.ai_task_fail(first["id"], "fixture_failure", owner_id="gw-single")
-        self.assertEqual(store.cleanup_orphan_captures(min_age_seconds=0), 0)
+        self.assertEqual(store.find_capture_review_candidates(min_age_seconds=0), [])
         retry = {**direct, "retry_of": first["id"], "idempotency_key": "single-retry"}
         for change in ({"prompt": "Different question"}, {"single_destination": "other-model"},
                        {"single_selection": {**area, "bbox": [.2, .2, .4, .3]}}):
@@ -4960,7 +4964,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "different request"):
             self.store._dispatch_rpc("ai_task_create", {**request, "owner_id": "other-gateway"})
         self.store.ai_task_fail(task["id"], "timeout", owner_id="gw-test")
-        self.store.cleanup_orphan_captures(min_age_seconds=0)
+        self.store.find_capture_review_candidates(min_age_seconds=0)
         request.update(retry_of=task["id"], idempotency_key="request2")
         for change in ({"prompt": "new prompt"}, {"tray_ids": []}, {"tray_ids": None}, {"anchor_page": 1},
                        {"anchor_bbox": [.1, .2, .3, .4]}, {"anchor_quote": "new quote"}):
@@ -5198,8 +5202,9 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(self.store.ai_task_list(doc_id, active_only=True), [])
         with self.assertRaisesRegex(self.db.PdfError, "expired"):
             self.srv.pdf_add_note(comment="Late answer", source_task_id=t_exp["id"])
-        self.assertEqual(self.store.cleanup_orphan_captures(min_age_seconds=0.0), 1)
-        self.assertFalse((self.notes_dir / t_cap["image_rel"]).exists())
+        candidate = self.notes_dir / t_cap["image_rel"]
+        self.assertEqual(self.store.find_capture_review_candidates(min_age_seconds=0.0), [candidate])
+        self.assertTrue(candidate.exists())
 
     def test_pdf_current_keeps_legacy_pinned_context_private_from_the_tray(self) -> None:
         doc_id = self.doc_a["id"]
