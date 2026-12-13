@@ -490,7 +490,7 @@ export async function openKnowledge(initialize = false) {
     let clamped = clamp(pct, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
     if (sw > 0) {
       const drawerEl = document.getElementById('drawer');
-      const drawerW = drawerEl && !drawerEl.classList.contains('hidden') && stageEl.classList.contains('wide')
+      const drawerW = drawerEl && !drawerEl.classList.contains('hidden')
         ? (drawerEl.offsetWidth || 280) : 0;
       const notesEl = document.getElementById('notes-split');
       const notesW = notesEl && !notesEl.classList.contains('hidden') && !stageEl.classList.contains('split-vertical')

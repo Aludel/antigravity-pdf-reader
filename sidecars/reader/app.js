@@ -70,15 +70,15 @@ const I18N = {
     red: '难点',
     green: '概念',
     blue: '疑问',
-    areaChip: '⬚ 框选',
-    noteChip: '📝 页笔记',
-    qaChip: '❓ 历史问答',
+    areaChip: '框选',
+    noteChip: '页笔记',
+    qaChip: '历史问答',
     nativeChip: 'PDF 原生',
     addNoteChip: '＋ 页笔记',
     noteBtn: '批注',
-    pinBtn: '📌 快捷提问',
+    pinBtn: '快捷提问',
     pinTitle: '单条快捷提问：暂存当前内容，直接切到对话框提问',
-    areaPinBtn: '📌 快捷提问',
+    areaPinBtn: '快捷提问',
     areaPinTitle: '单条快捷提问：暂存此截图，直接切到对话框提问',
     addTrayBtn: '＋ 多选/批注',
     addTrayTitle: '加入多选收集栏：支持跨页攒多条文字或截图一起提问，或生成 AI 批注写回 PDF',
@@ -124,7 +124,7 @@ const I18N = {
     findPlaceholder: '在文档中搜索…（Enter 下一个，Shift+Enter 上一个）',
     noResults: '0 结果',
     cropHint: '拖拽框选公式、图表或任意区域（Esc 取消）',
-    pageNoteTitle: (p) => `📝 第 ${p} 页笔记`,
+    pageNoteTitle: (p) => `第 ${p} 页笔记`,
     pageNotePlaceholder: '记录本页要点、推导或待查问题…（⌘Enter 保存）',
     commentPlaceholder: '添加批注…（⌘Enter 保存，Esc 取消）',
     cancel: '取消',
@@ -148,16 +148,16 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp} (PDF p.${p})` : `第 ${p} 页`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp}` : `p.${p}`),
     jump: '跳转',
-    pinCtx: '📌 快捷提问',
+    pinCtx: '快捷提问',
     copy: '复制',
     copyAns: '复制回答',
     del: '删除',
     showMore: '展开',
     showLess: '收起',
-    pageNoteBadge: '📝 页笔记',
-    aiNoteBadge: '🤖 AI 笔记',
-    areaBadge: '⬚ 区域摘录',
-    qaBadge: '❓ 历史问答',
+    pageNoteBadge: '页笔记',
+    aiNoteBadge: 'AI 笔记',
+    areaBadge: '区域摘录',
+    qaBadge: '历史问答',
     nativeBadge: 'PDF 原生',
     byAgent: '· Agent',
     addCommentHint: '点击添加批注…',
@@ -209,15 +209,15 @@ const I18N = {
     red: 'Hard',
     green: 'Concept',
     blue: 'Question',
-    areaChip: '⬚ Area',
-    noteChip: '📝 Notes',
-    qaChip: '❓ Q&A',
+    areaChip: 'Area',
+    noteChip: 'Notes',
+    qaChip: 'Q&A',
     nativeChip: 'PDF Native',
     addNoteChip: '＋ Note',
     noteBtn: 'Note',
-    pinBtn: '📌 Quick Ask',
+    pinBtn: 'Quick Ask',
     pinTitle: 'Single quick ask: pin this selection and ask directly in chat',
-    areaPinBtn: '📌 Quick Ask',
+    areaPinBtn: 'Quick Ask',
     areaPinTitle: 'Single quick ask: pin this crop and ask directly in chat',
     addTrayBtn: '＋ Multi / AI Note',
     addTrayTitle: 'Add to multi-item collector: combine selections/crops across pages or generate an AI PDF annotation',
@@ -263,7 +263,7 @@ const I18N = {
     findPlaceholder: 'Find in document… (Enter next, Shift+Enter previous)',
     noResults: '0 results',
     cropHint: 'Drag to select an equation, figure, or region (Esc to cancel)',
-    pageNoteTitle: (p) => `📝 Page ${p} Note`,
+    pageNoteTitle: (p) => `Page ${p} Note`,
     pageNotePlaceholder: 'Write takeaways, summary, or open questions for this page… (⌘Enter to save)',
     commentPlaceholder: 'Add a comment… (⌘Enter to save, Esc to cancel)',
     cancel: 'Cancel',
@@ -287,16 +287,16 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp} (PDF p.${p})` : `Page ${p}`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp}` : `p.${p}`),
     jump: 'Jump',
-    pinCtx: '📌 Quick Ask',
+    pinCtx: 'Quick Ask',
     copy: 'Copy',
     copyAns: 'Copy Answer',
     del: 'Delete',
     showMore: 'Show more',
     showLess: 'Show less',
-    pageNoteBadge: '📝 Page Note',
-    aiNoteBadge: '🤖 AI Note',
-    areaBadge: '⬚ Area',
-    qaBadge: '❓ Q&A',
+    pageNoteBadge: 'Page Note',
+    aiNoteBadge: 'AI Note',
+    areaBadge: 'Area',
+    qaBadge: 'Q&A',
     nativeBadge: 'PDF',
     byAgent: '· Agent',
     addCommentHint: 'Add comment…',
@@ -384,6 +384,49 @@ function el(tag, cls = '', text = null) {
   if (cls) node.className = cls;
   if (text !== null && text !== undefined) node.textContent = text;
   return node;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const ICON_SPECS = {
+  ask: [
+    ['path', { d: 'M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z' }],
+    ['path', { class: 'ico-fill', d: 'M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z' }],
+  ],
+  note: [
+    ['path', { d: 'M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' }],
+    ['path', { d: 'M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z' }],
+  ],
+  area: [
+    ['path', { d: 'M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2' }],
+  ],
+  ai: [
+    ['path', { d: 'M12 3Q13.1 10.9 21 12Q13.1 13.1 12 21Q10.9 13.1 3 12Q10.9 10.9 12 3Z' }],
+  ],
+  qa: [
+    ['circle', { cx: '12', cy: '12', r: '9' }],
+    ['path', { d: 'M9.6 9.3a2.6 2.6 0 0 1 4.9.9c0 1.6-2.5 2.1-2.5 3.3' }],
+    ['circle', { class: 'ico-fill', cx: '12', cy: '16.8', r: '1' }],
+  ],
+};
+
+function svgIco(name, cls = 'ico ico-xs') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of ICON_SPECS[name] || []) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.appendChild(node);
+  }
+  return svg;
+}
+
+function setIconLabel(node, iconName, text) {
+  if (!node) return;
+  const lbl = el('span', 'btn-lbl', text);
+  if (iconName) node.replaceChildren(svgIco(iconName), lbl);
+  else node.replaceChildren(lbl);
 }
 
 function clamp(v, lo, hi) {
@@ -547,13 +590,13 @@ function applyI18n() {
   $('fchip-red').textContent = t.red;
   $('fchip-green').textContent = t.green;
   $('fchip-blue').textContent = t.blue;
-  $('fchip-area').textContent = t.areaChip;
-  $('fchip-note').textContent = t.noteChip;
-  $('fchip-qa').textContent = t.qaChip;
+  setIconLabel($('fchip-area'), 'area', t.areaChip);
+  setIconLabel($('fchip-note'), 'note', t.noteChip);
+  setIconLabel($('fchip-qa'), 'qa', t.qaChip);
   $('fchip-native').textContent = t.nativeChip;
   $('drawer-add-note').textContent = t.addNoteChip;
   $('sel-comment').textContent = t.noteBtn;
-  $('sel-pin').textContent = t.pinBtn;
+  setIconLabel($('sel-pin'), 'ask', t.pinBtn);
   $('sel-pin').title = t.pinTitle;
   if ($('sel-tray')) {
     $('sel-tray').textContent = t.addTrayBtn;
@@ -563,14 +606,14 @@ function applyI18n() {
   $('sel-followup-label').textContent = t.highlighted;
   $('sel-followup-comment').textContent = t.addComment;
   $('sel-followup-undo').textContent = t.undo;
-  $('area-pin').textContent = t.areaPinBtn;
+  setIconLabel($('area-pin'), 'ask', t.areaPinBtn);
   $('area-pin').title = t.areaPinTitle;
   if ($('area-tray')) {
     $('area-tray').textContent = t.addTrayBtn;
     $('area-tray').title = t.addTrayTitle;
   }
   $('area-copy').textContent = t.copyImgBtn;
-  $('pop-pin').textContent = t.pinCtx;
+  setIconLabel($('pop-pin'), 'ask', t.pinCtx);
   $('pop-pin').title = t.pinTitle;
   $('pop-copy').textContent = t.copyBtn;
   $('pn-text').placeholder = t.pageNotePlaceholder;
@@ -589,6 +632,16 @@ function applyI18n() {
   $('mi-initialize').textContent = S.lang === 'zh' ? 'PDF 初始化' : 'Initialize PDF';
   $('mi-knowledge').textContent = S.lang === 'zh' ? '知识导图与星图' : 'Knowledge map';
   if ($('mi-rotate')) $('mi-rotate').textContent = S.lang === 'zh' ? '旋转 90°' : 'Rotate 90°';
+  if ($('btn-page-note')) {
+    const nLabel = S.lang === 'zh' ? '右侧笔记栏 (N)' : 'Notes Sidebar (N)';
+    $('btn-page-note').title = nLabel;
+    $('btn-page-note').setAttribute('aria-label', nLabel);
+  }
+  if ($('btn-drawer')) {
+    const dLabel = S.lang === 'zh' ? '右侧目录与笔记' : 'Contents & Notes Sidebar';
+    $('btn-drawer').title = dLabel;
+    $('btn-drawer').setAttribute('aria-label', dLabel);
+  }
   if ($('btn-knowledge')) {
     const kLabel = S.lang === 'zh' ? '知识导图 (K)' : 'Knowledge Map (K)';
     $('btn-knowledge').title = kLabel;
@@ -910,13 +963,13 @@ container.addEventListener('wheel', (e) => {
   });
 }, { passive: false });
 
-// Responsive layout: >= 680px docks drawer side-by-side, compact hides zoom on narrow panes
+// Responsive layout: drawer always docks on right; split-vertical only on narrow panes (< 640px)
 const appEl = $('app');
 let resizeRaf = 0;
 function syncResponsiveLayout() {
   const sw = stage.clientWidth;
   stage.classList.toggle('wide', sw >= 680);
-  stage.classList.toggle('split-vertical', sw < 720);
+  stage.classList.toggle('split-vertical', sw < 640);
   const aw = appEl?.clientWidth || sw;
   appEl?.classList.toggle('compact', aw < 620);
   appEl?.classList.toggle('ultra-compact', aw < 400);
@@ -1571,7 +1624,7 @@ function toggleContextPreview() {
     return;
   }
   const pageText = T().pageLabel(ac.page, bookPageFor(ac.page));
-  $('ctx-preview-title').textContent = ac.kind === 'area' ? `⬚ ${pageText}` : `📌 ${pageText}`;
+  setIconLabel($('ctx-preview-title'), ac.kind === 'area' ? 'area' : 'ask', pageText);
   const img = $('ctx-preview-img');
   const qEl = $('ctx-preview-quote');
   if (ac.kind === 'area') {
@@ -2642,11 +2695,12 @@ function openPopover(it, { focus = false, anchor = null, pinned = true } = {}) {
   if (badge) {
     let badgeText = '';
     let badgeKind = '';
-    if (it.kind === 'ai_note') { badgeText = T().aiNoteBadge; badgeKind = 'ai'; }
-    else if (isQa) { badgeText = T().qaBadge; badgeKind = 'ai'; }
+    let badgeIcon = '';
+    if (it.kind === 'ai_note') { badgeText = T().aiNoteBadge; badgeKind = 'ai'; badgeIcon = 'ai'; }
+    else if (isQa) { badgeText = T().qaBadge; badgeKind = 'ai'; badgeIcon = 'qa'; }
     else if (isNative) { badgeText = T().nativeBadge; badgeKind = 'native'; }
-    else if (it.author === 'agent') { badgeText = '🤖 Agent'; badgeKind = 'ai'; }
-    badge.textContent = badgeText;
+    else if (it.author === 'agent') { badgeText = 'Agent'; badgeKind = 'ai'; badgeIcon = 'ai'; }
+    setIconLabel(badge, badgeIcon, badgeText);
     badge.dataset.kind = badgeKind;
     badge.classList.toggle('hidden', !badgeText);
   }
@@ -2860,7 +2914,7 @@ function openPageNote() {
   }
   closeFloating();
   const bp = bookPageFor(S.page);
-  $('pn-head-label').textContent = T().pageNoteTitle(T().shortPage(S.page, bp));
+  setIconLabel($('pn-head-label'), 'note', T().pageNoteTitle(T().shortPage(S.page, bp)));
   $('pn-text').value = '';
   const box = $('page-note');
   box.dataset.page = String(S.page);
@@ -3156,6 +3210,9 @@ function drawerOpen() {
 function openDrawer(tab = S.drawerTab, focusId = null) {
   showBar();
   window.__pdfReaderM1?.closeNotesSplit?.();
+  if ((stage.clientWidth || 0) < 920 && window.__pdfReaderM1?.isKnowledgeOpen?.()) {
+    window.__pdfReaderM1.closeKnowledge();
+  }
   S.drawerTab = tab;
   $('drawer').classList.remove('hidden');
   $('btn-drawer').classList.add('active');
@@ -3250,9 +3307,11 @@ function mountComment(node, it, autoEdit = false) {
   });
 }
 
-function actionBtn(label, fn, title = '') {
-  const b = el('button', 'tbtn', label);
+function actionBtn(label, fn, title = '', iconName = '') {
+  const b = el('button', 'tbtn');
   b.type = 'button';
+  if (iconName) setIconLabel(b, iconName, label);
+  else b.textContent = label;
   if (title) b.title = title;
   b.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -3435,14 +3494,22 @@ function noteCard(it) {
   const head = el('div', 'card-head');
 
   if (it.kind === 'qa') {
-    head.append(el('span', 'label', T().qaBadge));
+    const lbl = el('span', 'label');
+    setIconLabel(lbl, 'qa', T().qaBadge);
+    head.append(lbl);
   } else if (it.kind === 'note') {
-    head.append(el('span', 'label', T().pageNoteBadge));
+    const lbl = el('span', 'label');
+    setIconLabel(lbl, 'note', T().pageNoteBadge);
+    head.append(lbl);
   } else if (it.kind === 'ai_note') {
-    head.append(el('span', 'label', T().aiNoteBadge));
+    const lbl = el('span', 'label');
+    setIconLabel(lbl, 'ai', T().aiNoteBadge);
+    head.append(lbl);
   } else if (it.kind === 'area') {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
-    head.append(el('i', `dot dot-${color}`), el('span', 'label', `${colorLabel(color)} · ${T().areaBadge}`));
+    const lbl = el('span', 'label');
+    setIconLabel(lbl, 'area', `${colorLabel(color)} · ${T().areaBadge}`);
+    head.append(el('i', `dot dot-${color}`), lbl);
   } else {
     const color = COLORS.includes(it.color) ? it.color : 'yellow';
     head.append(el('i', `dot dot-${color}`), el('span', 'label', colorLabel(color)));
@@ -3512,7 +3579,7 @@ function noteCard(it) {
 
   const actions = el('div', 'card-actions');
   actions.append(actionBtn(T().jump, () => goToItem(it)));
-  actions.append(actionBtn(T().pinCtx, () => pinItemAsContext(it)));
+  actions.append(actionBtn(T().pinCtx, () => pinItemAsContext(it), T().pinTitle, 'ask'));
   if (it.kind === 'qa' && it.answer) actions.append(actionBtn(T().copyAns, () => copyText(it.answer)));
   else actions.append(actionBtn(T().copy, () => copyText(it.quote || it.comment || it.question || '')));
   if (!isNative) actions.append(actionBtn(T().del, () => deleteItems([it.id])));
@@ -3538,8 +3605,8 @@ function renderToc(body) {
       b.addEventListener('click', () => {
         if (item.dest) linkService.goToDestination(item.dest);
         else if (item.url) window.open(item.url, '_blank', 'noreferrer');
-        // Auto-close overlay drawer on narrow panes after TOC jump
-        if (!stage.classList.contains('wide')) closeDrawer();
+        // Keep docked drawer open except on ultra-narrow panes
+        if ((stage.clientWidth || 0) < 440) closeDrawer();
       });
       body.append(b);
       if (item.items?.length && level < 4) walk(item.items, level + 1);

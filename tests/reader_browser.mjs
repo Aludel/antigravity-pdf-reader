@@ -150,6 +150,42 @@ doc.save(sys.argv[1])
   assert.doesNotMatch(readFileSync(md, 'utf8'), /Saved \$\$x\^2\$\$/);
   await page.reload();
   await page.waitForFunction(() => window.__pdfReaderBridge?.items[0]?.comment === 'Saved $$x^2$$');
+  // Verify drawer always docks on the right side (never floats over PDF) even on narrow panes,
+  // and notes-split docks on the right sidebar at typical 700px sidecar widths without clipping.
+  await page.setViewportSize({ width: 630, height: 780 });
+  await page.click('#btn-drawer');
+  await page.waitForSelector('#drawer:not(.hidden)');
+  const dockedDrawer = await page.evaluate(() => {
+    const dr = document.getElementById('drawer');
+    const vs = document.getElementById('viewer-shell');
+    const drRect = dr.getBoundingClientRect();
+    const vsRect = vs.getBoundingClientRect();
+    return {
+      position: getComputedStyle(dr).position,
+      overlap: vsRect.right - drRect.left,
+      drWidth: drRect.width,
+    };
+  });
+  assert.equal(dockedDrawer.position, 'relative', 'Notes drawer must dock in right sidebar instead of floating');
+  assert.ok(dockedDrawer.overlap <= 1, `Docked drawer should not overlap PDF viewer, got overlap=${dockedDrawer.overlap}`);
+  await page.click('#drawer-close');
+  await page.setViewportSize({ width: 700, height: 780 });
+  await page.click('#btn-page-note');
+  await page.waitForSelector('#stage.notes-split-open:not(.split-vertical)');
+  const nsFit = await page.evaluate(() => {
+    const ns = document.getElementById('notes-split');
+    const vs = document.getElementById('viewer-shell');
+    const nsRect = ns.getBoundingClientRect();
+    const vsRect = vs.getBoundingClientRect();
+    const closeRect = document.getElementById('ns-close').getBoundingClientRect();
+    return {
+      sideBySide: nsRect.left >= vsRect.right - 1,
+      closeInside: closeRect.right <= nsRect.right + 1,
+    };
+  });
+  assert.ok(nsFit.sideBySide, 'Notes split should dock in the right sidebar at 700px width');
+  assert.ok(nsFit.closeInside, 'Notes split header controls must stay inside panel right edge');
+  await page.click('#ns-close');
   await page.setViewportSize({ width: 630, height: 780 });
   await page.click('#btn-page-note');
   await page.waitForSelector('#stage.split-vertical.notes-split-open');
@@ -330,8 +366,13 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.click('#drawer-close');
   if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
   await page.waitForTimeout(320); // let Fit-Width ResizeObserver settle after closing drawer
-  // Verify clear button naming for Quick Ask & Multi / AI Note collector
+  // Verify clear button naming & crisp SVG icons (no raw pushpin/memo emojis)
   assert.match(await page.innerText('#sel-pin'), /Quick Ask|快捷提问/);
+  assert.doesNotMatch(await page.innerText('#sel-pin'), /📌/);
+  assert.equal(await page.locator('#sel-pin svg').count(), 1, 'Quick Ask button should render an SVG icon');
+  assert.equal(await page.locator('#pop-pin svg').count(), 1, 'Popover Quick Ask button should render an SVG icon');
+  assert.equal(await page.locator('#btn-page-note svg').count(), 1, 'Topbar Notes button should render an SVG icon');
+  assert.equal(await page.locator('#fchip-note svg').count(), 1, 'Drawer Notes chip should render an SVG icon');
   assert.match(await page.innerText('#sel-tray'), /Multi \/ AI Note|多选\/批注/);
   assert.match(await page.innerText('#tray-ai-note'), /AI Note|生成 AI 批注/);
   // Hovering over the annotation auto-expands the popover and renders AI Markdown + table + code + KaTeX
