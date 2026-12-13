@@ -120,17 +120,17 @@
           <div id="viewer" class="pdfViewer"></div>
         </div>
 
-        <!-- ===== top multi-capture tray (0px when empty, compact 56px bar when populated) ===== -->
-        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Capture tray">
+        <!-- ===== top multi-item collector bar (0px when empty, compact bar when populated) ===== -->
+        <section id="capture-tray" class="capture-tray tray-empty" aria-label="Multi-select Q&A and AI annotation collector">
           <div id="tray-cards" class="tray-cards"></div>
           <div class="tray-controls">
-            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected captures…" autocomplete="off">
+            <input id="tray-prompt" class="tray-prompt" type="text" placeholder="Ask about selected items or request an AI note…" autocomplete="off">
             <button id="tray-send-chat" type="button" class="tbtn hidden">Send to current chat</button>
             <button id="tray-copy-chat" type="button" class="tbtn">Copy question</button>
-            <button id="tray-ai-note" type="button" class="primary-btn small">Write AI Note</button>
+            <button id="tray-ai-note" type="button" class="primary-btn small">AI Note</button>
             <button id="tray-direct" type="button" class="tbtn hidden"></button>
             <button id="tray-clear-selected" type="button" class="tbtn hidden">Clear selected</button>
-            <button id="tray-clear" type="button" class="pill-x" title="Clear tray" aria-label="Clear tray">×</button>
+            <button id="tray-clear" type="button" class="pill-x" title="Clear collector" aria-label="Clear collector">×</button>
           </div>
         </section>
 
@@ -213,8 +213,8 @@
             </div>
             <span class="sep"></span>
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
-            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin">📌 Pin Context</button>
-            <button type="button" class="tbtn" data-act="tray" id="sel-tray">＋ Tray</button>
+            <button type="button" class="tbtn strong" data-act="pin" id="sel-pin" title="Single quick ask: pin this selection and ask directly in chat">📌 Quick Ask</button>
+            <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect multiple items across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>
           </div>
           <div id="sel-followup-row" class="sel-row hidden">
@@ -234,8 +234,8 @@
             <button type="button" class="swatch sw-blue" data-area-color="blue" title="Save area note: Question"></button>
           </div>
           <span class="sep"></span>
-          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin">📌 Pin Context</button>
-          <button type="button" class="tbtn" data-area-act="tray" id="area-tray">＋ Tray</button>
+          <button type="button" class="tbtn strong" data-area-act="pin" id="area-pin" title="Single quick ask: pin this crop and ask directly in chat">📌 Quick Ask</button>
+          <button type="button" class="tbtn" data-area-act="tray" id="area-tray" title="Collect multiple crops/texts across pages to ask together or generate an AI PDF note">＋ Multi / AI Note</button>
           <button type="button" class="tbtn" data-area-act="copy" id="area-copy">Copy Image</button>
           <button type="button" class="pill-x" data-area-act="cancel" id="area-cancel" title="Cancel (Esc)" aria-label="Cancel">×</button>
         </div>
@@ -249,7 +249,8 @@
               <button type="button" class="swatch sw-green" data-color="green" title="Concept"></button>
               <button type="button" class="swatch sw-blue" data-color="blue" title="Question"></button>
             </div>
-            <button id="pop-pin" type="button" class="tbtn strong" title="Pin as question context">📌 Context</button>
+            <span id="pop-badge" class="pop-kind-badge hidden"></span>
+            <button id="pop-pin" type="button" class="tbtn strong" title="Single quick ask: pin this annotation and ask directly in chat">📌 Quick Ask</button>
             <button id="pop-copy" type="button" class="tbtn" title="Copy quoted text or image">Copy</button>
             <button id="pop-delete" type="button" class="icon-btn danger" title="Delete note" aria-label="Delete">
               <svg class="ico" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/></svg>

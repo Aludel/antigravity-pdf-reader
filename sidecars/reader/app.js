@@ -76,15 +76,18 @@ const I18N = {
     nativeChip: 'PDF 原生',
     addNoteChip: '＋ 页笔记',
     noteBtn: '批注',
-    pinBtn: '📌 引用提问',
-    areaPinBtn: '📌 设为提问上下文',
-    addTrayBtn: '＋ 托盘',
+    pinBtn: '📌 快捷提问',
+    pinTitle: '单条快捷提问：暂存当前内容，直接切到对话框提问',
+    areaPinBtn: '📌 快捷提问',
+    areaPinTitle: '单条快捷提问：暂存此截图，直接切到对话框提问',
+    addTrayBtn: '＋ 多选/批注',
+    addTrayTitle: '加入多选收集栏：支持跨页攒多条文字或截图一起提问，或生成 AI 批注写回 PDF',
     copyBtn: '复制',
     copyImgBtn: '复制图片',
     copied: '已复制',
     copyFailed: '无法自动复制，请手动复制。',
     copiedImg: '已复制截图到剪贴板',
-    copyImgFail: '复制图片失败，请尝试设为提问上下文',
+    copyImgFail: '复制图片失败，请尝试「快捷提问」',
     highlighted: '✓ 已标注',
     addComment: '写批注',
     undo: '撤销',
@@ -100,13 +103,13 @@ const I18N = {
     areaOff: '框选模式已关闭',
     areaSaved: '已保存区域截图笔记',
     areaOutside: '框选区域不在页面内',
-    ctxPinnedSel: (p) => `已挂载上下文: ${p} 选区`,
-    ctxPinnedArea: (p) => `已挂载上下文: ${p} 框选图`,
-    ctxPinnedToast: '已挂载提问上下文，直接在对话框提问即可',
-    ctxPinnedStandalone: '已挂载上下文并复制引用提示，切回对话提问即可',
-    ctxCleared: '已清除挂载上下文',
+    ctxPinnedSel: (p) => `快捷提问 · ${p} 选区`,
+    ctxPinnedArea: (p) => `快捷提问 · ${p} 截图`,
+    ctxPinnedToast: '已设为快捷提问，直接去对话框提问即可',
+    ctxPinnedStandalone: '已设为快捷提问并复制引用提示，切回对话提问即可',
+    ctxCleared: '已清除快捷提问内容',
     ctxPreview: '预览',
-    ctxTip: '直接在宿主主对话框提问，Agent 会自动读取此挂载内容。',
+    ctxTip: '单条快捷提问：直接在主对话框打字提问，Agent 会自动带入这条内容。',
     darkPages: '深色护眼页面',
     autoHideBar: '自动隐藏顶栏',
     showNativeAnnots: '显示 PDF 原生批注',
@@ -145,7 +148,7 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp} (PDF p.${p})` : `第 ${p} 页`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp}` : `p.${p}`),
     jump: '跳转',
-    pinCtx: '📌 提问',
+    pinCtx: '📌 快捷提问',
     copy: '复制',
     copyAns: '复制回答',
     del: '删除',
@@ -212,15 +215,18 @@ const I18N = {
     nativeChip: 'PDF Native',
     addNoteChip: '＋ Note',
     noteBtn: 'Note',
-    pinBtn: '📌 Pin Context',
-    areaPinBtn: '📌 Pin Context',
-    addTrayBtn: '＋ Tray',
+    pinBtn: '📌 Quick Ask',
+    pinTitle: 'Single quick ask: pin this selection and ask directly in chat',
+    areaPinBtn: '📌 Quick Ask',
+    areaPinTitle: 'Single quick ask: pin this crop and ask directly in chat',
+    addTrayBtn: '＋ Multi / AI Note',
+    addTrayTitle: 'Add to multi-item collector: combine selections/crops across pages or generate an AI PDF annotation',
     copyBtn: 'Copy',
     copyImgBtn: 'Copy Image',
     copied: 'Copied',
     copyFailed: 'Could not copy automatically. Copy the text manually.',
     copiedImg: 'Image copied to clipboard',
-    copyImgFail: 'Could not copy image; use Pin Context instead',
+    copyImgFail: 'Could not copy image; use Quick Ask instead',
     highlighted: '✓ Highlighted',
     addComment: 'Add Note',
     undo: 'Undo',
@@ -236,13 +242,13 @@ const I18N = {
     areaOff: 'Area marquee OFF',
     areaSaved: 'Saved area capture note',
     areaOutside: 'Selected area is outside the page',
-    ctxPinnedSel: (p) => `Pinned context: ${p} selection`,
-    ctxPinnedArea: (p) => `Pinned context: ${p} area crop`,
-    ctxPinnedToast: 'Context pinned — ask directly in the main chat',
-    ctxPinnedStandalone: 'Context pinned & ref copied — ask in your chat',
-    ctxCleared: 'Cleared pinned context',
+    ctxPinnedSel: (p) => `Quick Ask · ${p} selection`,
+    ctxPinnedArea: (p) => `Quick Ask · ${p} crop`,
+    ctxPinnedToast: 'Pinned for Quick Ask — ask directly in the main chat',
+    ctxPinnedStandalone: 'Pinned for Quick Ask & ref copied — ask in your chat',
+    ctxCleared: 'Cleared Quick Ask context',
     ctxPreview: 'Preview',
-    ctxTip: 'Ask naturally in the main chat — the agent reads this pinned context automatically.',
+    ctxTip: 'Single Quick Ask: type naturally in the main chat — the agent reads this item automatically.',
     darkPages: 'Dark Pages',
     autoHideBar: 'Auto-hide Top Bar',
     showNativeAnnots: 'Show Native PDF Annotations',
@@ -281,7 +287,7 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp} (PDF p.${p})` : `Page ${p}`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp}` : `p.${p}`),
     jump: 'Jump',
-    pinCtx: '📌 Pin',
+    pinCtx: '📌 Quick Ask',
     copy: 'Copy',
     copyAns: 'Copy Answer',
     del: 'Delete',
@@ -548,15 +554,24 @@ function applyI18n() {
   $('drawer-add-note').textContent = t.addNoteChip;
   $('sel-comment').textContent = t.noteBtn;
   $('sel-pin').textContent = t.pinBtn;
-  if ($('sel-tray')) $('sel-tray').textContent = t.addTrayBtn;
+  $('sel-pin').title = t.pinTitle;
+  if ($('sel-tray')) {
+    $('sel-tray').textContent = t.addTrayBtn;
+    $('sel-tray').title = t.addTrayTitle;
+  }
   $('sel-copy').textContent = t.copyBtn;
   $('sel-followup-label').textContent = t.highlighted;
   $('sel-followup-comment').textContent = t.addComment;
   $('sel-followup-undo').textContent = t.undo;
   $('area-pin').textContent = t.areaPinBtn;
-  if ($('area-tray')) $('area-tray').textContent = t.addTrayBtn;
+  $('area-pin').title = t.areaPinTitle;
+  if ($('area-tray')) {
+    $('area-tray').textContent = t.addTrayBtn;
+    $('area-tray').title = t.addTrayTitle;
+  }
   $('area-copy').textContent = t.copyImgBtn;
   $('pop-pin').textContent = t.pinCtx;
+  $('pop-pin').title = t.pinTitle;
   $('pop-copy').textContent = t.copyBtn;
   $('pn-text').placeholder = t.pageNotePlaceholder;
   $('pn-cancel').textContent = t.cancel;
@@ -2527,15 +2542,123 @@ function itemAnchor(it) {
   return { x: pr.left + (r[0] + r[2] / 2) * pr.width, top: pr.top + r[1] * pr.height, bottom: pr.top + (r[1] + r[3]) * pr.height };
 }
 
-function openPopover(it, { focus = false, anchor = null } = {}) {
+let hoverOpenTimer = 0;
+let hoverCloseTimer = 0;
+let hoverPendingId = null;
+let popoverPointerInside = false;
+
+function clearHoverTimers() {
+  clearTimeout(hoverOpenTimer);
+  clearTimeout(hoverCloseTimer);
+  hoverOpenTimer = 0;
+  hoverCloseTimer = 0;
+  hoverPendingId = null;
+}
+
+function isPopoverEditing() {
+  if (!S.popId) return false;
+  if ($('hl-popover').querySelector('textarea')) return true;
+  if (S.doc && commentDrafts.has([S.doc.id, S.doc.fp, S.popId].join('/'))) return true;
+  return false;
+}
+
+function isHoverExpandable(it) {
+  if (!it || !Array.isArray(it.rects) || !it.rects.length) return false;
+  if (it.kind === 'ai_note' || it.kind === 'area') return true;
+  if (it.kind === 'qa') return Boolean(String(it.answer || it.question || '').trim());
+  return Boolean(String(it.comment || '').trim());
+}
+
+function findPageHits(e, { includeNative = false } = {}) {
+  const pageDiv = e.target?.closest?.('.page');
+  if (!pageDiv) return [];
+  const n = Number(pageDiv.dataset.pageNumber);
+  const pr = pageDiv.getBoundingClientRect();
+  if (!pr.width || !pr.height) return [];
+  const x = (e.clientX - pr.left) / pr.width;
+  const y = (e.clientY - pr.top) / pr.height;
+  const pad = 0.008;
+  const matches = (it) => {
+    if (it.page !== n || !Array.isArray(it.rects) || !it.rects.length) return false;
+    if (it.rects.some((r) => x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad)) {
+      return true;
+    }
+    if (isEditableAnchor(it) && String(it.comment || '').trim()) {
+      const last = it.rects[it.rects.length - 1];
+      const bx = pr.left + (last[0] + last[2]) * pr.width;
+      const by = pr.top + last[1] * pr.height;
+      if (e.clientX >= bx - 6 && e.clientX <= bx + 20 && e.clientY >= by - 16 && e.clientY <= by + 10) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const hits = S.items.filter(matches);
+  if (includeNative && S.showNativeAnnots) {
+    for (const nat of S.nativeAnnots) if (matches(nat)) hits.push(nat);
+  }
+  return hits;
+}
+
+function scheduleHoverClose() {
+  clearTimeout(hoverCloseTimer);
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = 0;
+    if (S.popId && !S.popPinned && !popoverPointerInside && !isPopoverEditing()) {
+      closePopover(false);
+    }
+  }, 260);
+}
+
+function openPopover(it, { focus = false, anchor = null, pinned = true } = {}) {
+  clearHoverTimers();
+  const nextPinned = Boolean(pinned || focus);
+  if (S.popId === it.id && !$('hl-popover').classList.contains('hidden')) {
+    if (nextPinned && !S.popPinned) {
+      S.popPinned = true;
+      $('hl-popover').classList.remove('is-hover');
+    }
+    if (focus) mountComment($('pop-comment'), it, true);
+    return;
+  }
   closePopover(true);
   S.popId = it.id;
+  S.popItem = it;
+  S.popPinned = nextPinned;
   S.activeId = it.id;
-  renderPageHighlights(it.page);
+  if (it.source !== 'pdf_native') renderPageHighlights(it.page);
+
   const pop = $('hl-popover');
+  const isNative = it.source === 'pdf_native';
+  const isQa = it.kind === 'qa';
+  const isEditable = !isNative && isEditableAnchor(it);
+
+  const swatchesEl = pop.querySelector('.swatches');
+  if (swatchesEl) swatchesEl.classList.toggle('hidden', !isEditable);
+  $('pop-delete').classList.toggle('hidden', !isEditable);
   for (const b of pop.querySelectorAll('.swatch')) b.classList.toggle('active', b.dataset.color === it.color);
+
+  const badge = $('pop-badge');
+  if (badge) {
+    let badgeText = '';
+    let badgeKind = '';
+    if (it.kind === 'ai_note') { badgeText = T().aiNoteBadge; badgeKind = 'ai'; }
+    else if (isQa) { badgeText = T().qaBadge; badgeKind = 'ai'; }
+    else if (isNative) { badgeText = T().nativeBadge; badgeKind = 'native'; }
+    else if (it.author === 'agent') { badgeText = '🤖 Agent'; badgeKind = 'ai'; }
+    badge.textContent = badgeText;
+    badge.dataset.kind = badgeKind;
+    badge.classList.toggle('hidden', !badgeText);
+  }
+
+  const bodyText = isQa ? String(it.answer || it.question || '') : String(it.comment || '');
+  const isRich = it.kind === 'ai_note' || isQa || it.author === 'agent'
+    || bodyText.length > 140 || /```|~~~|\$\$|\\\[|\|[^|\n]+\|/.test(bodyText);
+  pop.classList.toggle('is-rich', isRich);
+  pop.classList.toggle('is-hover', !S.popPinned);
+
   const img = $('pop-img');
-  if (isAreaAnchor(it) && it.image) {
+  if ((isAreaAnchor(it) || isQa || it.kind === 'ai_note') && it.image) {
     img.classList.remove('hidden');
     loadCaptureThumb(img, it.image);
   } else {
@@ -2545,20 +2668,67 @@ function openPopover(it, { focus = false, anchor = null } = {}) {
   const a = anchor || itemAnchor(it);
   if (!a) return closePopover(false);
   placeFloating(pop, a);
-  mountComment($('pop-comment'), it, focus);
+
+  const bodyEl = $('pop-comment');
+  if (isEditable) {
+    mountComment(bodyEl, it, focus);
+  } else if (isQa) {
+    bodyEl.classList.remove('m1-dual-editor');
+    const wrap = el('div', 'm1-md-preview md');
+    if (it.question) wrap.append(el('div', 'qa-question', it.question));
+    if (it.answer) {
+      const ans = el('div', 'qa-answer md');
+      renderCommentInto(ans, it.answer);
+      wrap.append(ans);
+    }
+    bodyEl.replaceChildren(wrap);
+  } else {
+    bodyEl.classList.remove('m1-dual-editor');
+    const wrap = el('div', 'm1-md-preview md');
+    renderCommentInto(wrap, it.comment || it.quote || '');
+    bodyEl.replaceChildren(wrap);
+  }
   placeFloating(pop, a);
 }
 
 function closePopover(commit = true) {
+  clearHoverTimers();
   const id = S.popId;
   if (!id) return;
-  const it = itemById(id);
-  if (commit && it) saveCommentDraft(it);
-  $('hl-popover').classList.add('hidden');
+  const it = itemById(id) || S.popItem;
+  if (commit && it && it.source !== 'pdf_native' && isEditableAnchor(it)) saveCommentDraft(it);
+  const pop = $('hl-popover');
+  pop.classList.add('hidden');
+  pop.classList.remove('is-rich', 'is-hover');
+  popoverPointerInside = false;
   S.popId = null;
+  S.popItem = null;
+  S.popPinned = false;
   if (S.activeId === id) S.activeId = null;
-  if (it) renderPageHighlights(it.page);
+  if (it && it.source !== 'pdf_native') renderPageHighlights(it.page);
 }
+
+$('hl-popover').addEventListener('pointerenter', () => {
+  popoverPointerInside = true;
+  clearTimeout(hoverCloseTimer);
+  hoverCloseTimer = 0;
+});
+$('hl-popover').addEventListener('pointerleave', () => {
+  popoverPointerInside = false;
+  if (S.popId && !S.popPinned && !isPopoverEditing()) scheduleHoverClose();
+});
+$('hl-popover').addEventListener('pointerdown', () => {
+  if (S.popId && !S.popPinned) {
+    S.popPinned = true;
+    $('hl-popover').classList.remove('is-hover');
+  }
+}, true);
+$('hl-popover').addEventListener('focusin', () => {
+  if (S.popId && !S.popPinned) {
+    S.popPinned = true;
+    $('hl-popover').classList.remove('is-hover');
+  }
+});
 
 for (const b of $('hl-popover').querySelectorAll('.swatch')) {
   b.addEventListener('click', async () => {
@@ -2570,14 +2740,16 @@ for (const b of $('hl-popover').querySelectorAll('.swatch')) {
   });
 }
 $('pop-pin').addEventListener('click', async () => {
-  const it = itemById(S.popId);
+  const it = itemById(S.popId) || S.popItem;
   closePopover(true);
   if (!it) return;
   await pinItemAsContext(it);
 });
 $('pop-copy').addEventListener('click', async () => {
-  const it = itemById(S.popId);
+  const it = itemById(S.popId) || S.popItem;
   if (!it) return;
+  if (it.kind === 'ai_note') return copyText(it.comment || it.quote || '');
+  if (it.kind === 'qa') return copyText(it.answer || it.question || '');
   if (isAreaAnchor(it) && it.image) {
     try {
       const bytes = await apiBytes('/api/capture', { image: it.image });
@@ -2880,28 +3052,84 @@ container.addEventListener('pointerup', (e) => {
   }, 10);
 });
 
+container.addEventListener('pointermove', (e) => {
+  if (e.pointerType === 'touch' || e.buttons !== 0 || S.areaMode || S.pen || e.altKey) return;
+  if (S.popId && (S.popPinned || isPopoverEditing())) return;
+  if (!$('sel-toolbar').classList.contains('hidden') || !$('area-toolbar').classList.contains('hidden')) return;
+  const sel = window.getSelection();
+  if (sel && !sel.isCollapsed) return;
+  if (e.target.closest?.('a, .annotationLayer section')) {
+    clearTimeout(hoverOpenTimer);
+    hoverOpenTimer = 0;
+    hoverPendingId = null;
+    if (S.popId && !S.popPinned && !popoverPointerInside) scheduleHoverClose();
+    return;
+  }
+  const hits = findPageHits(e, { includeNative: true }).filter(isHoverExpandable);
+  if (!hits.length) {
+    clearTimeout(hoverOpenTimer);
+    hoverOpenTimer = 0;
+    hoverPendingId = null;
+    if (S.popId && !S.popPinned && !popoverPointerInside) scheduleHoverClose();
+    return;
+  }
+  const target = hits[hits.length - 1];
+  clearTimeout(hoverCloseTimer);
+  hoverCloseTimer = 0;
+  if (S.popId === target.id) return;
+  if (hoverPendingId === target.id && hoverOpenTimer) return;
+  clearTimeout(hoverOpenTimer);
+  hoverPendingId = target.id;
+  const cx = e.clientX;
+  const cy = e.clientY;
+  hoverOpenTimer = setTimeout(() => {
+    hoverOpenTimer = 0;
+    hoverPendingId = null;
+    if (S.areaMode || S.pen || (S.popId && (S.popPinned || isPopoverEditing()))) return;
+    if (!$('sel-toolbar').classList.contains('hidden') || !$('area-toolbar').classList.contains('hidden')) return;
+    const elUnder = document.elementFromPoint(cx, cy);
+    const liveHits = findPageHits({ clientX: cx, clientY: cy, target: elUnder }, { includeNative: true }).filter(isHoverExpandable);
+    const liveTarget = liveHits.find((x) => x.id === target.id) || liveHits[liveHits.length - 1];
+    if (!liveTarget) return;
+    openPopover(liveTarget, {
+      anchor: itemAnchor(liveTarget) || { x: cx, top: cy - 6, bottom: cy + 6 },
+      pinned: false,
+    });
+  }, 140);
+});
+
+container.addEventListener('pointerleave', () => {
+  clearTimeout(hoverOpenTimer);
+  hoverOpenTimer = 0;
+  hoverPendingId = null;
+  if (S.popId && !S.popPinned && !popoverPointerInside && !isPopoverEditing()) scheduleHoverClose();
+});
+
+let lastHoverScrollTop = 0;
+container.addEventListener('scroll', () => {
+  const curTop = container.scrollTop;
+  const delta = Math.abs(curTop - lastHoverScrollTop);
+  lastHoverScrollTop = curTop;
+  if (delta < 8) return;
+  if (S.popId && !S.popPinned && !popoverPointerInside && !isPopoverEditing()) closePopover(false);
+}, { passive: true });
+
 container.addEventListener('click', (e) => {
   if (S.areaMode || e.altKey) return;
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed) return;
   if (e.target.closest('a, .annotationLayer section')) return;
-  const pageDiv = e.target.closest('.page');
-  if (!pageDiv) return;
-  const n = Number(pageDiv.dataset.pageNumber);
-  const pr = pageDiv.getBoundingClientRect();
-  const x = (e.clientX - pr.left) / pr.width;
-  const y = (e.clientY - pr.top) / pr.height;
-  const pad = 0.006;
-  const hits = S.items.filter((it) => it.page === n && it.rects?.some((r) => (
-    x >= r[0] - pad && x <= r[0] + r[2] + pad && y >= r[1] - pad && y <= r[1] + r[3] + pad
-  )));
+  const hits = findPageHits(e, { includeNative: false });
   if (!hits.length) {
     if (S.popId) closePopover(true);
     return;
   }
   const editable = hits.filter(isEditableAnchor);
   if (editable.length) {
-    openPopover(editable[editable.length - 1], { anchor: { x: e.clientX, top: e.clientY - 6, bottom: e.clientY + 6 } });
+    openPopover(editable[editable.length - 1], {
+      anchor: { x: e.clientX, top: e.clientY - 6, bottom: e.clientY + 6 },
+      pinned: true,
+    });
   } else {
     openDrawer('notes', hits[hits.length - 1].id);
   }

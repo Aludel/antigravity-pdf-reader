@@ -681,9 +681,27 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .swatch:hover { transform: scale(1.12); }
 .swatch.active { border-color: var(--ag-fg); }
 
-.popover { width: min(340px, calc(100% - 16px)); padding: 8px; }
+.popover { width: min(350px, calc(100% - 16px)); padding: 8px; }
+#hl-popover.is-rich { width: min(460px, calc(100% - 20px)); }
 .pop-row { display: flex; align-items: center; gap: 4px; }
 .pop-row .swatches { flex: 1; }
+.pop-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--ag-accent) 14%, transparent);
+  color: var(--ag-accent);
+  white-space: nowrap;
+}
+.pop-kind-badge[data-kind="native"] {
+  background: var(--ag-fill);
+  color: var(--ag-fg-2);
+}
+.pop-row .swatches.hidden + .pop-kind-badge { margin-right: auto; }
 .pop-img {
   display: block;
   width: 100%;
@@ -952,17 +970,28 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .qa-answer { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--ag-border); word-break: break-word; }
 .qa-answer.collapsed { max-height: 180px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 70%, transparent); mask-image: linear-gradient(#000 70%, transparent); }
 
-.md p { margin: 0 0 6px; }
-.md h1, .md h2, .md h3, .md h4 { margin: 8px 0 4px; font-size: 13px; }
+.md p { margin: 0 0 6px; line-height: 1.55; }
+.md p:last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 9px 0 4px; font-weight: 650; line-height: 1.35; }
+.md h1 { font-size: 15px; }
+.md h2 { font-size: 14px; }
+.md h3, .md h4, .md h5, .md h6 { font-size: 13px; }
+.md hr { border: 0; border-top: 1px solid var(--ag-border); margin: 8px 0; }
 .md ul, .md ol { margin: 0 0 6px; padding-left: 18px; }
-.md li { margin: 1px 0; }
+.md li { margin: 2px 0; line-height: 1.5; }
+.md .md-check { display: inline-block; width: 14px; color: var(--ag-fg-muted); font-weight: 700; }
+.md .md-check.checked { color: #10b981; }
 .md code { font-family: var(--ag-mono); font-size: 12px; padding: 1px 4px; border-radius: 4px; background: var(--ag-fill); }
-.md pre { margin: 0 0 6px; padding: 7px 8px; border-radius: 7px; background: var(--ag-muted); overflow: auto; }
-.md pre code { padding: 0; background: transparent; }
-.md blockquote { margin: 0 0 6px; padding-left: 8px; border-left: 3px solid var(--ag-border); color: var(--ag-fg-2); }
-.md table { border-collapse: collapse; margin: 0 0 6px; font-size: 12px; display: block; overflow: auto; }
-.md th, .md td { border: 1px solid var(--ag-border); padding: 3px 6px; }
+.md pre { margin: 4px 0 7px; padding: 8px 10px; border-radius: 7px; background: var(--ag-muted); border: 1px solid var(--ag-border); overflow: auto; }
+.md pre code { padding: 0; background: transparent; line-height: 1.48; }
+.md blockquote { margin: 4px 0 7px; padding: 4px 10px; border-left: 3px solid color-mix(in srgb, var(--ag-accent) 55%, var(--ag-border)); background: color-mix(in srgb, var(--ag-muted) 60%, transparent); border-radius: 0 6px 6px 0; color: var(--ag-fg-2); }
+.md table { border-collapse: collapse; margin: 5px 0 8px; font-size: 12px; display: block; width: max-content; max-width: 100%; overflow-x: auto; }
+.md th, .md td { border: 1px solid var(--ag-border); padding: 4px 8px; text-align: left; }
+.md th { background: var(--ag-muted); font-weight: 600; }
+.md .md-align-center { text-align: center; }
+.md .md-align-right { text-align: right; }
 .md a { color: var(--ag-accent); }
+.md .m1-math-block { margin: 6px 0; overflow-x: auto; }
 
 .toc-item {
   display: block;
@@ -1386,7 +1415,8 @@ body.tray-open .toast { top: 66px; }
 }
 .m1-dual-live { border-top: 1px solid var(--ag-border); max-height: 170px; }
 #hl-popover { max-height: calc(100% - 56px); overflow-y: auto; }
-#hl-popover .m1-md-preview { max-height: 240px; }
+#hl-popover .m1-md-preview { max-height: 260px; }
+#hl-popover.is-rich .m1-md-preview { max-height: min(440px, 58vh); }
 .m1-dual-textarea {
   display: block;
   width: 100%;

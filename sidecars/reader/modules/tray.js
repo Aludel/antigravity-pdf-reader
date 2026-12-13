@@ -223,7 +223,10 @@ export function renderTray() {
   }
 
   if (promptInput) {
-    promptInput.placeholder = tr('Ask about selected captures…', '对已选截图提问或写批注要求…');
+    promptInput.placeholder = tr(
+      'Ask about selected items or request an AI note…',
+      '输入问题或 AI 批注要求（支持跨页勾选多条）…',
+    );
     if (promptInput.value !== M1State.trayPrompt) promptInput.value = M1State.trayPrompt;
   }
 
@@ -242,8 +245,11 @@ export function renderTray() {
 
   if (btnAi) {
     btnAi.disabled = launching || busy || selectedCount === 0;
-    btnAi.textContent = tr('MCP Note', '宿主批注');
-    btnAi.title = tr('Queue for the current AI host', '提交给当前宿主处理');
+    btnAi.textContent = tr('AI Note', '生成 AI 批注');
+    btnAi.title = tr(
+      'Have the chat AI answer and write back directly as a PDF annotation (⌘Enter)',
+      '让当前对话 AI 回答并直接写回为 PDF 批注 (⌘Enter)',
+    );
   }
   if (btnDirect) {
     const { directAvailable, recipient, model } = M1State.aiConfig;
@@ -263,7 +269,7 @@ export function renderTray() {
   }
   if (btnClear) {
     btnClear.disabled = launching || busy;
-    btnClear.title = tr('Clear tray', '清空托盘');
+    btnClear.title = tr('Clear collector', '清空多选收集栏');
   }
 }
 
@@ -274,8 +280,8 @@ async function recoverTray(docId, error) {
   const refreshed = await refreshTray(docId);
   if (!refreshed && M1State.doc?.id === docId) {
     toast(message + ' ' + tr(
-      'Tray refresh failed. Reload before retrying.',
-      '托盘刷新失败，请重新加载后再试。',
+      'Collector refresh failed. Reload before retrying.',
+      '多选收集栏刷新失败，请重新加载后再试。',
     ));
   }
 }
@@ -307,7 +313,7 @@ export async function addToTray(payload) {
     if (M1State.doc && M1State.doc.id === docId) {
       setTray(res.items || [], res.sig || '0:0');
     }
-    toast(tr('Added to capture tray', '已加入截图托盘'));
+    toast(tr('Added to Multi / AI Note collector', '已加入多选收集栏（可跨页攒题或生成 AI 批注）'));
     return res.item || null;
   } catch (err) {
     toast(err.message || String(err));

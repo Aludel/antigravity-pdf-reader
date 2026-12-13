@@ -142,10 +142,13 @@ export function renderAiPill() {
   const preview = document.getElementById('ai-preview');
   if (preview) {
     const partial = task?.partial_text || '';
+    preview.classList.add('md');
     preview.classList.toggle('hidden', !partial);
-    if (preview.textContent !== partial) {
+    if (preview.dataset.rawPartial !== partial) {
       const follow = preview.scrollTop + preview.clientHeight >= preview.scrollHeight - 6;
-      preview.textContent = partial;
+      preview.dataset.rawPartial = partial;
+      if (partial) renderMdMathInto(preview, partial);
+      else preview.replaceChildren();
       if (follow) preview.scrollTop = preview.scrollHeight;
     }
   }

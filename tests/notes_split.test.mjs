@@ -328,3 +328,42 @@ test('explicit numeric TeX is math while plain currency and code remain text', a
   assert.equal(renderMdMath('Price $42 and $15'), '<p>Price $42 and $15</p>');
   assert.match(renderMdMath('`\\(42\\)`'), /<code>\\\(42\\\)<\/code>/);
 });
+
+test('renderMdMath renders AI-generated tables, fenced code, nested lists, task checks, hr, and math', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  const aiReply = [
+    '##### Summary',
+    '',
+    'Cost is \\$100 and variable `snake_case_name` stays literal while _emphasis_ works.',
+    '',
+    'Formula inline $$E = mc^2$$ followed by text.',
+    '',
+    '| Term | Meaning | Norm |',
+    '| :--- | :---: | ---: |',
+    '| **Q** | Query | $|q|$ |',
+    '| __K__ | Key | $\\|k\\|$ |',
+    '',
+    '- [x] Checked item',
+    '  - Nested child',
+    '- [ ] Open item',
+    '',
+    '---',
+    '',
+    '```c++  ',
+    'int x = 1;',
+    '```',
+  ].join('\n');
+  const html = renderMdMath(aiReply);
+  assert.match(html, /<h5>Summary<\/h5>/);
+  assert.match(html, /Cost is \$100/);
+  assert.match(html, /<code>snake_case_name<\/code>/);
+  assert.match(html, /<em>emphasis<\/em>/);
+  assert.match(html, /<div class="m1-math-fallback m1-math-block">/);
+  assert.match(html, /<table><thead><tr><th>Term<\/th><th class="md-align-center">Meaning<\/th><th class="md-align-right">Norm<\/th><\/tr><\/thead>/);
+  assert.match(html, /<td><strong>Q<\/strong><\/td>/);
+  assert.match(html, /<td><strong>K<\/strong><\/td>/);
+  assert.match(html, /md-check checked/);
+  assert.match(html, /<ul>\n<li><span class="md-check checked"[^>]*>✓<\/span> Checked item<\/li>\n<ul>\n<li>Nested child<\/li>\n<\/ul>/);
+  assert.match(html, /<hr>/);
+  assert.match(html, /<pre><code class="lang-c\+\+">int x = 1;<\/code><\/pre>/);
+});
