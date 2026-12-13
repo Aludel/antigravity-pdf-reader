@@ -68,6 +68,14 @@ def _mutate(conn, scope, data):
     op = data["op"]
     node = _text(data, "id", 64)
     if op == "accept_graph":
+        if "run" in data:
+            import pdf_graph
+            row = conn.execute("SELECT payload FROM graph_runs WHERE doc_id=? AND fp=? AND run=?",
+                               (*scope, _text(data, "run", 64))).fetchone()
+            if not row or (job := json.loads(row["payload"]))["phase"] != "done":
+                raise PdfError("Graph generation changed. Refresh the preview.")
+            pdf_graph._check(conn, scope, job)
+            conn.execute("DELETE FROM graph_runs WHERE doc_id=? AND fp=?", scope)
         return _accept_graph(conn, scope, data)
     if op in ("skip", "restore"):
         candidate = _text(data, "candidate", 256)

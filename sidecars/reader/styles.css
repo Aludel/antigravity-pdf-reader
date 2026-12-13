@@ -1815,3 +1815,21 @@ body.ns-resizing .split-resizer {
 .kg-ai label { display: block; cursor: pointer; overflow-wrap: anywhere; }
 .kg-ai input { margin-right: 8px; accent-color: var(--ag-accent); }
 .kg-ai small { color: var(--ag-fg-2); }
+
+.kg-graph-confirm {
+  width: min(410px, 90vw); margin: auto; padding: 20px; color: var(--ag-fg);
+  background: var(--ag-card); border: 1px solid var(--ag-border); border-radius: 12px;
+  overflow-wrap: anywhere; font-size: 14px; line-height: 1.6;
+}
+.kg-graph-confirm::backdrop { background: #10152466; }
+.kg-graph-confirm form { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+.kg-graph-confirm button { border-radius: 6px; padding: 6px 12px; background: var(--ag-muted); }
+.kg-graph-confirm .kg-graph-ok { background: var(--ag-accent); color: var(--ag-accent-fg); }
+
+.kg-graph-footer {
+  position: sticky; bottom: 0; display: flex; justify-content: space-between; gap: 8px;
+  padding: 10px 0; border-top: 1px solid var(--ag-border); background: var(--ag-card);
+}
+.kg-dialog .kg-graph-footer button.kg-accept-graph { background: var(--ag-accent); color: var(--ag-accent-fg); }
+.kg-dialog .kg-graph-footer button.kg-discard { color: var(--ag-fg-2); background: transparent; border-color: transparent; }
+.kg-ai label:has(input:disabled) { opacity: .55; cursor: default; }

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added resumable AI graph generation with local evidence checks, cross-section review and reader confirmation. The fifteenth MCP tool, `pdf_graph_batch`, stages suggestions for a reader-authorized book token. Direct generation is optional.
 - Added per-edition knowledge maps with study and review progress, user-confirmed candidates, weighted connections and page lookup. Added resumable local PDF indexing, candidate review, per-page OCR, neighbor exploration and multiple pinned sources. This upgrades the application schema to 3.3. Back up the complete notes directory before upgrading both reader and MCP server together.
 - Added SQLite migration, selectable multi-capture snapshots, host annotation tasks and opt-in direct annotations.
 - Added offline KaTeX, editable annotations and a resizable half-width page and book notes panel.

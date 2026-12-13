@@ -2,7 +2,7 @@
  * Node.js test suite (`npm test` / `node --test`) for `@aludel/pdf-reader` v2.
  *
  * Verifies:
- *   1. All 14 MCP tools and their explicit 4-hint annotations across
+ *   1. All 15 MCP tools and their explicit 4-hint annotations across
  *      `server/mcp_server.py` and `manifest.json`.
  *   2. Version sync, packaging metadata (`pyproject.toml`, `server.json`, `README.md`),
  *      and `skills/pdf-reader/SKILL.md` == `.agents/skills/pdf-reader/SKILL.md`.
@@ -42,6 +42,7 @@ const EXPECTED_TOOLS = [
   'pdf_add_note',
   'pdf_edit_note',
   'pdf_export_notes',
+  'pdf_graph_batch',
 ];
 
 const REQUIRED_HINTS = [
@@ -89,7 +90,7 @@ function httpRequest(port, path, headers, payload = null) {
   });
 }
 
-test('manifest.json and server/mcp_server.py declare all 14 tools with 4 boolean hints', () => {
+test('manifest.json and server/mcp_server.py declare all 15 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
   assert.deepEqual(manifestToolNames, EXPECTED_TOOLS);
@@ -124,7 +125,7 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
 
   const pyproject = readFileSync(join(ROOT, 'pyproject.toml'), 'utf-8');
   assert.match(pyproject, new RegExp(`version\\s*=\\s*"${pkg.version.replaceAll('.', '\\.')}"`));
-  for (const mod of ['mcp_server', 'pdf_store', 'pdf_db', 'pdf_layout', 'pdf_index', 'pdf_ocr_mac']) {
+  for (const mod of ['mcp_server', 'pdf_store', 'pdf_db', 'pdf_layout', 'pdf_index', 'pdf_graph', 'pdf_ocr_mac']) {
     assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
   }
   assert.ok(!pyproject.includes('lib/*.mjs'), 'pyproject.toml should not reference removed lib/*.mjs');
