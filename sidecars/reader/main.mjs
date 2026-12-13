@@ -92,7 +92,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
@@ -1341,7 +1341,7 @@ function buildDirectAiPrompt(task) {
   return parts.join('\n\n');
 }
 
-async function callDirectAiProvider(cfg, promptText, images, signal, onProgress) {
+async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
   if (cfg.provider === 'gemini') {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
@@ -1369,7 +1369,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress)
         'x-api-key': cfg.apiKey,
         'anthropic-version': '2023-06-01',
       },
-      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: 2048, messages: [{ role: 'user', content }] }),
+      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: opts.maxTokens || 2048, messages: [{ role: 'user', content }] }),
     });
     return readAnswer(res, cfg.provider, onProgress);
   }
@@ -1469,6 +1469,32 @@ api('/api/ai/config', () => {
     model: cfg ? cfg.model : null,
     maxImages: 8,
   };
+});
+
+api('/api/graph/run', async d => {
+  const doc = await requireDoc(d.doc);
+  return worker.call('graph_run', { ...d, doc: doc.id });
+});
+
+api('/api/ai/graph', async d => {
+  const cfg = detectDirectAiProvider();
+  if (!cfg || cfg.recipient !== d.recipient || cfg.model !== d.model || cfg.provider !== d.provider) {
+    throw new Error('AI recipient changed. Refresh.');
+  }
+  const batch = await worker.call('graph_batch', { token: d.token });
+  if (batch.phase === 'done') return { phase: 'done', step: batch.step, total: batch.total };
+  const { phase, names, pages, step, instructions } = batch;
+  let proposal = { nodes: [], edges: [] };
+  if (pages.length) {
+    const prompt = ['PDF_GRAPH: Return JSON only.', instructions,
+      JSON.stringify({ phase, earlierNames: names, pages })].join('\n');
+    const answer = await callDirectAiProvider(cfg, prompt, [], AbortSignal.timeout(85000), () => {}, { maxTokens: 8192 });
+    try { proposal = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')); }
+    catch { throw new Error('AI returned invalid graph JSON.'); }
+    if (!proposal || typeof proposal !== 'object') throw new Error('Missing graph suggestions.');
+  }
+  const next = await worker.call('graph_batch', { token: d.token, step, proposal });
+  return { phase: next.phase, step: next.step, total: next.total, page: next.pages?.[0]?.page };
 });
 
 api('/api/ai/annotate', async (d) => {

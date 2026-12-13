@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Local <code>pdf.js</code> context canvas &amp; 14-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
+  <strong>Local <code>pdf.js</code> context canvas &amp; 15-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
 </p>
 
 <p align="center">
@@ -58,6 +58,7 @@
   - `pdf_crop_image` zooms into dense equations/subfigures at up to 280+ DPI in memory; `pdf_ocr` runs local Apple Vision OCR on scanned pages on macOS and caches results locally for `pdf_read` and `pdf_search`. Both use cached OCR even on scans with a selectable header or page number. Search ranks each page once.
 - **Knowledge map**. Open **More → Knowledge map** to add a concept, method, author’s thesis or external supplement. Attach a page or the first checked area from the tray. Select a prerequisite, then choose its dependent and connection strength. The route orders prerequisites. Stars show all connections, fill halfway after study and fully after review, then brighten on recorded mentions. Progress is local to each PDF edition.
 - **Initialize PDF and Find in book**. Open **More → Initialize PDF**. Select the whole book, a bookmark interval or a page range. Keep reading while indexing in the same window. Resume explicitly after reload. Review or skip suggestions, restore skipped items, and pin verified sources from name and alias matches. When you run **Find in book** again, check the flagged excerpts and OCR regions against the original page. Use **Neighbors** to explore prerequisites and related cards. On macOS, run local OCR on individual pages without text.
+  - In **Initialize PDF → Generate a map with AI**, confirm the current agent or copy the task to an MCP chat. Direct AI remains optional. Both paths process indexed text and cached OCR in batches, save progress and stage proposals for review. [Workflow](docs/knowledge-map.md).
 - **Ask about multiple crops**. Add each crop to the tray, check up to eight images and type your question. **Send to current chat** appears when Antigravity exposes a connected conversation. Confirm the conversation and selection count before sending the question with a reference to the selected items. The agent retrieves the PNGs with `pdf_current(handoff_id=...)`. **Copy question** lets you paste the same kind of request into any supported host. Confirm before copying. Anyone with the token and access to your PDF Reader MCP can retrieve the selection for 24 hours. Regenerate older timestamp-based references after upgrading. These controls do not insert image thumbnails into an unsent draft.
 - **Host annotations**. Select items in the tray, choose **MCP Note**, then paste the instructions into your host chat. If automatic copying fails, select the text in the dialog. While the task is queued, **Copy instructions** retrieves the same task ID even after a reload. Expired tasks require a new selection.
 - **Native PDF Annotations and Markdown Drafts**:
@@ -66,7 +67,7 @@
   - In the split notes pane, choose **Review merge**. Compare the original with the proposal and keep any external edits you need. Changes in this dialog are temporary. If the original changed since you opened it, **Copy proposal** refreshes the original and pauses so you can review it again. Copy the result into the original file in Typora, save it, then choose **Verify saved file**. The reader checks the file contents, markers and draft version before clearing the draft.
   - The reader ignores older auto-sync settings and keeps the original even after you delete the last annotation. If the filesystem lacks hard links, save the first draft manually at the displayed path. Reading changes stay in the local notes library. The source PDF stays unchanged.
   - **Export one PDF (development source)**. In **More → Export Annotated PDF**, select AI items, highlighter strokes, area boxes and comments, page notes, and book notes. The default **Study copy** includes all five and a printable summary with links to the source pages. Choose **With knowledge cards** for all seven options or **Customize** to select individual items. Book notes use the saved draft when available and appear as both an appendix and an embedded Markdown file. Original annotations and attachments remain. For MCP, use `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`. See the [export guide in Chinese](docs/pdf-export.md).
-- **14-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
+- **15-Tool MCP Server (`pdf_reader_mcp`) & Single Python Storage Kernel**:
   - One zero-dependency Python stdlib storage kernel (`server/pdf_store.py`) shared by both the MCP server and the thin Node gateway (`sidecars/reader/main.mjs`), with strict read-only / non-destructive AST safety guarantees.
 
 ---
@@ -153,7 +154,7 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 
 ---
 
-## 🛠️ MCP Tools (`pdf_reader_mcp` — 14 Tools)
+## 🛠️ MCP Tools (`pdf_reader_mcp` — 15 Tools)
 
 | Tool | Safety Hints (`RO` / `Destructive`) | Description |
 | :--- | :--- | :--- |
@@ -171,6 +172,7 @@ unzip pdf-reader-v2.0.0.zip -d ~/.gemini/config/plugins/
 | `pdf_add_note` | Write (Append) | Appends a text highlight (`quote`), high-res area capture note (`bbox`), or page note (`comment`) and reports pending Markdown drafts |
 | `pdf_edit_note` | Destructive | Updates a plugin note's comment/color or permanently deletes it (read-only native `pdf_*` annotations cannot be deleted) |
 | `pdf_export_notes` | Destructive (Overwrite) | Exports the working draft when `markdown_pending` is true (`original_path` identifies the original), opens the original or a new custom export in Typora/Finder, or exports a separate annotated PDF copy (never overwrites source PDF) |
+| `pdf_graph_batch` | Write (staged) | Use a user-authorized book token to read batches and stage concepts and relationships for review. |
 
 ---
 
@@ -186,7 +188,7 @@ mcp_config.json                 Antigravity MCP server config
 bin/mcp-launcher.mjs            Cross-platform Python/uv auto-discovery stdio launcher
 bin/run-mcp-server.sh           POSIX shell launcher & CLI tool runner
 bin/install.sh                  Safe multi-host installer (--target antigravity|claude-desktop|deepseek-harness|all)
-server/mcp_server.py            14-tool FastMCP server & standalone reader supervisor
+server/mcp_server.py            15-tool FastMCP server & standalone reader supervisor
 server/pdf_store.py             Pure-stdlib single storage kernel, book page offset, Markdown sync & --stdio-worker RPC
 server/pdf_layout.py            PyMuPDF dual-column reorder, header/footer denoise, BM25 search, bbox crop & native annotation reading
 server/pdf_export.py            PDF copy, annotation filters and native annotations

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end and static-safety test suite for `pdf_reader_mcp` v2 (`server/mcp_server.py`).
 
-Exercises all 14 declared MCP tools:
+Exercises all 15 declared MCP tools:
   1.  pdf_current
   2.  pdf_open
   3.  pdf_navigate
@@ -16,6 +16,7 @@ Exercises all 14 declared MCP tools:
   12. pdf_add_note
   13. pdf_edit_note
   14. pdf_export_notes
+  15. pdf_graph_batch
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from unittest.mock import patch
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_DIR = REPO_ROOT / "server"
 SERVER_PATH = SERVER_DIR / "mcp_server.py"
-SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_ocr_mac")
+SERVER_MODULES = ("mcp_server", "pdf_store", "pdf_db", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_ocr_mac")
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
@@ -60,6 +61,7 @@ ALL_TOOL_NAMES = (
     "pdf_add_note",
     "pdf_edit_note",
     "pdf_export_notes",
+    "pdf_graph_batch",
 )
 
 READ_ONLY_TOOLS = {
@@ -78,6 +80,7 @@ DESTRUCTIVE_TOOLS = {
 }
 
 NON_DESTRUCTIVE_WRITE_TOOLS = {
+    "pdf_graph_batch",
     "pdf_open",
     "pdf_navigate",
     "pdf_set_page_offset",
@@ -290,7 +293,7 @@ class TestMcpStaticSafety(unittest.TestCase):
         self.source = SERVER_PATH.read_text("utf-8")
         self.tree = ast.parse(self.source, filename=str(SERVER_PATH))
 
-    def test_all_14_tools_declare_four_boolean_hints(self) -> None:
+    def test_all_15_tools_declare_four_boolean_hints(self) -> None:
         found: dict[str, dict[str, bool]] = {}
         for node in self.tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -520,7 +523,7 @@ class TestMcpStaticSafety(unittest.TestCase):
 
 
 class TestMcpEndToEnd(unittest.TestCase):
-    """Run all 14 v2 tools end-to-end against temporary notes/run directories."""
+    """Run all 15 v2 tools end-to-end against temporary notes/run directories."""
 
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -2667,6 +2670,98 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(rpc("status")["indexed"], 0)
         with self.assertRaises(self.db.PdfError):
             self.store.save_ocr_pages(doc["id"], old["fp"], "en-US", {1: {"text": "stale"}})
+
+    def test_host_graph_resume_review_accept_and_revoke(self):
+        import pdf_graph
+        import pdf_index
+        params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        rpc = self.store._dispatch_rpc
+        def run(op, **params2):
+            return rpc("graph_run", dict(params, op=op, **params2))
+
+        with self.assertRaisesRegex(self.db.PdfError, "indexing"):
+            run("start", mode="host")
+        job = rpc("book_index", dict(params, op="start", first=1, last=1))["job"]
+        with patch.object(pdf_index, "_read_page", return_value=("Alpha is a vector. " + "x"*13000 + " Beta uses Alpha.", "text")):
+            rpc("book_index", dict(params, op="advance", token=job["token"], next_page=1))
+        token = run("start", mode="host")["token"]
+        batch = self.srv.pdf_graph_batch
+        with self.assertRaisesRegex(self.db.PdfError, "channel"):
+            pdf_graph.batch(token, mode="direct")
+        first = batch(token)
+        self.assertEqual(first["step"], 0)
+        self.assertNotIn("Beta", first["pages"][0]["text"])
+        a = dict(name="Alpha", page=1, quote="Alpha is a vector", origin="concept")
+        b = dict(name="Beta", page=1, quote="Beta uses Alpha", origin="method")
+        second = batch(token, 0, dict(nodes=[a, b], edges=[]))
+        self.assertEqual(second["rejected"], 1)
+        self.assertEqual(batch(token, 0, dict(nodes=[a, b], edges=[])), second)
+        with self.assertRaisesRegex(self.db.PdfError, "already advanced"):
+            batch(token, 0, dict(nodes=[], edges=[]))
+        status = run("status")
+        self.assertNotIn("token", status)
+        resumed = run("start", mode="host", run=status["run"])["token"]
+        with self.assertRaises(self.db.PdfError):
+            batch(token)
+        self.assertEqual(batch(resumed), second)
+        review = batch(resumed, 1, dict(nodes=[b], edges=[]))
+        self.assertEqual(review["phase"], "review")
+        self.assertEqual({p["name"] for p in review["pages"]}, {"Alpha", "Beta"})
+        edge = dict(source="Alpha", target="Beta", page=1, quote=b["quote"], reason="Uses Alpha",
+                    relation="requires", weight=3)
+        self.assertEqual(batch(resumed, 2, dict(nodes=[], edges=[edge]))["phase"], "done")
+        self.assertEqual(rpc("knowledge", dict(params, op="read"))["nodes"], [])
+        preview = run("status")
+        saved = rpc("knowledge", dict(params, op="accept_graph", revision=0, run=preview["run"],
+                                      nodes=preview["nodes"], edges=preview["edges"]))
+        self.assertEqual((len(saved["nodes"]), len(saved["edges"])), (2, 1))
+        self.assertEqual(run("status")["phase"], "idle")
+        with self.assertRaises(self.db.PdfError):
+            batch(resumed)
+        token = run("start", mode="host")["token"]
+        with patch.object(pdf_graph.time, "time", return_value=9999999999):
+            with self.assertRaisesRegex(self.db.PdfError, "expired"):
+                batch(token)
+        self.store.save_ocr_pages(params["doc"], params["fp"], "en-US", {1: {"text": "changed"}})
+        stale = run("status")
+        self.assertTrue(stale.get("stale"))
+        self.assertNotIn("nodes", stale)
+        with self.assertRaisesRegex(self.db.PdfError, "OCR changed"):
+            batch(token)
+        self.assertEqual(run("discard", run=stale["run"])["phase"], "idle")
+        # Forgetting a book clears any active graph_runs entry so re-registering starts clean.
+        token_forget = run("start", mode="host")["token"]
+        self.assertEqual(batch(token_forget)["step"], 0)
+        self.assertTrue(self.store.forget_doc(params["doc"]))
+        with self.assertRaises(self.db.PdfError):
+            batch(token_forget)
+        self.store.register_doc(self.doc_a["path"])
+        self.assertEqual(run("status")["phase"], "idle")
+
+    def test_ai_graph_rejects_unverified_quotes_and_rolls_back_prerequisite_cycles(self):
+        import pdf_index
+        params = {"doc": self.doc_a["id"], "fp": self.doc_a["fp"]}
+        rpc = self.store._dispatch_rpc
+        job = rpc("book_index", {**params, "op": "start", "first": 1, "last": 1})["job"]
+        with patch.object(pdf_index, "_read_page", return_value=("A before B", "text")):
+            rpc("book_index", {**params, "op": "advance", "token": job["token"], "next_page": 1})
+        nodes = [{"name": n, "page": 1, "quote": "A before B"} for n in ("A", "B")]
+        edge = dict(source="A", target="B", relation="requires", weight=3, page=1,
+                    quote="A before B", reason="A is necessary")
+        batch = dict(**params, op="accept_graph", revision=0, nodes=nodes)
+        with self.assertRaisesRegex(self.db.PdfError, "cycle"):
+            rpc("knowledge", dict(batch, edges=[edge, dict(edge, source="B", target="A")]))
+        with self.assertRaisesRegex(self.db.PdfError, "verify"):
+            rpc("knowledge", dict(batch, edges=[dict(edge, quote="invented")]))
+        self.assertEqual(rpc("knowledge", dict(params, op="read"))["nodes"], [])
+        result = rpc("knowledge", dict(batch, edges=[edge]))
+        self.assertEqual((len(result["nodes"]), len(result["edges"]), result["revision"]), (2, 1, 1))
+        self.assertTrue(all(n["stage"] == 0 for n in result["nodes"]))
+        # Already-existing nodes/links from concurrent edits are tolerated instead of rolling back new items.
+        extra = [{"name": "A", "page": 1, "quote": "A before B"}, {"name": "C", "page": 1, "quote": "A before B"}]
+        extra_edges = [edge, dict(edge, source="B", target="C", reason="B precedes C")]
+        merged = rpc("knowledge", dict(**params, op="accept_graph", revision=1, nodes=extra, edges=extra_edges))
+        self.assertEqual((len(merged["nodes"]), len(merged["edges"]), merged["revision"]), (3, 2, 2))
 
     def test_index_reviews_and_evidence_preserve_progress(self):
         doc = self.doc_a

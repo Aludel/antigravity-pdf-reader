@@ -667,6 +667,10 @@ def forget_doc(doc_id: str) -> bool:
             )
             conn.execute("DELETE FROM index_pages WHERE doc_id = ?", (did,))
             conn.execute("DELETE FROM index_jobs WHERE doc_id = ?", (did,))
+            if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'graph_runs'"
+            ).fetchone():
+                conn.execute("DELETE FROM graph_runs WHERE doc_id = ?", (did,))
             conn.execute("DELETE FROM documents WHERE id = ?", (did,))
             pdf_db._bump_lib_version_tx(conn)
             conn.execute("COMMIT")
@@ -2582,6 +2586,15 @@ def _require_doc(doc_id: str) -> dict:
 
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
+
+    if method in ("graph_run", "graph_batch"):
+        import pdf_graph
+        if method == "graph_batch":
+            return pdf_graph.batch(p["token"], p.get("step"), p.get("proposal"), mode="direct")
+        doc = _require_doc(str(p.get("doc") or ""))
+        if not doc.get("fp") or doc["fp"] != p.get("fp"):
+            raise PdfError("PDF changed. Reopen before generating.")
+        return pdf_graph.reader(doc, p)
 
     if method == "book_index":
         import pdf_index

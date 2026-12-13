@@ -25,7 +25,7 @@
     'tray.js',
     'ai-annot.js',
     'notes-split.js',
-    'book-index.js', 'knowledge.js',
+    'graph-ai.js', 'book-index.js', 'knowledge.js',
     'pdf-export.js',
     'main.js',
   ];

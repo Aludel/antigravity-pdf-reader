@@ -347,8 +347,18 @@ export async function openKnowledge(initialize = false) {
     name.focus();
   }
 
+  async function syncGraph() {
+    if (!current()) return data;
+    const res = await apiPost('/api/knowledge', { doc: doc.id, fp: doc.fp, op: 'read' });
+    if (!current()) return data;
+    data = res;
+    if (selected) selected = data.nodes.find(n => n.id === selected.id) || data.nodes[0];
+    draw();
+    return data;
+  }
+
   function inspect(node = null) {
-    inspectBook({ doc, node, data, details, current, error, edit, jump, change, showCard, el, button });
+    inspectBook({ doc, node, data, sync: syncGraph, details, current, error, edit, jump, change, showCard, el, button });
   }
 
   function jump(n) {

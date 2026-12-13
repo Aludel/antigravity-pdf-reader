@@ -3,9 +3,14 @@
 import json
 import secrets
 import sqlite3
+import unicodedata
 
 import pdf_db
 from pdf_db import PdfError
+
+
+def _norm_key(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).strip().casefold()
 
 
 def _text(data: dict, key: str, limit: int) -> str:
@@ -15,9 +20,80 @@ def _text(data: dict, key: str, limit: int) -> str:
     return value.strip()
 
 
+def _accept_graph(conn, scope, data):
+    """Import only new, evidence-backed proposals inside the existing revision transaction."""
+    import pdf_index
+
+    nodes, edges = data.get("nodes"), data.get("edges")
+    if not isinstance(nodes, list) or not isinstance(edges, list) or not 0 < len(nodes) + len(edges) <= 3000:
+        raise PdfError("Invalid graph batch (1–3000 entries).")
+    ids = {_norm_key(r["name"]): r["id"] for r in conn.execute(
+        "SELECT id,name FROM knowledge_nodes WHERE doc_id=? AND fp=?", scope)}
+    selected = None
+
+    def evidence(item):
+        if not isinstance(item, dict) or type(item.get("page")) is not int:
+            raise PdfError("Invalid evidence page.")
+        page = item["page"]
+        quote = _text(item, "quote", 240)
+        row = conn.execute("SELECT text FROM index_pages WHERE doc_id=? AND fp=? AND version=? AND page=?",
+                           (*scope, pdf_index.VERSION, page)).fetchone()
+        ocr = pdf_db.read_ocr_page_ro(conn, scope[0], page, scope[1])
+        if not row or not quote or not any("".join(quote.split()) in "".join(text.split())
+                                           for text in (row["text"], ocr["text"])):
+            raise PdfError(f"Cannot verify evidence on page {page}. Refresh the index.")
+        return page, quote
+
+    for item in nodes:
+        page, quote = evidence(item)
+        name = _text(item, "name", 100)
+        origin = item.get("origin", "concept")
+        if not name or origin not in ("concept", "method", "author"):
+            raise PdfError("Invalid concept.")
+        nk = _norm_key(name)
+        if nk in ids:
+            selected = selected or ids[nk]
+            continue
+        ids[nk] = _mutate(conn, scope, dict(op="add", name=name, origin=origin, page=page, quote=quote,
+                                            summary=_text(item, "summary", 1000), aliases=_text(item, "aliases", 500)))
+        selected = selected or ids[nk]
+    for edge in edges:
+        page, quote = evidence(edge)
+        src = ids.get(_norm_key(_text(edge, "source", 100)))
+        dst = ids.get(_norm_key(_text(edge, "target", 100)))
+        relation = _text(edge, "relation", 16)
+        reason = _text(edge, "reason", 200)
+        if not src or not dst or src == dst or not reason:
+            raise PdfError("Unknown endpoint or invalid relationship.")
+        exists = conn.execute(
+            "SELECT 1 FROM knowledge_links WHERE doc_id=? AND fp=? AND source=? AND target=? AND relation=?",
+            (*scope, src, dst, relation)).fetchone()
+        if not exists and relation in ("related", "contrasts"):
+            exists = conn.execute(
+                "SELECT 1 FROM knowledge_links WHERE doc_id=? AND fp=? AND source=? AND target=? AND relation=?",
+                (*scope, dst, src, relation)).fetchone()
+        if exists:
+            selected = selected or src
+            continue
+        _mutate(conn, scope, dict(op="link", source=src, target=dst, relation=relation,
+                                  weight=edge.get("weight"), reason=f"{reason} · p.{page} “{quote}”"))
+        selected = selected or src
+    return selected
+
+
 def _mutate(conn, scope, data):
     op = data["op"]
     node = _text(data, "id", 64)
+    if op == "accept_graph":
+        if "run" in data:
+            import pdf_graph
+            row = conn.execute("SELECT payload FROM graph_runs WHERE doc_id=? AND fp=? AND run=?",
+                               (*scope, _text(data, "run", 64))).fetchone()
+            if not row or (job := json.loads(row["payload"]))["phase"] != "done":
+                raise PdfError("Graph generation changed. Refresh the preview.")
+            pdf_graph._check(conn, scope, job)
+            conn.execute("DELETE FROM graph_runs WHERE doc_id=? AND fp=?", scope)
+        return _accept_graph(conn, scope, data)
     if op in ("skip", "restore"):
         candidate = _text(data, "candidate", 256)
         if not candidate:
