@@ -348,6 +348,7 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.click('#btn-auto-annotate');
   await page.waitForFunction(() => window.releaseEnabled);
   await page.click('#btn-auto-annotate');
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
   assert.deepEqual(await page.evaluate(() => window.stateRequests), [true]);
   const disabled = page.waitForResponse(r => r.url().endsWith('/api/state') && !r.request().postDataJSON().auto_annotate);
   await page.evaluate(() => window.releaseEnabled());
@@ -355,9 +356,58 @@ with pymupdf.open(sys.argv[1]) as doc:
   assert.equal(JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8')).annotation_fp, '');
   const enabled = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().auto_annotate);
   await page.click('#btn-auto-annotate');
-  await enabled;
-  assert.equal(JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8')).annotation_fp,
-    await page.evaluate(() => window.__pdfReaderM1.state.doc.fp));
+  const firstState = (await enabled).request().postDataJSON();
+  const readerState = () => JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8'));
+  assert.equal(readerState().annotation_fp, await page.evaluate(() => window.__pdfReaderM1.state.doc.fp));
+  assert.ok(readerState().annotation_until > Date.now());
+  assert.ok(readerState().annotation_until <= firstState.annotation_sent + 30000);
+  // A conversation switch with no selection change must still update the reader state.
+  const switchChat = async cid => {
+    const updated = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().cid === cid);
+    await page.evaluate(id => { window.sidecar.conversationId = id; }, cid);
+    await updated;
+    assert.equal(readerState().conversation_id, cid);
+  };
+  const firstRevision = readerState().annotation_revision;
+  await switchChat('alternate-conversation');
+  const replay = body => page.evaluate(async data => {
+    const response = await window.sidecar.fetch('/api/state', { method: 'POST', body: JSON.stringify(data) });
+    return response.json();
+  }, body);
+  // A delayed state request from another tab cannot roll the newer context back.
+  assert.equal((await replay(firstState)).superseded, true);
+  assert.equal((await replay({ ...firstState, renew_revision: firstRevision, annotation_sent: Date.now() })).superseded, true);
+  assert.equal(readerState().conversation_id, 'alternate-conversation');
+  await switchChat(firstState.cid);
+  assert.notEqual(readerState().annotation_revision, firstRevision);
+  // Simulate a disconnected reader. No success claim or renewal while an opt-out is unacknowledged.
+  const beforeDisconnect = readerState().annotation_until;
+  await page.evaluate(async () => {
+    const fetch = window.sidecar.fetch.bind(window.sidecar);
+    window.reconnect = () => { window.sidecar.fetch = fetch; };
+    window.sidecar.fetch = async (path, options) => {
+      if (path === '/api/annotation-mode' || path === '/api/state') throw new Error('Disconnected');
+      return fetch(path, options);
+    };
+    await window.__pdfReaderBridge.reportState({ immediate: true });
+  });
+  assert.match(await page.getAttribute('#btn-auto-annotate', 'title'), /Renewal failed|未能续期/);
+  await page.click('#btn-auto-annotate');
+  assert.match(await page.getAttribute('#btn-auto-annotate', 'title'), /30/);
+  assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
+  assert.equal(readerState().annotation_until, beforeDisconnect);
+  await page.evaluate(() => window.reconnect());
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
+  assert.equal(readerState().annotation_fp, '');
+  assert.equal((await replay(firstState)).revoked, true);
+  assert.equal(readerState().annotation_fp, '');
+  // Re-enabling never restores a previously issued consent or anchor identity.
+  const reenabled = page.waitForResponse(r => r.url().endsWith('/api/state') && r.request().postDataJSON().auto_annotate);
+  await page.click('#btn-auto-annotate');
+  await reenabled;
+  assert.notEqual(readerState().annotation_mode, firstState.annotation_mode);
+  assert.notEqual(readerState().annotation_revision, firstRevision);
+  assert.equal((await replay(firstState)).revoked, true);
   await page.click('#tray-copy-chat');
   await page.click('#handoff-confirm');
   await page.waitForSelector('#prompt-copy:visible');
@@ -389,7 +439,6 @@ with pymupdf.open(sys.argv[1]) as doc:
   assert.equal(submissions, 1);
   assert.equal(await page.getAttribute('#btn-auto-annotate', 'aria-pressed'), 'true');
   assert.equal(await page.locator('.agent-beacon.breathing').count(), 0);
-  await page.click('#btn-auto-annotate');
   execFileSync(python, ['-c', `
 import sys
 sys.path.insert(0, 'server')
@@ -434,6 +483,8 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.waitForSelector('.pr-task-anchor', { state: 'detached' });
   await page.waitForSelector('.pr-area');
   await page.waitForSelector('.card .qa-shot');
+  await page.click('#btn-auto-annotate');
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
   await page.click('#drawer-close');
   if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
   await page.waitForTimeout(320); // let Fit-Width ResizeObserver settle after closing drawer
@@ -535,22 +586,39 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   const selected = await page.evaluate(() => window.__pdfReaderM1.state.trayItems.filter(i => i.selected).map(i => i.id));
   assert.equal(selected.length, 2);
   await page.click('#btn-auto-annotate');
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=true]');
   // A task may be created after consent changes, but its instructions must not be delivered.
   const beforeCopy = await page.evaluate(() => window.copied);
   await page.route('**/api/ai/annotate', async route => {
     const response = await route.fetch();
     await page.evaluate(() => document.getElementById('btn-auto-annotate').click());
+    await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
     await route.fulfill({ response });
   }, { times: 1 });
+  const revoked = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
   await page.click('#tray-copy-chat');
   await page.click('#handoff-confirm');
-  await page.waitForSelector('#ai-status-copy:visible');
+  const revokedTask = (await (await revoked).json()).task;
+  assert.ok(revokedTask.snapshot.annotation_binding);
+  await page.waitForSelector('#tray-copy-chat:enabled');
   assert.deepEqual(await page.evaluate(() => window.copied), beforeCopy);
   assert.equal(await page.evaluate(() => window.hostMessages.length), 0);
-  await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+import mcp_server
+for params in ({'begin_generation': True}, {'comment': 'Do not save'}):
+    try:
+        mcp_server.pdf_add_note(source_task_id=sys.argv[1], **params)
+    except mcp_server.PdfError as exc:
+        assert 'permission' in str(exc)
+    else:
+        raise AssertionError('Revoked automatic task accepted')
+`, revokedTask.id], { env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
 
   await page.click('#btn-auto-annotate');
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=true]');
   await page.press('#tray-prompt', 'Enter');
   assert.match(await page.innerText('#handoff-warning'), /write|写入/i);
   await page.click('#handoff-confirm');
@@ -562,6 +630,7 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
   await page.click('#btn-auto-annotate');
+  await page.waitForSelector('#btn-auto-annotate[aria-pressed=false]');
   let handoffCount = 0;
   page.on('request', req => { if (req.url().endsWith('/api/tray/handoff')) handoffCount++; });
   await page.click('#tray-send-chat');

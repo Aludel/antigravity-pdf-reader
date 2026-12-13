@@ -468,7 +468,7 @@ def parse_pages(spec: str, total: int, current: int, offset: int = 0) -> list[in
 
 
 def _annotation_anchor(st: dict, doc: dict | None) -> dict | None:
-    if not doc or not doc.get("fp") or st.get("annotation_fp") != doc["fp"] or st.get("doc_id") != doc["id"]:
+    if not doc or not pdf_store.annotation_consent_active(st, doc["id"], doc.get("fp", "")):
         return None
     pinned = st.get("active_context") or st.get("selection") or {}
     if not isinstance(pinned, dict) or pinned.get("doc_id", doc["id"]) != doc["id"]:
@@ -482,7 +482,8 @@ def _annotation_anchor(st: dict, doc: dict | None) -> dict | None:
 
 def _annotation_digest(st: dict, anchor: dict) -> str:
     # A different host conversation can be looking at precisely the same page.
-    return pdf_store._request_digest(st["doc_id"], st["annotation_fp"], st.get("conversation_id"), anchor)
+    return pdf_store._request_digest(st["doc_id"], st["annotation_fp"], st.get("conversation_id"),
+                                     st["annotation_session"], st["annotation_revision"], anchor)
 
 
 def reader_state() -> dict:
@@ -772,6 +773,7 @@ def pdf_current(
             if task.get("status") in ("done", "error", "cancelled"):
                 raise PdfError(f"AI task '{tid}' is already in terminal state '{task.get('status')}'")
             snap = task.get("snapshot") if isinstance(task.get("snapshot"), dict) else {}
+            pdf_store.check_annotation_binding(snap.get("annotation_binding"), task["doc_id"], task["source_fp"])
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             tdoc = docs.get(str(task.get("doc_id") or ""))
             payload: dict[str, Any] = {
@@ -871,6 +873,10 @@ def pdf_current(
         pending_ai_tasks = []
         for t in list_pending_mcp_tasks():
             snap = t.get("snapshot") if isinstance(t.get("snapshot"), dict) else {}
+            try:
+                pdf_store.check_annotation_binding(snap.get("annotation_binding"), t["doc_id"], t["source_fp"], state=st)
+            except PdfError:
+                continue
             snap_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
             img_cnt = sum(1 for x in snap_items if isinstance(x, dict) and str(x.get("image_rel") or "").strip())
             pending_ai_tasks.append(
@@ -1505,12 +1511,17 @@ def pdf_add_note(
                         or not re.fullmatch(r"[a-f0-9]{96}", request_id)
                         or request_id[32:] != _annotation_digest(st, anchor)):
                     raise PdfError("Reader context changed. Check pdf_current() again.")
+                binding = {"session": st["annotation_session"], "revision": st["annotation_revision"],
+                           "conversation": st.get("conversation_id") or ""}
                 task = pdf_store.ai_task_create(doc, "mcp", tray_ids=[], requested_fp=annotation_fp,
-                                                idempotency_key="live_" + request_id, **anchor)["task"]
+                                                annotation_binding=binding, idempotency_key="live_" + request_id,
+                                                **anchor)["task"]
                 task_id = task["id"]
             if (not task or task["execution_mode"] != "mcp" or task["target_mode"] != "pdf_annotation"
                     or (task["expires_at"] or 0) <= time.time() or task["status"] not in ("queued", "streaming")):
                 raise PdfError("No pending MCP annotation for this request.")
+            pdf_store.check_annotation_binding(task["snapshot"].get("annotation_binding"),
+                                               task["doc_id"], task["source_fp"])
             if task["status"] == "queued":
                 try:
                     pdf_store.ai_task_update(task_id, expected_status="queued", stage="streaming")

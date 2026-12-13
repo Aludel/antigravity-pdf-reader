@@ -330,7 +330,7 @@ const I18N = {
 };
 
 const S = {
-  cid: window.sidecar?.conversationId || params.get('conversationId') || '',
+  cid: currentConversation(),
   lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
   version: '2.0.0',
   channel: '',
@@ -368,6 +368,9 @@ const S = {
   ocrChecked: new Set(),
   night: false,
   autoAnnotate: false,
+  annotationMode: '',
+  annotationSession: '',
+  annotationRevision: '',
   autoHideBar: false, // Fixed top bar by default (opt-in Auto-hide in More menu)
   backStack: [],
   forwardStack: [],
@@ -499,7 +502,6 @@ function loadPrefs() {
       }
     }
     S.night = Boolean(p.night);
-    S.autoAnnotate = p.autoAnnotate === true;
     S.autoHideBar = Boolean(p.autoHideBar);
     S.showNativeAnnots = Boolean(p.showNativeAnnots);
     if (p.lang === 'zh' || p.lang === 'en') S.lang = p.lang;
@@ -513,7 +515,6 @@ function savePrefs() {
       defaultZoom: S.defaultZoom,
       docZoom: S.docZoom,
       night: S.night,
-      autoAnnotate: S.autoAnnotate,
       autoHideBar: S.autoHideBar,
       showNativeAnnots: S.showNativeAnnots,
       lang: S.lang,
@@ -1652,33 +1653,117 @@ function toggleContextPreview() {
   box.classList.remove('hidden');
 }
 
+const MODE_KEY = 'pdf-reader-annotation-mode';
+let modeSaving = false;
+let revoking = false;
+let lastStateSent = 0;
+let leaseTimer = 0;
+let leaseFailed = false;
+
+function currentConversation() {
+  return String(window.sidecar?.conversationId ?? params.get('conversationId') ?? '').trim();
+}
+
 function renderAutoAnnotate() {
   const btn = $('btn-auto-annotate');
   const zh = S.lang === 'zh';
   const label = zh ? 'AI 回答自动写入批注' : 'Always annotate AI answers';
-  $('auto-annotate-label').textContent = zh ? '自动批注' : 'Auto-note';
+  const warning = revoking
+    ? (zh ? '尚未确认关闭。旧授权最长仍有效 30 秒，正在重试。' : 'Opt-out pending. Prior access can last up to 30 seconds. Retrying.')
+    : leaseFailed ? (zh ? '未能续期。旧授权最长仍有效 30 秒，正在重试。' : 'Renewal failed. Prior access can last up to 30 seconds. Retrying.') : '';
+  $('auto-annotate-label').textContent = revoking ? (zh ? '关闭中' : 'Disabling…')
+    : leaseFailed ? (zh ? '同步失败' : 'Sync failed') : (zh ? '自动批注' : 'Auto-note');
   btn.classList.toggle('active', S.autoAnnotate);
   btn.setAttribute('aria-pressed', String(S.autoAnnotate));
-  btn.setAttribute('aria-label', label);
-  btn.title = label + (S.autoAnnotate ? (zh ? ' · 已开启' : ' · On') : (zh ? ' · 已关闭' : ' · Off'));
+  btn.setAttribute('aria-label', warning || label);
+  btn.setAttribute('aria-busy', String(modeSaving || revoking));
+  btn.disabled = modeSaving;
+  btn.title = warning || label + (S.autoAnnotate ? (zh ? ' · 已开启' : ' · On') : (zh ? ' · 已关闭' : ' · Off'));
+  window.__pdfReaderM1?.renderTray();
 }
 
-$('btn-auto-annotate').addEventListener('click', async () => {
-  S.autoAnnotate = !S.autoAnnotate;
-  savePrefs();
+function annotationRenewalFailed() {
+  if (revoking || !S.autoAnnotate || !S.doc || leaseFailed) return;
+  leaseFailed = true;
+  S.annotationSession = '';
   renderAutoAnnotate();
-  window.__pdfReaderM1?.renderTray();
-  const enabled = S.autoAnnotate;
-  const synced = await reportState({ immediate: true });
-  if (enabled !== S.autoAnnotate) return;
-  if (!synced) {
-    toast(S.lang === 'zh' ? '未能同步自动批注设置，请检查阅读器连接。' : 'Auto-note setting not synced. Check the reader connection.');
-    return;
+  toast($('btn-auto-annotate').title);
+}
+
+function setAnnotationMode(mode, enabled) {
+  clearTimeout(leaseTimer);
+  leaseFailed = false;
+  S.annotationMode = mode.revision;
+  S.autoAnnotate = enabled;
+  S.annotationSession = '';
+  S.annotationRevision = '';
+  renderAutoAnnotate();
+}
+
+async function readAnnotationMode() {
+  try {
+    const mode = await api('/api/annotation-mode', {});
+    if (modeSaving) return;
+    const saved = localStorage.getItem(MODE_KEY);
+    revoking = saved === 'revoking' && mode.enabled;
+    setAnnotationMode(mode, mode.enabled && (revoking || saved === mode.revision));
+  } catch {
+    // Never infer consent just from a browser preference, or report a pending revoke as successful.
+    if (!modeSaving && !revoking) setAnnotationMode({ revision: '' }, false);
   }
-  toast(S.autoAnnotate
-    ? (S.lang === 'zh' ? '已开启自动批注。宿主对话需支持 MCP 写回。' : 'Auto-annotation on. Host chat requires MCP writeback.')
-    : (S.lang === 'zh' ? '已关闭自动批注' : 'Auto-annotation off'));
+}
+
+async function changeAnnotationMode(enabled) {
+  if (modeSaving) return;
+  modeSaving = true;
+  if (!enabled) {
+    revoking = true;
+    clearTimeout(leaseTimer);
+    try { localStorage.setItem(MODE_KEY, 'revoking'); } catch {}
+  }
+  renderAutoAnnotate();
+  try {
+    // Revocation bypasses queued state uploads and takes effect before the UI says "off".
+    const mode = await api('/api/annotation-mode', { enabled, expected: S.annotationMode });
+    if (mode.enabled !== enabled) throw new Error('Setting not confirmed');
+    revoking = false;
+    try { localStorage.setItem(MODE_KEY, enabled ? mode.revision : ''); } catch {}
+    setAnnotationMode(mode, enabled);
+    void reportState({ immediate: true });
+    toast(enabled
+      ? (S.lang === 'zh' ? '已开启自动批注。宿主对话需支持 MCP 写回。' : 'Auto-annotation on. Host chat requires MCP writeback.')
+      : (S.lang === 'zh' ? '已关闭自动批注' : 'Auto-annotation off'));
+  } catch {
+    if (enabled) {
+      toast(S.lang === 'zh' ? '未确认开启，请检查连接后重试。' : 'Enable not confirmed. Check the connection and retry.');
+      void readAnnotationMode();
+    } else {
+      // A normal state write is an additional fail-closed path if just this endpoint failed.
+      void reportState({ immediate: true });
+      toast($('btn-auto-annotate').title);
+    }
+  } finally {
+    modeSaving = false;
+    renderAutoAnnotate();
+  }
+}
+
+$('btn-auto-annotate').addEventListener('click', () => changeAnnotationMode(!S.autoAnnotate && !revoking));
+window.addEventListener('storage', e => {
+  if (e.key !== MODE_KEY) return;
+  if (e.newValue === 'revoking') {
+    revoking = true;
+    clearTimeout(leaseTimer);
+    renderAutoAnnotate();
+  }
+  void readAnnotationMode();
 });
+
+async function prepareAutoAnnotation() {
+  if (!S.autoAnnotate || revoking || !await reportState({ immediate: true })) return null;
+  if (!S.autoAnnotate || revoking || !S.annotationSession || S.cid !== currentConversation()) return null;
+  return { auto_annotate: true, annotation_session: S.annotationSession, cid: S.cid };
+}
 
 async function setActiveContext(ctx) {
   if (!ctx || !S.doc) {
@@ -4256,7 +4341,7 @@ let stateTimer = 0;
 let stateWrite = Promise.resolve();
 let lastSelection = null;
 
-async function sendStateNow({ sendActiveContext = false, includeImageUpload = false } = {}) {
+async function sendStateNow({ sendActiveContext = false, includeImageUpload = false, renewal = false } = {}) {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && selectionInViewer()) {
     const node = sel.getRangeAt(0).startContainer;
@@ -4274,9 +4359,14 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
     lastSelection = null;
   }
 
+  S.cid = currentConversation();
+  lastStateSent = Date.now();
   const payload = {
     cid: S.cid,
-    auto_annotate: S.autoAnnotate,
+    auto_annotate: S.autoAnnotate && !revoking,
+    annotation_mode: S.annotationMode,
+    annotation_sent: lastStateSent,
+    ...(renewal ? { renew_revision: S.annotationRevision } : {}),
     annotation_fp: S.loadedFp,
     doc: S.doc?.id || '',
     page: S.page,
@@ -4306,7 +4396,31 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
     }
   }
   // A slow upload must not arrive after a later opt-out and turn writeback on again.
-  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(() => true, () => false);
+  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(result => {
+    if (payload.annotation_mode !== S.annotationMode || result.superseded) return false;
+    if (result.revoked) {
+      void readAnnotationMode();
+      return false;
+    }
+    S.annotationSession = result.annotation_session || '';
+    S.annotationRevision = result.annotation_revision || '';
+    if (payload.auto_annotate && !revoking && S.doc) {
+      if (!S.annotationSession || !(result.annotation_until > Date.now())) {
+        annotationRenewalFailed();
+        return false;
+      }
+      clearTimeout(leaseTimer);
+      leaseTimer = setTimeout(annotationRenewalFailed, result.annotation_until - Date.now());
+      if (leaseFailed) {
+        leaseFailed = false;
+        renderAutoAnnotate();
+      }
+    }
+    return true;
+  }, () => {
+    if (payload.auto_annotate && payload.annotation_mode === S.annotationMode) annotationRenewalFailed();
+    return false;
+  });
   return stateWrite;
 }
 
@@ -4378,6 +4492,12 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
+    if (revoking) void changeAnnotationMode(false);
+    else if (S.cid !== currentConversation()) void reportState({ immediate: true });
+    else if (S.doc && S.autoAnnotate && Date.now() - lastStateSent >= 10000) {
+      // A passive tab may renew only the context it last published, not replace another tab's.
+      void sendStateNow({ renewal: true });
+    }
     const { pdf, sig, libSig } = S;
     const epoch = mirrorEpoch;
     const docId = S.doc?.id || '';
@@ -4444,7 +4564,14 @@ async function boot() {
     get doc() { return S.doc; },
     get page() { return S.page; },
     get lang() { return S.lang; },
-    get autoAnnotate() { return S.autoAnnotate; },
+    get autoAnnotate() { return S.autoAnnotate && !revoking; },
+    get annotationMode() { return S.annotationMode; },
+    prepareAutoAnnotation,
+    annotationCurrent(binding) {
+      return S.autoAnnotate && !revoking && binding.session === S.annotationSession
+        && binding.conversation === currentConversation()
+        && (!binding.revision || binding.revision === S.annotationRevision);
+    },
     get items() { return S.items; },
     set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
@@ -4483,6 +4610,7 @@ async function boot() {
     },
   };
   loadPrefs();
+  await readAnnotationMode();
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);
   syncResponsiveLayout();

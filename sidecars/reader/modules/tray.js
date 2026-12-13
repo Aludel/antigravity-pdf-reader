@@ -382,14 +382,18 @@ async function handleSendToChat(sendNow) {
     const fp = M1State.doc.fp;
     const sig = M1State.traySig;
     const auto = getBridge()?.autoAnnotate;
+    const mode = getBridge()?.annotationMode;
     const current = () => M1State.doc?.id === docId && M1State.doc.fp === fp &&
-      getBridge()?.autoAnnotate === auto && M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
+      getBridge()?.autoAnnotate === auto && (!auto || mode === getBridge()?.annotationMode) &&
+      M1State.traySig === sig && M1State.trayPrompt.trim() === prompt &&
       (!sendNow || currentChat() === conversation);
     const changed = () => toast(tr('Chat or selection changed. Review again.', '对话或所选材料已变化，请重新核对。'));
     if (!await confirmHandoff(sendNow ? conversation : '', selected.length)) return;
     if (!current()) return changed();
     if (auto) {
-      submitAnnotation(selected, 'mcp', { conversation: sendNow ? conversation : '', current });
+      const scope = await getBridge()?.prepareAutoAnnotation?.();
+      if (!scope || !current()) return changed();
+      submitAnnotation(selected, 'mcp', { conversation: sendNow ? conversation : '', current }, scope);
       return;
     }
     const ids = selected.map(it => it.id);
@@ -453,9 +457,9 @@ function handleWriteAiNote(mode = 'mcp') {
   submitAnnotation(selected, mode);
 }
 
-function submitAnnotation(selected, mode, delivery = null) {
+function submitAnnotation(selected, mode, delivery = null, scope = null) {
   emit('ai:start-task', {
-    delivery,
+    delivery, scope,
     executionMode: mode,
     recipient: mode === 'direct' ? M1State.aiConfig.recipient : undefined,
     docId: M1State.doc.id,

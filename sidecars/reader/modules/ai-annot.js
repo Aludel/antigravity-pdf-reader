@@ -17,6 +17,7 @@ let pollTimer = null;
 let generation = 0;
 let launching = false;
 const uncertain = new Map();
+const retiredTaskIds = new Set();
 let lastProgress = 0;
 const POLL_MS = 300;
 let lastLaunchPayload = null;
@@ -111,8 +112,13 @@ function closeRecoveryModal() {
   if (modal) modal.classList.add('hidden');
 }
 
+function taskStillAuthorized(task) {
+  const binding = task?.snapshot?.annotation_binding;
+  return !binding || getBridge()?.annotationCurrent?.(binding);
+}
+
 function isQueuedMcp(task) {
-  return task?.execution_mode === 'mcp' && task.target_mode === 'pdf_annotation' && task.status === 'queued'
+  return taskStillAuthorized(task) && task?.execution_mode === 'mcp' && task.target_mode === 'pdf_annotation' && task.status === 'queued'
     && task.doc_id === M1State.doc?.id && task.source_fp === M1State.doc?.fp
     && task.id === M1State.activeTask?.id && task.expires_at * 1000 > Date.now();
 }
@@ -136,8 +142,8 @@ export function isGeneratingAnnotation(task, doc, now = Date.now()) {
   if (!doc?.fp || task?.target_mode !== 'pdf_annotation' || task.status !== 'streaming'
       || task.stalled || task.doc_id !== doc.id || task.source_fp !== doc.fp) return false;
   if (task.execution_mode === 'direct') return task.lease_expires_at * 1000 > now;
-  return task.execution_mode === 'mcp' && task.expires_at * 1000 > now
-    && now - Date.parse(task.updated_at) < 90000;
+  // MCP has no progress stream. A long draft is still active until expiry or a terminal status.
+  return task.execution_mode === 'mcp' && task.expires_at * 1000 > now;
 }
 
 export function renderAiPill() {
@@ -206,6 +212,10 @@ export function renderAiPill() {
 }
 
 async function handleTaskTerminal(task) {
+  // The reader-wide poll can arrive after the dedicated task poll or cancellation.
+  // Do not restart generation (or fire a second success toast) from that older snapshot.
+  retiredTaskIds.add(task.id);
+  if (retiredTaskIds.size > 64) retiredTaskIds.delete(retiredTaskIds.values().next().value);
   stopPolling();
   const b = getBridge();
   if (task.status === 'done') {
@@ -248,12 +258,13 @@ function schedulePoll(docId, taskId, delayMs = POLL_MS, errCount = 0) {
       if (!current()) return;
       if (!task) return setActiveTask(null);
       if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
+      if (!taskStillAuthorized(task)) return setActiveTask(null);
       const previous = M1State.activeTask;
       const progressed = errCount > 0 || previous.lease_expires_at !== task.lease_expires_at
         || previous.status !== task.status || (previous.partial_text || '') !== partial_text;
       if (progressed) lastProgress = Date.now();
-      const stalled = Date.now() - lastProgress >= 90000
-        || (task.status === 'streaming' && !isGeneratingAnnotation(task, M1State.doc));
+      const stalled = task.status === 'streaming'
+        ? !isGeneratingAnnotation(task, M1State.doc) : Date.now() - lastProgress >= 90000;
       if (progressed || Boolean(previous.stalled) !== stalled) {
         setActiveTask({
           provider: previous.provider,
@@ -284,6 +295,7 @@ export async function startAiAnnotationTask(payload) {
   emit('ai:launching', true);
   try {
     const request = {
+      ...payload.scope,
       fp: M1State.doc?.fp,
       retry_of: payload.taskId,
       execution_mode: payload.executionMode || 'mcp',
@@ -313,6 +325,7 @@ export async function startAiAnnotationTask(payload) {
     lastProgress = Date.now();
     // A replay may already have completed while the first response was lost.
     if (TERMINAL_STATUSES.has(task.status)) return handleTaskTerminal(task);
+    if (!taskStillAuthorized(task)) return;
     setActiveTask(task);
     schedulePoll(docId, task.id);
     // Clipboard permission prompts must not block the tray or cancellation.
@@ -371,7 +384,8 @@ export function syncActiveTasksFromPoll(tasks) {
   const docId = M1State.doc.id;
   const current = M1State.activeTask;
   if (!launching && (!current || TERMINAL_STATUSES.has(current.status) || current.status === 'queued' || current.stalled)) {
-    const available = tasks.filter(t => t?.id && t.doc_id === docId && t.source_fp === M1State.doc.fp
+    const available = tasks.filter(t => t?.id && !retiredTaskIds.has(t.id) && taskStillAuthorized(t)
+      && t.doc_id === docId && t.source_fp === M1State.doc.fp
       && t.target_mode === 'pdf_annotation' && !TERMINAL_STATUSES.has(t.status));
     const first = available.find(t => isGeneratingAnnotation(t, M1State.doc)) || available[0];
     if (current && !TERMINAL_STATUSES.has(current.status)
