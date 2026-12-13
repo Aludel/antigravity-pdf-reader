@@ -463,6 +463,10 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   await page.mouse.up();
   const boxNarrowed = await page.locator('#knowledge-map').boundingBox();
   assert.ok(boxNarrowed.width < boxWidened.width - 40, `expected narrowed dock: ${boxWidened.width} -> ${boxNarrowed.width}`);
+  await page.locator('#kg-resizer').focus();
+  await page.keyboard.press('ArrowRight');
+  const boxKeyWidened = await page.locator('#knowledge-map').boundingBox();
+  assert.ok(boxKeyWidened.width > boxNarrowed.width + 8, `expected keyboard ArrowRight to widen dock: ${boxNarrowed.width} -> ${boxKeyWidened.width}`);
 
   // Drag star Alpha freely and verify connected neighbor & SVG edge follow via live spring physics.
   const alphaNode = page.locator('.kg-node').filter({ hasText: /^Alpha$/ });

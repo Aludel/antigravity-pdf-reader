@@ -3690,7 +3690,6 @@ function closeTopmost() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if ([...document.querySelectorAll('dialog[open]')].some((d) => d.matches(':modal'))) return;
   if (e.isComposing || e.keyCode === 229) return;
   const key = (e.key || '').toLowerCase();
   const mod = e.metaKey || e.ctrlKey;
@@ -3699,6 +3698,30 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     e.stopPropagation();
   };
+  const openModals = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal'));
+  const otherModal = openModals.some((d) => d.id !== 'knowledge-map');
+  if (!otherModal && !inField && !mod && !e.altKey && key === 'k' && window.__pdfReaderM1?.isKnowledgeOpen?.()) {
+    stop();
+    window.__pdfReaderM1.closeKnowledge();
+    return;
+  }
+  if (openModals.length) return;
+  if (e.key === 'Escape') {
+    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge, #prompt-copy')) return;
+    if (closeTopmost()) stop();
+    return;
+  }
+  const inKnowledge = Boolean(e.target?.closest?.('#knowledge-map, #kg-resizer'));
+  if (inKnowledge) {
+    if (mod && !e.altKey && !e.shiftKey && key === 'f') {
+      const kgSearch = document.querySelector('#knowledge-map .kg-search');
+      if (kgSearch) {
+        stop();
+        kgSearch.focus();
+      }
+    }
+    return;
+  }
   if (mod && !e.altKey && !e.shiftKey && key === '[') {
     stop();
     navBack();
@@ -3746,13 +3769,7 @@ window.addEventListener('keydown', (e) => {
     else undo();
     return;
   }
-  if (e.key === 'Escape') {
-    if (e.target?.closest?.('.m1-dual-textarea, #ns-merge, #prompt-copy')) return;
-    if (closeTopmost()) stop();
-    return;
-  }
-  if (inField || mod || e.altKey || !S.pdf || document.querySelector('dialog[open]:modal')) return;
-  if (e.target?.closest?.('#knowledge-map')) return;
+  if (inField || mod || e.altKey || !S.pdf) return;
   if (e.key === 'ArrowLeft') {
     stop();
     pdfViewer.previousPage();

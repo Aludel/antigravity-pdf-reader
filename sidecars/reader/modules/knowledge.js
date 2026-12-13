@@ -348,7 +348,7 @@ function routeLayout(visible, rank) {
     const x = sidePad + idx * colGap;
     const colHeight = (items.length - 1) * rowGap;
     const startY = topPad + Math.max(0, (totalHeight - topPad - 56 - colHeight) / 2);
-    headers.push({ x, y: 34, stage: idx + 1, count: items.length });
+    headers.push({ x, y: 34, stage: colKey + 1, count: items.length });
     items.forEach((n, row) => {
       positions.set(n.id, { x, y: Math.round(startY + row * rowGap) });
     });
@@ -488,10 +488,20 @@ export async function openKnowledge(initialize = false) {
     if (!stageEl) return;
     const sw = stageEl.clientWidth || 0;
     let clamped = clamp(pct, KG_MIN_WIDTH_PCT, KG_MAX_WIDTH_PCT);
-    if (sw >= 540) {
-      const minPct = Math.max(KG_MIN_WIDTH_PCT, (290 / sw) * 100);
-      const maxPct = Math.min(KG_MAX_WIDTH_PCT, ((sw - 220) / sw) * 100);
-      if (maxPct >= minPct) clamped = clamp(clamped, minPct, maxPct);
+    if (sw > 0) {
+      const drawerEl = document.getElementById('drawer');
+      const drawerW = drawerEl && !drawerEl.classList.contains('hidden') && stageEl.classList.contains('wide')
+        ? (drawerEl.offsetWidth || 280) : 0;
+      const notesEl = document.getElementById('notes-split');
+      const notesW = notesEl && !notesEl.classList.contains('hidden') && !stageEl.classList.contains('split-vertical')
+        ? (notesEl.offsetWidth || 0) : 0;
+      const resizerW = 6;
+      const minPdfW = sw >= 540 ? 220 : Math.max(140, Math.round(sw * 0.42));
+      const maxDockPx = Math.max(120, sw - drawerW - notesW - resizerW - minPdfW);
+      const minDockPx = Math.min(maxDockPx, sw >= 540 ? 290 : Math.round(sw * 0.45));
+      const minPct = Math.min(KG_MAX_WIDTH_PCT, Math.max(KG_MIN_WIDTH_PCT, (minDockPx / sw) * 100));
+      const maxPct = Math.min(KG_MAX_WIDTH_PCT, (maxDockPx / sw) * 100);
+      clamped = maxPct >= minPct ? clamp(clamped, minPct, maxPct) : Math.max(15, maxPct);
     }
     dockWidthPct = clamped;
     stageEl.style.setProperty('--kg-dock-width', `${dockWidthPct.toFixed(1)}%`);
@@ -501,6 +511,7 @@ export async function openKnowledge(initialize = false) {
     if (d?.id !== doc.id || d?.fp !== doc.fp) dialog.close();
   });
   let frameResize = null;
+  let stageResize = null;
   dialog.addEventListener('close', () => {
     if (ignoreCloses > 0) {
       ignoreCloses -= 1;
@@ -509,12 +520,15 @@ export async function openKnowledge(initialize = false) {
     stopSim();
     stop();
     frameResize?.disconnect();
-    stageEl?.classList.remove('kg-dock-open');
-    document.body.classList.remove('kg-resizing');
-    document.getElementById('btn-knowledge')?.classList.remove('active');
+    stageResize?.disconnect();
     resizer.remove();
     dialog.remove();
-    if (activePanel?.dialog === dialog) activePanel = null;
+    if (activePanel?.dialog === dialog) {
+      stageEl?.classList.remove('kg-dock-open');
+      document.body.classList.remove('kg-resizing');
+      document.getElementById('btn-knowledge')?.classList.remove('active');
+      activePanel = null;
+    }
   });
 
   const current = () => dialog.open && bridge.doc?.id === doc.id && bridge.doc?.fp === doc.fp;
@@ -597,6 +611,10 @@ export async function openKnowledge(initialize = false) {
     resizer.classList.toggle('hidden', !docked);
     stageEl?.classList.toggle('kg-dock-open', docked);
     if (docked) {
+      if ((stageEl?.clientWidth || 0) < 980) bridge?.closeDrawer?.();
+      if (stageEl?.classList.contains('split-vertical') && window.__pdfReaderM1?.isNotesSplitOpen?.()) {
+        window.__pdfReaderM1.closeNotesSplit();
+      }
       applyDockWidth(dockWidthPct);
       dialog.show();
     } else {
@@ -767,6 +785,12 @@ export async function openKnowledge(initialize = false) {
       if (!focused && !userMoved && canvasSize.width) fitView();
     });
     frameResize.observe(frame);
+    if (stageEl) {
+      stageResize = new ResizeObserver(() => {
+        if (docked && current()) applyDockWidth(dockWidthPct);
+      });
+      stageResize.observe(stageEl);
+    }
   }
 
   function renderLegend() {

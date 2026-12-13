@@ -42,7 +42,7 @@
 
 ## 实现边界
 
-- [前端模块](../sidecars/reader/modules/knowledge.js) 使用 SVG 与可聚焦按钮，星图按网格分布，路线按先修关系拓扑分层。窄屏上下排列。见 [浏览器测试](../tests/reader_browser.mjs)。
+- [前端模块](../sidecars/reader/modules/knowledge.js) 使用 SVG 与可聚焦按钮，默认在阅读器左边栏可调宽停靠并可一键切换全屏大窗；星图采用有机星座布局并支持实时力导向自由拖拽（连线与相邻星体同步弹性跟随），路线按先修关系拓扑分层。容器较窄时自动上下排列。见 [浏览器测试](../tests/reader_browser.mjs)。
 - POST /api/knowledge 由阅读器网关转发到 [存储入口](../server/pdf_store.py)。图谱通过 [独立模块](../server/pdf_knowledge.py) 在本机处理。没有自动调用外部模型。
 - [SQLite 3.2 图谱迁移](../server/pdf_db.py) 指的是应用数据结构版本。knowledge_graphs、knowledge_nodes、knowledge_links 按 doc_id 与原文件 SHA-256 指纹区分版本。每次写入需携带当前 revision，在单个写事务内核对归属、检查先修环并更新版本。冲突时重新打开图谱核对后再提交。
 - 补充卡片随当前书的当前版本保存，尚未跨书共享。每张卡片有一个主证据位置和可选的多处已确认依据，未保存的反查结果为临时建议。全文检索工具 pdf_search 另有 BM25 排名。两者均不能保证召回全部同义改写或识别所有数学公式。

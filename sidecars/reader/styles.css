@@ -1822,13 +1822,27 @@ body.kg-resizing .kg-resizer::after {
   margin: 0;
   flex: 0 0 var(--kg-dock-width, 46%);
   width: var(--kg-dock-width, 46%);
-  min-width: 280px;
+  min-width: min(280px, 50%);
   height: 100%;
   border: 0;
   border-right: 1px solid var(--ag-border);
   border-radius: 0;
   box-shadow: none;
   z-index: 10;
+}
+.stage.split-vertical.notes-split-open > .kg-dialog.kg-docked {
+  flex: 0 0 38%;
+  width: 100%;
+  min-width: 0;
+  height: 38%;
+  border-right: 0;
+  border-bottom: 1px solid var(--ag-border);
+}
+.stage.split-vertical.notes-split-open > .kg-resizer { display: none; }
+.stage.split-vertical.notes-split-open.kg-dock-open > .viewer-shell,
+.stage.split-vertical.notes-split-open.kg-dock-open > .notes-split {
+  flex: 1 1 0;
+  height: auto;
 }
 .kg-dialog[open] { display: flex; flex-direction: column; }
 .kg-dialog::backdrop {
