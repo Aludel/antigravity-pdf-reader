@@ -599,6 +599,26 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   const afterZoomIn = await page.innerText('.kg-hud-scale');
   assert.notEqual(afterZoomIn, beforePan.scale, 'Bottom HUD + button must zoom in');
   await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
+  // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle.
+  await page.locator('.kg-secondary-btn').click();
+  await page.waitForSelector('.kg-edit-form');
+  const editFit = await page.evaluate(() => {
+    const dlg = document.getElementById('knowledge-map').getBoundingClientRect();
+    const det = document.querySelector('.kg-details').getBoundingClientRect();
+    const save = document.querySelector('.kg-save').getBoundingClientRect();
+    return { detInside: det.bottom <= dlg.bottom + 1, saveVisible: save.bottom <= dlg.bottom + 1, h: det.height };
+  });
+  assert.ok(editFit.detInside && editFit.saveVisible, `Edit form should stay inside dialog without clipping: ${JSON.stringify(editFit)}`);
+  const sheetHandle = await page.locator('.kg-sheet-resizer').boundingBox();
+  if (sheetHandle && sheetHandle.height > 0) {
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(sheetHandle.x + sheetHandle.width / 2, sheetHandle.y + sheetHandle.height / 2 + 110, { steps: 6 });
+    await page.mouse.up();
+    const hPulled = (await page.locator('.kg-details').boundingBox()).height;
+    assert.ok(hPulled < editFit.h - 40, `Pulling sheet handle down should shrink panel: ${editFit.h} -> ${hPulled}`);
+  }
+  await page.locator('.kg-edit-form .kg-ghost-btn').last().click();
 
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
   await page.click('.kg-mode');

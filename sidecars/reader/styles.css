@@ -2160,15 +2160,25 @@ body.kg-resizing .kg-resizer::after {
 .kg-body {
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(264px, 312px);
+}
+.kg-sheet-resizer {
+  display: none;
+}
+body.kg-sheet-resizing,
+body.kg-sheet-resizing * {
+  cursor: ns-resize !important;
+  user-select: none !important;
 }
 .kg-dialog.kg-details-collapsed .kg-body,
 .kg-dialog.kg-details-collapsed:has(.kg-results) .kg-body {
   grid-template-columns: 1fr;
   grid-template-rows: 1fr;
 }
-.kg-dialog.kg-details-collapsed .kg-details { display: none; }
+.kg-dialog.kg-details-collapsed .kg-details,
+.kg-dialog.kg-details-collapsed .kg-sheet-resizer { display: none; }
 
 /* Translucent Obsidian-style floating canvas search & filter bar */
 .kg-canvas-bar {
@@ -2629,8 +2639,12 @@ body.kg-resizing .kg-resizer::after {
 
 /* Sleek, content-hugging Concept Inspector Panel */
 .kg-details {
+  min-height: 0;
   padding: 10px 12px 14px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   overflow-wrap: anywhere;
   border-left: 1px solid var(--ag-border);
   background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
@@ -2921,13 +2935,40 @@ body.kg-resizing .kg-resizer::after {
   padding: 0 10px;
   font-size: 11.5px;
 }
-.kg-field textarea { min-height: 74px; resize: vertical; background: var(--ag-card); }
-.kg-edit-form :is(input, select) { background: var(--ag-card); }
+.kg-field textarea { min-height: 58px; resize: vertical; background: var(--ag-card); font-size: 12px; line-height: 1.5; }
+.kg-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.kg-form-head .kg-sec-title { margin: 0; }
+.kg-edit-form { gap: 7px; }
+.kg-edit-form :is(input, select) {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  background: var(--ag-card);
+}
+.kg-edit-form .kg-form-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 2px;
+  padding: 7px 0 2px;
+  border-top: 1px solid var(--ag-border);
+  background: color-mix(in srgb, var(--ag-card) 92%, var(--ag-bg));
+}
 .kg-form-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 6px;
   margin-top: 4px;
+}
+.kg-dialog .kg-form-actions button {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11.5px;
 }
 .kg-dialog button.kg-ghost-btn { background: transparent; color: var(--ag-fg-2); }
 .kg-anchor-note { color: var(--ag-accent); font-size: 11.5px; }
@@ -3087,15 +3128,53 @@ body.kg-resizing .kg-resizer::after {
 .kg-ai .kg-supp-badge { margin-left: 4px; vertical-align: 1px; }
 
 @container kg-panel (max-width: 740px) {
-  .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(180px, 1fr) auto; }
-  .kg-details {
-    border-left: 0;
-    border-top: 1px solid var(--ag-border);
-    padding: 9px 11px 12px;
-    max-height: min(42vh, 340px);
+  .kg-body,
+  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
-  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(140px, 1fr) auto; }
-  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-details { max-height: min(60vh, 480px); }
+  .kg-stage-wrap {
+    flex: 1 1 0;
+    min-height: 110px;
+  }
+  .kg-sheet-resizer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 12px;
+    cursor: ns-resize;
+    border-top: 1px solid var(--ag-border);
+    background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
+    touch-action: none;
+  }
+  .kg-sheet-resizer::before {
+    content: "";
+    width: 34px;
+    height: 3.5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ag-fg-muted) 38%, transparent);
+    transition: background 0.14s ease, width 0.14s ease;
+  }
+  .kg-sheet-resizer:hover::before,
+  .kg-sheet-resizer:focus-visible::before,
+  body.kg-sheet-resizing .kg-sheet-resizer::before {
+    width: 46px;
+    background: color-mix(in srgb, var(--ag-accent) 75%, transparent);
+  }
+  .kg-details {
+    flex: 0 1 auto;
+    min-height: 0;
+    border-left: 0;
+    border-top: 0;
+    padding: 4px 12px 14px;
+    height: var(--kg-sheet-height, auto);
+    max-height: var(--kg-sheet-height, min(44%, 340px));
+  }
+  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-details {
+    max-height: var(--kg-sheet-height, min(68%, 540px));
+  }
 }
 @container kg-panel (max-width: 460px) {
   .kg-hud { right: 8px; bottom: 8px; }
@@ -3103,13 +3182,53 @@ body.kg-resizing .kg-resizer::after {
   .kg-dialog .kg-bar-actions > button { padding: 0 6px; }
 }
 @media (max-width: 780px) {
-  .kg-body, .kg-dialog:has(.kg-results, .kg-edit-form) .kg-body { grid-template-columns: 1fr; grid-template-rows: minmax(180px, 1fr) auto; }
-  .kg-details {
-    border-left: 0;
-    border-top: 1px solid var(--ag-border);
-    max-height: min(42vh, 340px);
+  .kg-body,
+  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
-  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-details { max-height: min(60vh, 480px); }
+  .kg-stage-wrap {
+    flex: 1 1 0;
+    min-height: 110px;
+  }
+  .kg-sheet-resizer {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    height: 12px;
+    cursor: ns-resize;
+    border-top: 1px solid var(--ag-border);
+    background: color-mix(in srgb, var(--ag-card) 65%, var(--ag-bg));
+    touch-action: none;
+  }
+  .kg-sheet-resizer::before {
+    content: "";
+    width: 34px;
+    height: 3.5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ag-fg-muted) 38%, transparent);
+    transition: background 0.14s ease, width 0.14s ease;
+  }
+  .kg-sheet-resizer:hover::before,
+  .kg-sheet-resizer:focus-visible::before,
+  body.kg-sheet-resizing .kg-sheet-resizer::before {
+    width: 46px;
+    background: color-mix(in srgb, var(--ag-accent) 75%, transparent);
+  }
+  .kg-details {
+    flex: 0 1 auto;
+    min-height: 0;
+    border-left: 0;
+    border-top: 0;
+    padding: 4px 12px 14px;
+    height: var(--kg-sheet-height, auto);
+    max-height: var(--kg-sheet-height, min(44%, 340px));
+  }
+  .kg-dialog:has(.kg-results, .kg-edit-form) .kg-details {
+    max-height: var(--kg-sheet-height, min(68%, 540px));
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .kg-node, .kg-edge, .kg-stars .kg-node .kg-star-svg { transition: none !important; }
