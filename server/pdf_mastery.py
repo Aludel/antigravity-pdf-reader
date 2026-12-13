@@ -492,8 +492,11 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
             event = _get(conn, scope, data.get("attempt"))
             if not event or event["destination"] != "agent":
                 raise PdfError("No Agent assessment is available.")
-            conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
-                WHERE id=? AND status='pending'""", (now, event["id"]))
+            # The Agent may have staged a result while the previous pending
+            # snapshot still showed Cancel. Retire that result too, but never
+            # undo progress that the reader has already confirmed.
+            conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=coalesce(finished_at,?)
+                WHERE id=? AND applied_at IS NULL AND status IN ('pending','done')""", (now, event["id"]))
             import pdf_card_agent
             pdf_card_agent.revoke_mastery(conn, doc["id"], event["id"])
         elif op in ("start", "handoff"):

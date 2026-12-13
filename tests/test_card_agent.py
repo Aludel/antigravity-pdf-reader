@@ -22,6 +22,13 @@ QUOTE = "Gradient descent differs from Newton's method."
 ANSWER = "Move against the slope to lower the objective. Use a small enough step to avoid overshooting."
 
 
+def strong_rubric(core="Move against the slope", application="Use a small enough step"):
+    return {"core": {"status": "covered", "source_id": "source_1",
+                     "answer_quote": core, "source_quote": "follows the negative gradient"},
+            "application": {"status": "covered", "source_id": "source_1",
+                            "answer_quote": application, "source_quote": "use a suitable step size"}}
+
+
 class TestCardAgent(unittest.TestCase):
     def setUp(self):
         import pymupdf
@@ -167,10 +174,7 @@ class TestCardAgent(unittest.TestCase):
                 self.assertNotIn(ANSWER.encode(), path.read_bytes())
                 self.assertNotIn(token.encode(), path.read_bytes())
         self.assertEqual(packet["sources"], [{"id": "source_1", "page": 1, "text": SOURCE}])
-        result = {"core": {"status": "covered", "source_id": "source_1",
-                           "answer_quote": "Move against the slope", "source_quote": "follows the negative gradient"},
-                  "application": {"status": "covered", "source_id": "source_1",
-                                  "answer_quote": "Use a small enough step", "source_quote": "use a suitable step size"}}
+        result = strong_rubric()
         with self.assertRaisesRegex(pdf_db.PdfError, "do not return the learner answer"):
             pdf_graph_batch(token, 0, {**result, "answer": ANSWER})
         with self.assertRaisesRegex(pdf_db.PdfError, "rubric"):
@@ -194,6 +198,73 @@ class TestCardAgent(unittest.TestCase):
         self.assertEqual(self.rpc("knowledge", "read")["nodes"][0]["stage"], 1)
         self.assertTrue(self.mastery("undo", attempt=issue["request"])["changed"])
         self.assertEqual(self.rpc("knowledge", "read")["nodes"][0]["stage"], 0)
+
+    def test_cancel_retires_a_staged_unapplied_result_without_refund_or_cache_reuse(self):
+        fields = self.question()
+        issued = self.mastery("handoff", **fields)
+        token, attempt = issued["token"], issued["request"]
+        rubric = strong_rubric()
+        self.assertEqual(pdf_graph_batch(token, 0, rubric)["phase"], "done")
+        before = self.mastery("read", attempt=attempt)["assessment"]
+        self.assertTrue(before["can_apply"])
+
+        # The Cancel button can have rendered from the prior pending snapshot.
+        for _ in range(2):
+            cancelled = self.mastery("cancel", attempt=attempt)
+            self.assertEqual(cancelled["assessment"]["status"], "stale")
+            self.assertEqual(cancelled["assessment"]["result"], before["result"])
+            self.assertFalse(cancelled["assessment"]["can_apply"])
+            self.assertEqual(cancelled["budget"]["used"], 1)
+        with self.assertRaisesRegex(pdf_db.PdfError, "revoked"):
+            pdf_graph_batch(token, 0, rubric)
+        with self.assertRaisesRegex(pdf_db.PdfError, "can no longer advance"):
+            self.mastery("apply", attempt=attempt)
+        self.assertEqual(self.rpc("knowledge", "read")["nodes"][0]["stage"], 0)
+        replay = self.mastery("handoff", **fields)
+        self.assertFalse(replay["send"])
+        self.assertEqual(replay["assessment"]["status"], "stale")
+        fresh = self.mastery("handoff", **self.question())
+        self.assertNotEqual(fresh["request"], attempt)
+        self.assertIn("token", fresh)
+        self.assertEqual(fresh["budget"]["used"], 2)
+
+    def test_cancel_after_confirmed_progress_does_not_undo_learning(self):
+        issued = self.mastery("handoff", **self.question())
+        attempt = issued["request"]
+        pdf_graph_batch(issued["token"], 0, strong_rubric())
+        self.assertTrue(self.mastery("apply", attempt=attempt)["changed"])
+        cancelled = self.mastery("cancel", attempt=attempt)
+        self.assertEqual(cancelled["assessment"]["status"], "done")
+        self.assertEqual(cancelled["assessment"]["applied_stage"], 1)
+        self.assertEqual(cancelled["undo"], attempt)
+        self.assertEqual(cancelled["budget"]["used"], 1)
+        self.assertEqual(self.rpc("knowledge", "read")["nodes"][0]["stage"], 1)
+
+    def test_manual_review_rollback_cannot_reenable_an_old_unapplied_result(self):
+        import pdf_mastery
+
+        earlier = self.mastery("handoff", **self.question())
+        pdf_graph_batch(earlier["token"], 0, strong_rubric())
+        self.assertTrue(self.mastery("apply", attempt=earlier["request"])["changed"])
+        with patch.object(time, "time", return_value=time.time() + pdf_mastery.REVIEW_DELAY_SECONDS + 1):
+            answer = "In a bumpy landscape, follow the steepest decline. Shorten the step if a trial raises the error."
+            staged = self.mastery("handoff", **{**self.question(), "answer": answer})
+            pdf_graph_batch(staged["token"], 0, strong_rubric("follow the steepest decline", "Shorten the step"))
+            self.assertTrue(self.mastery("read", attempt=staged["request"])["assessment"]["can_apply"])
+            reviewed = self.rpc("knowledge", "review", id=self.node, revision=3)
+            rolled_back = self.rpc("knowledge", "review_rollback", id=self.node, expected_stage=2,
+                                   revision=reviewed["revision"])
+            self.assertEqual(rolled_back["nodes"][0]["stage"], 1)
+            after = self.mastery("read", attempt=staged["request"])
+            self.assertFalse(after["assessment"]["can_apply"])
+            self.assertEqual(after["undo"], earlier["request"])
+            self.assertFalse(after["preview"]["review_window"]["practice_only"])
+            with self.assertRaisesRegex(pdf_db.PdfError, "can no longer advance"):
+                self.mastery("apply", attempt=staged["request"])
+            self.assertEqual(self.mastery("read")["budget"]["used"], 1)
+            fresh = self.mastery("handoff", **{**self.question(), "answer": answer})
+            self.assertIn("token", fresh)
+            self.assertEqual(fresh["budget"]["used"], 2)
 
     def test_mastery_stale_preview_does_not_authorize_or_consume_budget(self):
         old = self.question()
