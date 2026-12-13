@@ -9,6 +9,9 @@ AST static-safety verification. See pdf_export for writing PDF copies.
 from __future__ import annotations
 
 import bisect
+import sys
+import threading
+from collections import OrderedDict
 import math
 import os
 import re
@@ -553,6 +556,51 @@ def _make_token_snippet(text: str, query_tokens: list[str], window: int = 70) ->
     return f"…{left}[[{mid}]]{right}…"
 
 
+class ByteCache:
+    """Small process-local LRU. A single large book can bypass the cache."""
+
+    def __init__(self, budget: int):
+        self.budget = budget
+        self.used = 0
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def get(self, key):
+        with self.lock:
+            if key in self.entries:
+                self.entries.move_to_end(key)
+                return self.entries[key][0]
+        return None
+
+    def put(self, key, value, size):
+        size += 256  # entry and ordering overhead
+        if size > self.budget:
+            return
+        with self.lock:
+            self.used -= self.entries.pop(key, (None, 0))[1]
+            while self.used + size > self.budget:
+                self.used -= self.entries.popitem(last=False)[1][1]
+            self.entries[key] = value, size
+            self.used += size
+
+
+_search_cache = ByteCache(32 * 1024 * 1024)
+
+
+def _search_layer(text):
+    cached = _search_cache.get(text)
+    if cached is not None:
+        return cached
+    counts = Counter(tokenize_bm25(text))
+    # Preserve per-character NFKC semantics. Only returned hits need source offsets.
+    normalized = "".join(text.lower().replace("-", "").split()) if text.isascii() else compact(text)
+    layer = counts, normalized
+    size = sum(map(sys.getsizeof, (text, counts, normalized))) + sum(map(sys.getsizeof, counts))
+    size += len(counts) * sys.getsizeof(0)
+    _search_cache.put(text, layer, size)
+    return layer
+
+
 def search_documents(
     docs: list[dict],
     query: str,
@@ -584,17 +632,21 @@ def search_documents(
             outline = read_outline(d["path"], d)
             toc_index = build_toc_index(outline.get("toc") or [])
         except Exception:
-            pass
+            toc_index = ([], [])  # a broken outline does not prevent full-text search
 
         ocr = get_ocr_texts_fn(d) if get_ocr_texts_fn else {}
         for pno, raw_text in enumerate(texts, start=1):
             # Mixed scans may have a native header and only an image body.
             # Count overlapping terms once, and never match across layers.
             layers = [raw_text or ""]
-            tf = Counter(tokenize_bm25(layers[0]))
+            tf, normalized = _search_layer(layers[0])
+            exact = normalized.count(q_compact) if q_compact else 0
             if ocr.get(pno):
                 layers.append(ocr[pno])
-                tf |= Counter(tokenize_bm25(ocr[pno]))
+                other, normalized = _search_layer(ocr[pno])
+                tf = tf | other
+                if q_compact:
+                    exact = max(exact, normalized.count(q_compact))
             dl = sum(tf.values())
             total_dl += dl
             for t in unique_q_tokens:
@@ -605,7 +657,8 @@ def search_documents(
                     "doc": d,
                     "page": pno,
                     "layers": layers,
-                    "tf": tf,
+                    "exact": exact,
+                    "tf": {t: tf[t] for t in unique_q_tokens if t in tf},
                     "dl": dl,
                     "toc_index": toc_index,
                 }
@@ -637,28 +690,11 @@ def search_documents(
             denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
             bm25 += idf[t] * ((freq * (k1 + 1.0)) / denom)
 
-        exact_count = 0
-        exact_snippet = ""
-        for text in layers if q_compact else ():
-            layer_count = 0
-            comp, idx_map = compact_with_map(text)
-            start = comp.find(q_compact)
-            while start >= 0:
-                layer_count += 1
-                if layer_count == 1 and not exact_snippet:
-                    a = idx_map[start]
-                    b_pos = idx_map[start + len(q_compact) - 1] + 1
-                    left = pdf_store.one_line(text[max(0, a - 70) : a])
-                    right = pdf_store.one_line(text[b_pos : b_pos + 70])
-                    exact_snippet = f"…{left}[[{pdf_store.one_line(text[a:b_pos])}]]{right}…"
-                start = comp.find(q_compact, start + len(q_compact))
-            exact_count = max(exact_count, layer_count)
-
+        exact_count = entry["exact"]
         if exact_count == 0 and bm25 <= 0.0:
             continue
 
         score = bm25 + (10.0 + 2.0 * math.log1p(exact_count) if exact_count > 0 else 0.0)
-        snippet = exact_snippet or _make_token_snippet("\n".join(layers), unique_q_tokens)
         d = entry["doc"]
         pno = entry["page"]
         scored.append(
@@ -671,13 +707,28 @@ def search_documents(
                 "score": round(score, 4),
                 "exact_match": exact_count > 0,
                 "exact_hits": exact_count,
-                "snippet": snippet,
+                "_layers": layers,
             }
         )
 
     scored.sort(key=lambda h: (-h["score"], str(h["doc_id"]), h["page"]))
     total_hits = len(scored)
     top_hits = scored[:max_results]
+    for hit in top_hits:
+        layers = hit.pop("_layers")
+        if not hit["exact_match"]:
+            hit["snippet"] = _make_token_snippet("\n".join(layers), unique_q_tokens)
+            continue
+        for text in layers:
+            comp, idx_map = compact_with_map(text)
+            start = comp.find(q_compact)
+            if start >= 0:
+                a = idx_map[start]
+                end = idx_map[start + len(q_compact) - 1] + 1
+                left = pdf_store.one_line(text[max(0, a - 70):a])
+                right = pdf_store.one_line(text[end:end + 70])
+                hit["snippet"] = f"…{left}[[{pdf_store.one_line(text[a:end])}]]{right}…"
+                break
 
     result: dict[str, Any] = {
         "query": query,

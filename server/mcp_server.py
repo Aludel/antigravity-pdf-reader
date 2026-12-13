@@ -15,7 +15,7 @@ On-demand macOS Vision OCR lives in `server/pdf_ocr_mac.py`.
 
 from __future__ import annotations
 
-import functools
+import contextlib
 import http.client
 import json
 import os
@@ -49,7 +49,6 @@ from pdf_store import (  # noqa: E402
     COLORS,
     CONTEXT_CAPTURE_FILE,
     DOC_ID_RE,
-    DOCS_DIR,
     HOME,
     MAX_TRAY_IMAGES,
     NAV_REQUEST_FILE,
@@ -60,8 +59,6 @@ from pdf_store import (  # noqa: E402
     RUN_DIR,
     STANDALONE_FILE,
     STATE_FILE,
-    USER_END,
-    USER_START,
     FileLock,
     PdfError,
     ai_task_complete,
@@ -75,7 +72,6 @@ from pdf_store import (  # noqa: E402
     file_url,
     find_note_docs,
     fingerprint,
-    forget_doc,
     format_book_page,
     get_doc,
     get_pdf_offset,
@@ -100,19 +96,13 @@ from pdf_store import (  # noqa: E402
     register_doc,
     render_markdown,
     sanitize_file_stem,
-    sanitize_item,
-    save_anchor,
     save_capture_png,
     save_doc_page_count,
-    save_items,
-    save_library,
     sort_items,
     stem_of,
     tray_list,
     update_doc_meta,
-    upsert_item,
     validate_local_pdf,
-    write_bytes_atomic,
     write_json_atomic,
     write_markdown,
 )
@@ -231,10 +221,8 @@ def _is_standalone_alive(info: Any) -> bool:
         return False
     finally:
         if conn is not None:
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except Exception:
-                pass
 
 
 def _standalone_url(info: Any) -> str:
@@ -338,10 +326,17 @@ def _open_fitz(path: str):
     return pdf_layout.open_fitz(path)
 
 
-@functools.lru_cache(maxsize=16)
+_page_cache = pdf_layout.ByteCache(32 * 1024 * 1024)
+
+
 def _extract_pages_lru(path: str, fp: str, engine: str, clean_layout: bool = True) -> tuple[str, ...]:
-    del fp, engine  # cache invalidation key
-    return tuple(pdf_layout.extract_clean_pages(path, clean_layout=clean_layout))
+    key = path, fp, engine, clean_layout
+    cached = _page_cache.get(key)
+    if cached is not None:
+        return cached
+    pages = tuple(pdf_layout.extract_clean_pages(path, clean_layout=clean_layout))
+    _page_cache.put(key, pages, sys.getsizeof(pages) + sum(map(sys.getsizeof, pages)) + sys.getsizeof(path))
+    return pages
 
 
 def _cached_pages(doc: dict, fp: str | None = None, clean_layout: bool = True) -> list[str] | None:
