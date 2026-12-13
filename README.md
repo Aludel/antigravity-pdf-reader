@@ -83,8 +83,7 @@
 
 Close the reader and all MCP processes, then back up your entire notes directory, including the hidden `.pdfnotes` folder. Check `TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py). A build targeting 3.3 cannot upgrade to or open a 3.4 database.
 
-- **PDF edition checks** require [schema 3.4 support (#43)](https://github.com/Aludel/antigravity-pdf-reader/pull/43). In these builds, the reader hides tray entries and plugin annotations with missing or mismatched edition fingerprints but keeps the records. Reselect the material from the current PDF. Annotated PDF exports skip those annotations and report how many were omitted.
-- **Direct AI annotations:** Builds with [transfer limits (#44)](https://github.com/Aludel/antigravity-pdf-reader/pull/44) check the selected PNGs before sending: up to 12 MiB per image and 32 MiB per request. The 32 MiB limit does not apply to the entire stored tray.
+This documentation change does not implement edition-specific filtering or a combined direct-AI image limit. Until the corresponding runtime changes ship, do not rely on this build to hide stale tray entries or exclude all annotations from another edition on export. Reselect legacy captures from the current PDF before sharing. Follow [edition safety (#43)](https://github.com/Aludel/antigravity-pdf-reader/pull/43) and [transfer limits (#44)](https://github.com/Aludel/antigravity-pdf-reader/pull/44) for implementation details.
 
 ### Prerequisites (All Hosts)
 

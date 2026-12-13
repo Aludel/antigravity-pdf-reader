@@ -108,8 +108,7 @@
 
 请先关闭阅读器和所有 MCP 进程，再备份整个笔记目录，包括隐藏的 `.pdfnotes` 文件夹。查看 [`server/pdf_db.py`](server/pdf_db.py) 中的 `TARGET_SCHEMA_VERSION`。如果目标版本是 3.3，该版本既不能将数据库升级到 3.4，也不能打开已升级到 3.4 的数据库。
 
-- **PDF 版本核对**需要[数据库 3.4 支持（#43）](https://github.com/Aludel/antigravity-pdf-reader/pull/43)。包含此改动的阅读器会隐藏版本指纹缺失或不匹配的托盘内容和插件批注，但保留数据库记录。请从当前 PDF 重新选取所需内容。导出带批注的 PDF 时会跳过这些批注，并提示跳过的数量。
-- **直连 AI 批注**：包含[传输限制（#44）](https://github.com/Aludel/antigravity-pdf-reader/pull/44) 的版本会在发送前检查所选 PNG。每张上限 12 MiB，每次请求合计上限 32 MiB。32 MiB 的限制不适用于整个托盘的存储量。
+本次文档更新不包含按 PDF 版本过滤的功能，也不新增直连 AI 图片总量上限。在相应代码发布前，不要依赖此版本自动隐藏过期托盘条目，也不要假定导出会排除其他版本的所有批注。分享前请从当前 PDF 重新选取旧截图。实现进度见[版本校验（#43）](https://github.com/Aludel/antigravity-pdf-reader/pull/43)和[传输限制（#44）](https://github.com/Aludel/antigravity-pdf-reader/pull/44)。
 
 ### 通用前置依赖
 
