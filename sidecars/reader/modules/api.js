@@ -59,8 +59,8 @@ export const trayApi = {
   clear: (doc, onlySelected, expectedSig) => apiPost('/api/tray/clear', {
     doc, only_selected: onlySelected, expected_sig: expectedSig,
   }),
-  handoff: (doc, prompt = '', trayIds = undefined) => apiPost('/api/tray/handoff', {
-    doc,
+  handoff: (doc, prompt, trayIds, fp, requestToken) => apiPost('/api/tray/handoff', {
+    doc, fp, request_token: requestToken,
     prompt,
     ...(Array.isArray(trayIds) ? { tray_ids: trayIds } : {}),
   }),

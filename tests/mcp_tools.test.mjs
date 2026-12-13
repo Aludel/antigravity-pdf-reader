@@ -2,7 +2,7 @@
  * Node.js test suite (`npm test` / `node --test`) for `@aludel/pdf-reader` v2.
  *
  * Verifies:
- *   1. All 15 MCP tools and their explicit 4-hint annotations across
+ *   1. All 18 MCP tools and their explicit 4-hint annotations across
  *      `server/mcp_server.py` and `manifest.json`.
  *   2. Version sync, packaging metadata (`pyproject.toml`, `server.json`, `README.md`),
  *      and `skills/pdf-reader/SKILL.md` == `.agents/skills/pdf-reader/SKILL.md`.
@@ -344,22 +344,45 @@ doc.close()`,
     const mode = await httpRequest(port, '/api/notes/my/sync-mode', headers, { doc: doc.id, automatic: true });
     assert.equal(mode.status, 404, 'Retired auto-sync endpoint must reject stale clients');
     const hlRes = await httpRequest(port, '/api/annot/upsert', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       item: {
         kind: 'highlight',
         page: 1,
         color: 'yellow',
         quote: 'Scaled dot-product attention',
         comment: 'Created via HTTP worker',
-        rects: [[0.1, 0.12, 0.5, 0.03]],
       },
     });
     assert.equal(hlRes.status, 200, hlRes.body);
     const hlItem = JSON.parse(hlRes.body).item;
     assert.ok(hlItem.id.startsWith('hl_'));
+    for (const [method, payload] of [
+      ['upsert', { item: { kind: 'note', comment: 'old reader' } }],
+      ['upsert', { fp: doc.fp, item: hlItem }],
+      ['delete', { id: hlItem.id }],
+      ['delete', { fp: '', id: hlItem.id, expected_version: hlItem.edit_version }],
+      ['anchor', { fp: doc.fp, id: hlItem.id, rects: [[0.1, 0.12, 0.5, 0.03]] }],
+    ]) {
+      const response = await httpRequest(port, '/api/annot/' + method, headers, { doc: doc.id, ...payload });
+      const legacy = JSON.parse(response.body);
+      assert.equal(legacy.ok, false);
+      assert.match(legacy.error, /reload the reader/i);
+    }
+    const anchored = await httpRequest(port, '/api/annot/anchor', headers, {
+      doc: doc.id, fp: doc.fp, id: hlItem.id, expected_version: hlItem.edit_version,
+      rects: [[0.1, 0.12, 0.5, 0.03]],
+    });
+    const position = JSON.parse(anchored.body);
+    assert.equal(position.ok, true, anchored.body);
+    assert.deepEqual(position.rects, [[0.1, 0.12, 0.5, 0.03]]);
+    assert.ok(position.edit_version && position.edit_version !== hlItem.edit_version);
+    const staleEdit = await httpRequest(port, '/api/annot/upsert', headers, {
+      doc: doc.id, fp: doc.fp, item: { ...hlItem, comment: 'stale' }, expected_version: hlItem.edit_version,
+    });
+    assert.match(JSON.parse(staleEdit.body).error, /Annotation changed/);
 
     const areaRes = await httpRequest(port, '/api/annot/upsert', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       item: {
         kind: 'area',
         page: 1,
@@ -424,7 +447,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.ok(modRes.body.includes('__pdfReaderM1'), 'modules/main.js should register __pdfReaderM1');
 
     const trayAddRes = await httpRequest(port, '/api/tray/add', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       page: 1,
       kind: 'selection',
       quote: 'Scaled dot-product attention',
@@ -456,7 +479,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     assert.match(unsignedRemove.body, /tray version is required/);
 
     const handoffRes = await httpRequest(port, '/api/tray/handoff', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       prompt: 'Explain attention',
     });
     assert.equal(handoffRes.status, 200, handoffRes.body);
@@ -480,7 +503,7 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
       assert.match(rejected.body, /recipient unavailable or changed/);
     }
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
-      doc: doc.id,
+      doc: doc.id, fp: doc.fp,
       prompt: 'Summarize this quote',
     });
     assert.equal(aiAnnRes.status, 200, aiAnnRes.body);

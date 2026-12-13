@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
-TARGET_SCHEMA_VERSION = "3.3"
+TARGET_SCHEMA_VERSION = "3.4"
 DOC_ID_RE = re.compile(r"^[a-f0-9]{6,40}$")
 ACTIVE_TASK_EXCLUDED_STATUSES = ("done", "error", "cancelled")
 TERMINAL_TASK_STATUSES = frozenset(ACTIVE_TASK_EXCLUDED_STATUSES)
@@ -266,10 +266,32 @@ def _apply_schema_3_3(conn: sqlite3.Connection) -> None:
         FOREIGN KEY(doc_id,fp,node_id) REFERENCES knowledge_nodes(doc_id,fp,id) ON DELETE CASCADE)""")
 
 
+def _apply_schema_3_4(conn: sqlite3.Connection) -> None:
+    # Unversioned selections cannot be attributed to an edition safely.
+    if not any(row[1] == "source_fp" for row in conn.execute("PRAGMA table_info(capture_tray)")):
+        conn.execute("ALTER TABLE capture_tray ADD COLUMN source_fp TEXT NOT NULL DEFAULT ''")
+        conn.execute("UPDATE document_keys SET tray_version_seq=tray_version_seq+1")
+    conn.execute("CREATE INDEX IF NOT EXISTS tray_edition ON capture_tray(doc_id,source_fp)")
+    # An older process may have passed its version check before this migration
+    # committed. Never guess an edition for its next insert, or hide it silently.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS tray_require_edition
+        BEFORE INSERT ON capture_tray
+        WHEN NEW.source_fp = '' OR NOT EXISTS (
+            SELECT 1 FROM documents WHERE id = NEW.doc_id AND fp = NEW.source_fp
+        )
+        BEGIN
+            SELECT RAISE(ABORT, 'PDF revision required. Reload the reader before adding a selection.');
+        END""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS graph_runs (
+        doc_id TEXT NOT NULL REFERENCES document_keys(id), fp TEXT NOT NULL, run TEXT UNIQUE,
+        digest TEXT UNIQUE, expires INTEGER, payload TEXT NOT NULL, PRIMARY KEY(doc_id,fp))""")
+
+
 SCHEMA_UPGRADES: list[tuple[str, Callable[[sqlite3.Connection], None]]] = [
     ("3.1", _apply_schema_3_1),
     ("3.2", _apply_schema_3_2),
     ("3.3", _apply_schema_3_3),
+    ("3.4", _apply_schema_3_4),
 ]
 
 
@@ -393,6 +415,7 @@ def _row_to_ai_task(row: sqlite3.Row) -> dict[str, Any]:
         "prompt": str(row["prompt"] or ""),
         "source_fp": str(row["source_fp"] or ""),
         "expires_at": int(row["expires_at"]) if row["expires_at"] is not None else None,
+        "request_digest": snap.pop("_submission", None),
         "snapshot": snap,
         "anchor_page": int(row["anchor_page"] or 0),
         "anchor_bbox": bbox,
@@ -648,16 +671,12 @@ def tray_sig_ro(conn: sqlite3.Connection, doc_id: str) -> str:
 
 
 def list_tray_ro(conn: sqlite3.Connection, doc_id: str, selected_only: bool = False) -> list[dict[str, Any]]:
-    if selected_only:
-        rows = conn.execute(
-            "SELECT * FROM capture_tray WHERE doc_id = ? AND selected = 1 ORDER BY sort_order ASC, created_at ASC, rowid ASC",
-            (doc_id,),
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM capture_tray WHERE doc_id = ? ORDER BY sort_order ASC, created_at ASC, rowid ASC",
-            (doc_id,),
-        ).fetchall()
+    if not any(row[1] == "source_fp" for row in conn.execute("PRAGMA table_info(capture_tray)")):
+        return []
+    rows = conn.execute("""SELECT t.* FROM capture_tray t JOIN documents d
+        ON d.id=t.doc_id AND d.fp=t.source_fp WHERE t.doc_id=? AND t.source_fp<>''
+        AND (?=0 OR t.selected=1) ORDER BY t.sort_order,t.created_at,t.rowid""",
+        (doc_id, int(selected_only)))
     return [_row_to_tray_item(r) for r in rows]
 
 
@@ -687,40 +706,26 @@ def list_ai_tasks_ro(
     active_only: bool = True,
     target_mode: str | None = None,
 ) -> list[dict[str, Any]]:
-    if doc_id is not None and active_only:
-        rows = conn.execute(
-            """
-            SELECT * FROM ai_tasks
-            WHERE doc_id = ?
-              AND status NOT IN (?, ?, ?)
+    # Keep frequent per-book polls on idx_ai_tasks_doc_status. A nullable
+    # "OR doc_id = ?" filter would scan every book, including large snapshots.
+    rows = conn.execute(
+        """
+        WITH scoped AS (
+            SELECT *, rowid AS task_order FROM ai_tasks WHERE doc_id = ?
+            UNION ALL
+            SELECT *, rowid AS task_order FROM ai_tasks WHERE ? IS NULL
+        )
+        SELECT * FROM scoped
+        WHERE (? IS NULL OR target_mode = ?)
+          AND (? = 0 OR (
+              status NOT IN (?, ?, ?)
               AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
-            ORDER BY updated_at DESC, rowid DESC
-            """,
-            (doc_id, *ACTIVE_TASK_EXCLUDED_STATUSES),
-        ).fetchall()
-    elif doc_id is not None:
-        rows = conn.execute(
-            "SELECT * FROM ai_tasks WHERE doc_id = ? ORDER BY updated_at DESC, rowid DESC",
-            (doc_id,),
-        ).fetchall()
-    elif active_only:
-        rows = conn.execute(
-            """
-            SELECT * FROM ai_tasks
-            WHERE status NOT IN (?, ?, ?)
-              AND (expires_at IS NULL OR expires_at > CAST(strftime('%s', 'now') AS INTEGER))
-            ORDER BY updated_at DESC, rowid DESC
-            """,
-            ACTIVE_TASK_EXCLUDED_STATUSES,
-        ).fetchall()
-    else:
-        rows = conn.execute(
-            "SELECT * FROM ai_tasks ORDER BY updated_at DESC, rowid DESC"
-        ).fetchall()
-    tasks = [_row_to_ai_task(r) for r in rows]
-    if target_mode:
-        tasks = [t for t in tasks if t["target_mode"] == target_mode]
-    return tasks
+          ))
+        ORDER BY updated_at DESC, task_order DESC
+        """,
+        (doc_id, doc_id, target_mode or None, target_mode, int(active_only), *ACTIVE_TASK_EXCLUDED_STATUSES),
+    )
+    return [_row_to_ai_task(row) for row in rows]
 
 
 def list_pending_mcp_tasks_ro(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -1314,6 +1319,10 @@ def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, 
     now = _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        if item.get("source_fp"):
+            current = conn.execute("SELECT fp FROM documents WHERE id=?", (doc_id,)).fetchone()
+            if not current or current[0] != item["source_fp"]:
+                raise PdfError("Document changed before saving annotation.")
         _insert_annotation_tx(conn, doc_id, item, now=now)
         ver = _bump_items_version_tx(conn, doc_id)
         _bump_lib_version_tx(conn)
@@ -1325,23 +1334,7 @@ def insert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, 
         raise
 
 
-def upsert_annotation_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> int:
-    """Insert or update a single annotation row in place atomically."""
-    now = _local_iso()
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        _upsert_annotation_tx(conn, doc_id, item, now=now)
-        ver = _bump_items_version_tx(conn, doc_id)
-        _bump_lib_version_tx(conn)
-        conn.execute("COMMIT")
-        return ver
-    except BaseException:
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
-
-
-def delete_annotation_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) -> tuple[dict[str, Any] | None, int]:
+def delete_annotation_rw(conn: sqlite3.Connection, doc_id: str, item_id: str, *, check=None) -> tuple[dict[str, Any] | None, int]:
     """Delete one annotation row and return `(deleted_item_or_None, remaining_count)`."""
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -1349,6 +1342,8 @@ def delete_annotation_rw(conn: sqlite3.Connection, doc_id: str, item_id: str) ->
             "SELECT * FROM annotations WHERE doc_id = ? AND id = ?",
             (doc_id, item_id),
         ).fetchone()
+        if check:
+            check(_row_to_annotation(row) if row else None)
         if row is None:
             conn.execute("COMMIT")
             return None, -1
@@ -1459,6 +1454,9 @@ def tray_add_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> 
     conn.execute("BEGIN IMMEDIATE")
     try:
         _ensure_doc_key_tx(conn, doc_id)
+        doc = get_doc_ro(conn, doc_id)
+        if not doc or item.get("source_fp", doc["fp"]) != doc["fp"]:
+            raise PdfError("PDF changed. Reopen the book before adding a selection.")
         max_row = conn.execute(
             "SELECT COALESCE(MAX(sort_order), -1) AS mx FROM capture_tray WHERE doc_id = ?",
             (doc_id,),
@@ -1467,8 +1465,8 @@ def tray_add_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> 
         conn.execute(
             """
             INSERT INTO capture_tray(
-                id, doc_id, page, kind, quote, bbox_json, image_rel, selected, sort_order, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, doc_id, page, kind, quote, bbox_json, image_rel, selected, sort_order, created_at, source_fp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(item["id"]),
@@ -1480,7 +1478,7 @@ def tray_add_rw(conn: sqlite3.Connection, doc_id: str, item: dict[str, Any]) -> 
                 str(item.get("image_rel") or ""),
                 1 if item.get("selected", True) else 0,
                 sort_order,
-                now,
+                now, doc["fp"],
             ),
         )
         ver = _bump_tray_version_tx(conn, doc_id)
@@ -1507,7 +1505,7 @@ def tray_update_rw(
         if expected_sig is not None and tray_sig_ro(conn, doc_id) != expected_sig:
             raise PdfError("The tray changed. Review the current selection before updating.")
         row = conn.execute(
-            "SELECT * FROM capture_tray WHERE doc_id = ? AND id = ?",
+            "SELECT * FROM capture_tray WHERE doc_id = ? AND source_fp=(SELECT fp FROM documents WHERE id=capture_tray.doc_id) AND id = ?",
             (doc_id, item_id),
         ).fetchone()
         if row is None:
@@ -1548,7 +1546,7 @@ def tray_remove_rw(
             conn.execute("COMMIT")
             return False, items, sig
         cur = conn.execute(
-            "DELETE FROM capture_tray WHERE doc_id = ? AND id = ?",
+            "DELETE FROM capture_tray WHERE doc_id = ? AND source_fp=(SELECT fp FROM documents WHERE id=capture_tray.doc_id) AND id = ?",
             (doc_id, item_id),
         )
         removed = cur.rowcount > 0
@@ -1575,12 +1573,12 @@ def tray_clear_rw(
             raise PdfError("The tray changed. Review the current selection before clearing.")
         if only_selected:
             cur = conn.execute(
-                "DELETE FROM capture_tray WHERE doc_id = ? AND selected = 1",
+                "DELETE FROM capture_tray WHERE doc_id = ? AND source_fp=(SELECT fp FROM documents WHERE id=capture_tray.doc_id) AND selected = 1",
                 (doc_id,),
             )
         else:
             cur = conn.execute(
-                "DELETE FROM capture_tray WHERE doc_id = ?",
+                "DELETE FROM capture_tray WHERE doc_id = ? AND source_fp=(SELECT fp FROM documents WHERE id=capture_tray.doc_id)",
                 (doc_id,),
             )
         removed = int(cur.rowcount or 0)
@@ -1609,7 +1607,7 @@ def ai_task_create_rw(
     doc_id = str(task["doc_id"])
     bbox = task.get("anchor_bbox")
     bbox_json = json.dumps(bbox, ensure_ascii=False) if bbox is not None else None
-    snap_json = json.dumps(task.get("snapshot") or {}, ensure_ascii=False)
+    snap_json = json.dumps({**(task.get("snapshot") or {}), "_submission": task.get("request_digest")}, ensure_ascii=False)
     conn.execute("BEGIN IMMEDIATE")
     try:
         doc_row = conn.execute("SELECT fp FROM documents WHERE id = ?", (doc_id,)).fetchone()

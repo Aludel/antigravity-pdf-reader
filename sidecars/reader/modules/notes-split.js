@@ -340,6 +340,7 @@ function loadPageNoteIntoEditor() {
   const items = pageNotes();
   const item = items.find(it => it.id === NS.pageNoteId) || items[0];
   NS.pageNoteId = item?.id ?? null;
+  NS.pageEditVersion = item?.edit_version;
   NS.pageText = String(item?.comment || '');
   const ta = $('ns-textarea');
   if (ta && ta.value !== NS.pageText) ta.value = NS.pageText;
@@ -393,13 +394,17 @@ async function writePageSnapshot() {
   const { page, pageNoteId: id, pageText: text } = NS;
   if (text.trim()) {
     const payload = { kind: 'note', page, comment: text };
-    if (id) payload.id = id;
+    if (id) {
+      payload.id = id;
+      if (NS.pageEditVersion) payload.edit_version = NS.pageEditVersion;
+    }
     const saved = await b.saveItem(payload);
     if (!saved?.id) return false;
     NS.pageNoteId = saved.id;
+    NS.pageEditVersion = saved.edit_version;
     b.afterItemsChanged?.();
   } else if (id) {
-    if (!await b.deleteItems([id])) return false;
+    if (!await b.deleteItems([id], NS.pageEditVersion)) return false;
     NS.pageNoteId = null;
   }
   NS.bookLoaded = false;

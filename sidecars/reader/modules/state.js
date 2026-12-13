@@ -89,10 +89,6 @@ export function setActiveTasks(tasks) {
   emit('state:active-tasks', { tasks: M1State.activeTasks });
 }
 
-export function isZh() {
-  return M1State.lang === 'zh';
-}
-
 export function tr(en, zh) {
   return M1State.lang === 'zh' ? zh : en;
 }

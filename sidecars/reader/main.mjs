@@ -408,7 +408,7 @@ async function openPathDefault(targetPath, { reveal = false, app = '' } = {}) {
   return run('xdg-open', [reveal ? dirname(targetPath) : targetPath]);
 }
 
-// Cached poll file watchers (zero file-read / zero IPC when unchanged)
+// Only open/navigation requests are cached. Polling still reads SQLite signatures.
 let openReqSig = '';
 let openReqCached = null;
 
@@ -826,6 +826,8 @@ api('/api/poll', async (d) => {
     } else if (d.sig !== sig) {
       const res = await worker.call('load_items', { doc: docId });
       out.items = res?.items || [];
+      out.sig = res.sig;
+      out.doc = res.doc;
     }
     const traySig = String(sigs?.traySig || '0:0');
     out.traySig = traySig;
@@ -1083,17 +1085,27 @@ api('/api/forget', async (d) => {
   return { ok: Boolean(res?.ok) };
 });
 
+function requireAnnotationRevision(d, needsItemVersion) {
+  if (typeof d.fp !== 'string' || !d.fp.trim()
+      || (needsItemVersion && (typeof d.expected_version !== 'string' || !d.expected_version.trim()))) {
+    throw new Error('Reader updated. Copy any unsaved notes, then reload the reader before editing annotations.');
+  }
+}
+
 api('/api/annot/anchor', async (d) => {
+  requireAnnotationRevision(d, true);
   const res = await worker.call('save_anchor', {
     doc: String(d.doc || ''),
-    fp: String(d.fp || ''),
+    fp: d.fp,
     id: String(d.id || ''),
+    expected_version: d.expected_version,
     rects: Array.isArray(d.rects) ? d.rects : [],
   });
-  return { ok: Boolean(res?.ok) };
+  return { ok: Boolean(res?.ok), edit_version: res?.edit_version, rects: res?.rects };
 });
 
 api('/api/annot/upsert', async (d) => {
+  requireAnnotationRevision(d, Boolean(d.item?.id));
   const doc = await requireDoc(d.doc);
   const item = { ...(d.item || {}) };
   let imageBase64 = d.image_base64 || item.image_data_url || d.image || '';
@@ -1102,15 +1114,16 @@ api('/api/annot/upsert', async (d) => {
     const pngBuf = decodePngDataUrl(imageBase64);
     imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
   }
-  const params = { doc: doc.id, item };
+  const params = { doc: doc.id, item, fp: d.fp, expected_version: d.expected_version, restore: d.restore === true };
   if (imageBase64) params.image_base64 = imageBase64;
   const res = await worker.call('upsert_item', params);
   return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
 api('/api/annot/delete', async (d) => {
+  requireAnnotationRevision(d, true);
   const doc = await requireDoc(d.doc);
-  const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || '') });
+  const res = await worker.call('delete_item', { doc: doc.id, id: String(d.id || ''), fp: d.fp, expected_version: d.expected_version });
   return { ok: true, item: res?.item, markdown_revision: res?.markdown_revision, markdown_pending: Boolean(res?.markdown_pending), sig: String(res?.sig || '0:0') };
 });
 
@@ -1203,7 +1216,7 @@ api('/api/tray/add', async (d) => {
     imageBase64 = pngBuf ? pngBuf.toString('base64') : '';
   }
   const res = await worker.call('tray_add', {
-    doc: doc.id,
+    doc: doc.id, fp: d.fp || '',
     page: parseInt(d.page, 10) || 1,
     kind: String(d.kind || 'area'),
     quote: String(d.quote || ''),
@@ -1248,7 +1261,7 @@ api('/api/tray/clear', async (d) => {
 api('/api/tray/handoff', async (d) => {
   const doc = await requireDoc(d.doc);
   const res = await worker.call('tray_handoff', {
-    doc: doc.id,
+    doc: doc.id, fp: d.fp || '', request_token: d.request_token,
     prompt: String(d.prompt || ''),
     ...(Array.isArray(d.tray_ids) ? { tray_ids: d.tray_ids } : {}),
     ...(d.ttl_seconds ? { ttl_seconds: parseInt(d.ttl_seconds, 10) } : {}),
@@ -1529,7 +1542,7 @@ api('/api/ai/annotate', async (d) => {
     throw new Error('Direct AI recipient unavailable or changed. Refresh the reader.');
   }
   const res = await worker.call('ai_task_create', {
-    doc: doc.id,
+    doc: doc.id, fp: d.fp || '',
     execution_mode: executionMode,
     idempotency_key: d.idempotency_key,
     retry_of: d.retry_of,
