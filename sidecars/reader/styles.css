@@ -1857,3 +1857,15 @@ body.ns-resizing .split-resizer {
 .kg-dialog .kg-graph-footer button.kg-accept-graph { background: var(--ag-accent); color: var(--ag-accent-fg); }
 .kg-dialog .kg-graph-footer button.kg-discard { color: var(--ag-fg-2); background: transparent; border-color: transparent; }
 .kg-ai label:has(input:disabled) { opacity: .55; cursor: default; }
+.kg-dialog button.kg-ai-trigger {
+  background: color-mix(in srgb, var(--ag-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ag-accent) 34%, transparent);
+  color: var(--ag-accent);
+  font-weight: 600;
+}
+.kg-ai .kg-supp-badge {
+  display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 7px;
+  border-radius: 999px; font-size: 11px; font-weight: 600; vertical-align: 1px;
+  background: color-mix(in srgb, #f59e0b 16%, transparent); color: #b45309;
+}
+:root[data-theme="dark"] .kg-ai .kg-supp-badge { color: #fbbf24; }
