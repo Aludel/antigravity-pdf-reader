@@ -1,0 +1,451 @@
+"""Optional, local bookkeeping for evidence-bound, learner-initiated knowledge checks."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import time
+import unicodedata
+from difflib import SequenceMatcher
+from functools import lru_cache
+from itertools import chain
+
+import pdf_db
+import pdf_index
+import pdf_learning_budget as budget
+from pdf_db import PdfError
+
+ANSWER_LIMIT = 1200
+SOURCE_LIMIT = 300
+RUBRIC_VERSION = 2
+PENDING_SECONDS = 75
+REVIEW_DELAY_SECONDS = 86400
+ATTEMPT_RE = re.compile(r"ma_[0-9a-f]{32}")
+CRITERIA = ("core", "application")
+_EDITORIAL = re.compile(
+    r"\b(?:(?:is|are|was|were)\s+(?:(?:briefly|also|only|often)\s+)?"
+    r"(?:mentioned|listed|introduced|discussed|noted|covered|presented|described)\b"
+    r"|(?:chapter|section|appendix|paper|book|figure|table)\s+"
+    r"(?:\w+\s+){0,2}(?:mentions?|lists?|introduces?|discusses?|describes?|covers?|surveys?)\b"
+    r"|(?:topic|heading|term|item)\s+(?:for|in)\b"
+    r"|(?:topic|heading|term|item|method|algorithm|concept|technique|formula|equation)\s+"
+    r"(?:(?:briefly|also|only)\s+)?(?:listed|covered|discussed|mentioned|introduced|named)\b"
+    r"|(?:read|refer|see)\s+(?:to\s+)?(?:chapter|section|page)\b)"
+    r"|(?:本[章节书文]|上[章节文]|下[章节文])(?:中|里)?(?:会|将|曾|已|仅|也|主要)?(?:提到|提及|讨论|介绍|列出|涉及)"
+    r"|(?:在|于)(?:第?[一二三四五六七八九十0-9]+|本|上|下)[章节](?:中|里)?"
+    r"(?:会|也|将|曾|已|被)?(?:提到|提及|讨论|列出|介绍)"
+    r"|被(?:提到|提及|列出|讨论|介绍)|(?:详|参)见(?:第|上|下|本)", re.I
+)
+_EXPLAINS = re.compile(
+    r"\b(?:means?|defined\s+as|refers?\s+to|equals?|consists?\s+of|depends?\s+on|occurs?\s+when|"
+    r"computes?|follows?|reduces?|increases?|implies?|yields?|prevents?|converges?|"
+    r"requires?|must\s+(?:be|have|use|consume|produce)|uses?\s+\w+.+?\s+(?:to|for)\s+\w+)\b"
+    r"|\b(?:is|are)\s+(?:an?\s+|the\s+)?"
+    r"(?:[\w-]+\s+){0,4}(?:algorithm|method|process|function|operation|property|quantity|ratio|"
+    r"measure|value|relation|mapping|structure|operator|matrix|vector|condition|constraint|probability)\b"
+    r"|是指|指的是|定义为|意为|等于|由.{2,}组成|取决于|适用于|可用于|用于|"
+    r"沿.{2,}(?:下降|迭代|更新)|条件是|通过.{2,}(?:计算|求得|实现|减少)|当.{2,}时.{2,}"
+    r"|是(?:一种|一类|一个)?.{1,12}(?:算法|方法|过程|函数|比率|度量|关系|约束|性质|分布|矩阵|向量)",
+    re.I
+)
+_EQUATION = re.compile(r"\b[a-zA-Z][a-zA-Z\d_]*(?:\([^()]{1,30}\))?\s*[=＝≥≤≈]\s*[^\s=＝<>]{2,}")
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+
+_TABLE = """
+CREATE TABLE IF NOT EXISTS mastery_assessments (
+    id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES document_keys(id),
+    fp TEXT NOT NULL, node_id TEXT NOT NULL, context_hash TEXT NOT NULL,
+    answer_hash TEXT NOT NULL, destination TEXT NOT NULL,
+    stage INTEGER NOT NULL, mentions INTEGER NOT NULL, generation INTEGER NOT NULL,
+    auto_mark INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','done','error','unknown','stale')),
+    result TEXT, created_at INTEGER NOT NULL, finished_at INTEGER,
+    applied_stage INTEGER, applied_at INTEGER, undone_at INTEGER
+)
+"""
+
+
+def _hash(*values) -> str:
+    data = json.dumps(values, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def _canon(text: str) -> str:
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def _line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _settings(conn, doc_id):
+    row = conn.execute("SELECT value FROM schema_meta WHERE key=?", ("knowledge-mastery:" + doc_id,)).fetchone()
+    config = json.loads(row["value"]) if row else {}
+    return {"enabled": config.get("enabled") is True, "auto_mark": config.get("auto_mark") is True,
+            "generation": int(config.get("generation", 0))}
+
+
+def _has_events(conn):
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='mastery_assessments'").fetchone() is not None
+
+
+def purge_card_assessments(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str) -> None:
+    """Drop this edition's card history in the caller's card-removal transaction."""
+    if _has_events(conn):
+        conn.execute("DELETE FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?",
+                     (doc_id, fp, node_id))
+
+
+def _scope(doc, node_id):
+    if not isinstance(node_id, str) or not 1 <= len(node_id) <= 64:
+        raise PdfError("Choose a knowledge card first.")
+    return doc["id"], doc["fp"], node_id
+
+
+def _current(conn, scope):
+    row = conn.execute("""SELECT n.name,n.origin,n.page,n.quote,n.stage,n.mentions,g.revision
+        FROM knowledge_nodes n JOIN knowledge_graphs g USING (doc_id,fp)
+        JOIN documents d ON d.id=n.doc_id AND d.fp=n.fp
+        WHERE n.doc_id=? AND n.fp=? AND n.id=?""", scope).fetchone()
+    if not row:
+        raise PdfError("Knowledge card changed. Refresh the map.")
+    return row
+
+
+def _substantive_quote(quote: str) -> bool:
+    # A term being listed or discussed is not evidence about its meaning.
+    # Look for a definition, mechanism, explicit condition or formula in a
+    # non-editorial clause. This intentionally errs toward manual review.
+    for clause in re.split(r"[;；。！？]|[.!?](?=\s|$)", quote):
+        if clause and not _EDITORIAL.search(clause) and (_EXPLAINS.search(clause) or _EQUATION.search(clause)):
+            return True
+    return False
+
+
+def _evidence(conn, scope, node):
+    if node["origin"] == "supplement":
+        return []
+    pins = conn.execute("""SELECT page,quote FROM knowledge_evidence
+        WHERE doc_id=? AND fp=? AND node_id=? AND role IN ('definition','derivation','application')
+        ORDER BY CASE role WHEN 'definition' THEN 0 WHEN 'derivation' THEN 1 ELSE 2 END,page,rowid""", scope)
+
+    @lru_cache(maxsize=4)
+    def native_text(page):
+        row = conn.execute("""SELECT text FROM index_pages
+            WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
+                           (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
+        return _canon(row["text"]) if row else ""
+
+    out, seen = [], set()
+    # A limit before verification can hide usable pins behind stale rows.
+    for page, quote in chain(((node["page"], node["quote"]),), pins):
+        quote = _line(quote)[:SOURCE_LIMIT]
+        norm = _canon(quote)
+        if not page or len(norm) < 12 or norm in seen or not _substantive_quote(quote):
+            continue
+        if norm in native_text(page):
+            seen.add(norm)
+            out.append({"id": "source_" + str(len(out) + 1), "page": page, "text": quote})
+            if len(out) == 2:
+                break
+    return out
+
+
+def _context(conn, scope):
+    node = _current(conn, scope)
+    sources = _evidence(conn, scope, node)
+    mode = "learn" if node["stage"] == 0 else "review"
+    stamp = _hash(RUBRIC_VERSION, scope, node["name"], node["stage"], node["mentions"], node["revision"], mode, sources)
+    return node, {"mode": mode, "name": node["name"], "sources": sources, "context": stamp}
+
+
+def _question(name, mode, lang):
+    if lang == "zh":
+        if mode == "learn":
+            return f"用自己的话解释「{name}」的核心意思，再说明一种用法或适用条件。"
+        return f"给出一个不同于课本原例的场景，解释如何运用或辨别「{name}」，以及为什么。"
+    if mode == "learn":
+        return f"Explain {name} in your own words, then describe one use or condition."
+    return f"Give a new scenario for {name}, explain how it applies or how you would distinguish it, and why."
+
+
+def _public(row, now):
+    if not row:
+        return None
+    status = row["status"]
+    if status == "pending" and row["created_at"] + PENDING_SECONDS <= now:
+        status = "unknown"
+    return {"id": row["id"], "status": status, "created_at": row["created_at"],
+            "result": json.loads(row["result"]) if row["result"] else None,
+            "applied_stage": row["applied_stage"] if row["undone_at"] is None else None,
+            "undone": row["undone_at"] is not None, "can_apply": False}
+
+
+def _get(conn, scope, aid):
+    if not isinstance(aid, str) or not ATTEMPT_RE.fullmatch(aid):
+        raise PdfError("Invalid assessment reference.")
+    return conn.execute("SELECT * FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=? AND id=?",
+                        (*scope, aid)).fetchone()
+
+
+def _copy_form(text: str) -> str:
+    # Whitespace, quotation marks and incidental punctuation don't make an
+    # excerpt original. Retain letters, digits, and math symbols.
+    return "".join(c for c in _canon(text) if not unicodedata.category(c).startswith("P"))
+
+
+def _substantial_fragment(text: str) -> bool:
+    return len(text) >= 24 or len(_CJK.findall(text)) >= 8
+
+
+def _matching_copies(text: str, source: str):
+    for block in SequenceMatcher(None, text, source, autojunk=False).get_matching_blocks():
+        if _substantial_fragment(text[block.a:block.a + block.size]):
+            yield block
+
+
+def _copied(answer: str, sources: list[dict], answer_spans: list[str]) -> bool:
+    source_text = [_copy_form(source["text"]) for source in sources]
+    answer_text = _copy_form(answer)
+    if not answer_text:
+        return False
+    if any(answer_text in text for text in source_text):
+        return True
+    # Each required check needs some original explanation. Surrounding a
+    # copied answer quote with unrelated filler does not meet this criterion.
+    for span in map(_copy_form, answer_spans):
+        for text in source_text:
+            matches = list(_matching_copies(span, text))
+            if sum(block.size for block in matches) * 2 >= len(span) > 0:
+                return True
+            if any(block.size * 3 >= len(text) * 2 for block in matches):
+                return True
+    # Even if the model cites other wording, count substantial matching
+    # spans across the bounded sources once, not once per repeated citation.
+    copied = bytearray(len(answer_text))
+    for text in source_text:
+        for block in _matching_copies(answer_text, text):
+            copied[block.a:block.a + block.size] = b"\\x01" * block.size
+    return sum(copied) * 2 >= len(answer_text)
+
+
+def _evaluate(raw, answer, sources):
+    if not isinstance(raw, str) or len(raw) > 6000:
+        raise ValueError("invalid assessment output")
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict) or set(parsed) != set(CRITERIA):
+        raise ValueError("invalid assessment rubric")
+    source_by_id = {e["id"]: e for e in sources}
+    output, answer_spans = {}, []
+    for name in CRITERIA:
+        verdict = parsed[name]
+        if not isinstance(verdict, dict) or verdict.get("status") not in ("covered", "missing", "incorrect", "unknown"):
+            raise ValueError("invalid criterion")
+        state = verdict["status"]
+        criterion = {"status": state}
+        if state == "covered":
+            e = source_by_id.get(verdict.get("source_id")) if isinstance(verdict.get("source_id"), str) else None
+            source_part = verdict.get("source_quote")
+            answer_part = verdict.get("answer_quote")
+            if (not e or not isinstance(source_part, str) or not isinstance(answer_part, str)
+                    or len(_canon(source_part)) < 6 or len(_canon(answer_part)) < 6
+                    or _canon(source_part) not in _canon(e["text"]) or _canon(answer_part) not in _canon(answer)):
+                criterion["status"] = "unknown"
+            else:
+                criterion["page"] = e["page"]
+                answer_spans.append(_canon(answer_part))
+        output[name] = criterion
+    statuses = {item["status"] for item in output.values()}
+    norm_answer = _canon(answer)
+    copied = _copied(answer, sources, answer_spans) if statuses == {"covered"} else False
+    independent = len(answer_spans) == 2 and not any(
+        a in b for a, b in (answer_spans, answer_spans[::-1]))
+    if statuses == {"covered"} and not copied and independent and len(norm_answer) >= 20:
+        return {"verdict": "strong", "criteria": output}
+    if statuses & {"missing", "incorrect"}:
+        return {"verdict": "partial", "criteria": output}
+    return {"verdict": "insufficient", "criteria": output}
+
+
+def _prior_learn(conn, scope):
+    return conn.execute("""SELECT answer_hash,applied_at FROM mastery_assessments
+        WHERE doc_id=? AND fp=? AND node_id=? AND applied_stage=1 AND undone_at IS NULL
+        ORDER BY applied_at DESC,rowid DESC LIMIT 1""", scope).fetchone()
+
+
+def _review_window(stage: int, prior, now: int) -> dict | None:
+    if stage == 0:
+        return None
+    not_before = prior["applied_at"] + REVIEW_DELAY_SECONDS if prior else None
+    return {"not_before": not_before, "practice_only": stage != 1 or not_before is None or now < not_before}
+
+
+def _advance(conn, scope, node, event, now):
+    if not event["result"] or json.loads(event["result"]).get("verdict") != "strong":
+        return False
+    if event["applied_at"] is not None or node["stage"] != event["stage"] or node["stage"] >= 2:
+        return False
+    target = node["stage"] + 1
+    if target == 2:
+        prior = _prior_learn(conn, scope)
+        if (not prior or event["created_at"] - prior["applied_at"] < REVIEW_DELAY_SECONDS
+                or prior["answer_hash"] == event["answer_hash"]):
+            return False
+    conn.execute("UPDATE knowledge_nodes SET stage=? WHERE doc_id=? AND fp=? AND id=?", (target, *scope))
+    conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope[:2])
+    conn.execute("UPDATE mastery_assessments SET applied_stage=?,applied_at=? WHERE id=?", (target, now, event["id"]))
+    return True
+
+
+def _undo(conn, scope, node, event, now):
+    if event["applied_at"] is None or event["undone_at"] is not None:
+        raise PdfError("There is no active assessment change to undo.")
+    latest = conn.execute("""SELECT id FROM mastery_assessments
+        WHERE doc_id=? AND fp=? AND node_id=? AND applied_at IS NOT NULL AND undone_at IS NULL
+        ORDER BY applied_at DESC,rowid DESC LIMIT 1""", scope).fetchone()
+    if (not latest or latest["id"] != event["id"] or node["stage"] != event["applied_stage"]
+            or node["mentions"] != event["mentions"]):
+        raise PdfError("Learning progress changed. Use the card's manual controls.")
+    conn.execute("UPDATE knowledge_nodes SET stage=? WHERE doc_id=? AND fp=? AND id=?",
+                 (event["stage"], *scope))
+    conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope[:2])
+    conn.execute("UPDATE mastery_assessments SET undone_at=? WHERE id=?", (now, event["id"]))
+
+
+def _status(conn, doc, data, now):
+    cfg = _settings(conn, doc["id"])
+    scope = _scope(doc, data.get("node_id"))
+    node, context = _context(conn, scope)
+    latest, undo = None, None
+    prior = None
+    if _has_events(conn):
+        prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
+        row = (_get(conn, scope, data["attempt"]) if "attempt" in data else conn.execute(
+            """SELECT * FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
+            ORDER BY created_at DESC,rowid DESC LIMIT 1""", scope).fetchone())
+        latest = _public(row, now)
+        if latest and latest["result"] and row["status"] == "done" and row["applied_at"] is None:
+            latest["can_apply"] = bool(cfg["enabled"] and row["context_hash"] == context["context"]
+                and row["generation"] == cfg["generation"] and latest["result"]["verdict"] == "strong"
+                and (node["stage"] == 0 or (prior and row["created_at"] - prior["applied_at"] >= REVIEW_DELAY_SECONDS
+                     and prior["answer_hash"] != row["answer_hash"])))
+        applied = conn.execute("""SELECT * FROM mastery_assessments
+            WHERE doc_id=? AND fp=? AND node_id=? AND applied_at IS NOT NULL AND undone_at IS NULL
+            ORDER BY applied_at DESC,rowid DESC LIMIT 1""", scope).fetchone()
+        if applied and applied["applied_stage"] == node["stage"] and applied["mentions"] == node["mentions"]:
+            undo = applied["id"]
+    return {"ok": True, "settings": cfg, "budget": budget.summary(conn, now=now),
+            "preview": {**context, "question": _question(context["name"], context["mode"], data.get("lang")),
+                        "review_window": _review_window(node["stage"], prior, now)}
+                       if cfg["enabled"] else None,
+            "assessment": latest, "undo": undo}
+
+
+def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int | None = None) -> dict:
+    """Only the private reader gateway can call start and finish."""
+    now = int(time.time()) if now is None else now
+    op = data.get("op", "read")
+    conn.execute("BEGIN" if op == "read" else "BEGIN IMMEDIATE")
+    with conn:
+        scope = _scope(doc, data.get("node_id"))
+        node = _current(conn, scope)
+        cfg = _settings(conn, doc["id"])
+        changed = False
+        if op == "settings":
+            enabled, auto_mark = data.get("enabled"), data.get("auto_mark")
+            if type(enabled) is not bool or type(auto_mark) is not bool or (auto_mark and not enabled):
+                raise PdfError("Review both AI assessment settings.")
+            if cfg["enabled"] != enabled or cfg["auto_mark"] != auto_mark:
+                config = {"enabled": enabled, "auto_mark": auto_mark, "generation": cfg["generation"] + 1}
+                conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)",
+                             ("knowledge-mastery:" + doc["id"], json.dumps(config)))
+        elif op == "start":
+            if not cfg["enabled"]:
+                raise PdfError("AI assessment is off for this book.")
+            node, context = _context(conn, scope)
+            aid, answer, destination = (data.get(k) for k in ("attempt", "answer", "destination"))
+            if (not isinstance(aid, str) or not ATTEMPT_RE.fullmatch(aid) or not isinstance(answer, str)
+                    or not 1 <= len(answer.strip()) <= ANSWER_LIMIT or data.get("own_answer") is not True
+                    or not isinstance(destination, str) or not 1 <= len(destination) <= 500):
+                raise PdfError("Confirm and submit your own answer of at most 1200 characters.")
+            answer_hash = _hash(_canon(answer))
+            existing = _get(conn, scope, aid) if _has_events(conn) else None
+            if existing:
+                if (existing["answer_hash"] != answer_hash or existing["context_hash"] != data.get("context")
+                        or existing["destination"] != destination):
+                    raise PdfError("Assessment key already belongs to a different request.")
+                return {**_status(conn, doc, data, now), "send": False}
+            if not context["sources"] or data.get("context") != context["context"]:
+                raise PdfError("No verified source is available or the preview changed. Review it again.")
+            conn.execute(_TABLE)
+            prior = _prior_learn(conn, scope) if node["stage"] == 1 else None
+            window = _review_window(node["stage"], prior, now)
+            practice = window is not None and window["practice_only"]
+            # A previously completed practice answer cannot be reused as
+            # evidence of a new submission inside the review window.
+            not_before = window["not_before"] if window and not practice else 0
+            cached = conn.execute("""SELECT id FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
+                AND context_hash=? AND answer_hash=? AND destination=? AND generation=? AND status='done'
+                AND created_at>=? ORDER BY created_at DESC,rowid DESC LIMIT 1""",
+                 (*scope, context["context"], answer_hash, destination, cfg["generation"], not_before)).fetchone()
+            if cached:
+                return {**_status(conn, doc, {**data, "attempt": cached["id"]}, now), "send": False}
+            if practice and data.get("practice") is not True:
+                raise PdfError("This cannot count as a review yet. Confirm a practice attempt or wait for the review window.")
+            if conn.execute("SELECT 1 FROM mastery_assessments WHERE status='pending' AND created_at>? LIMIT 1",
+                            (now - PENDING_SECONDS,)).fetchone():
+                raise PdfError("An AI assessment is already in progress. Wait for it to finish.")
+            if not verify(doc):
+                raise PdfError("PDF changed. Review the assessment again.")
+            budget.reserve(conn, now=now)
+            conn.execute("""INSERT INTO mastery_assessments
+                (id,doc_id,fp,node_id,context_hash,answer_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
+                         (aid, *scope, context["context"], answer_hash, destination, node["stage"], node["mentions"],
+                          cfg["generation"], cfg["auto_mark"], now))
+            return {"ok": True, "send": True, "packet": {
+                "question": _question(context["name"], context["mode"], data.get("lang")),
+                "sources": context["sources"], "answer": answer.strip(), "mode": context["mode"],
+            }}
+        elif op in ("finish", "apply", "undo"):
+            if not _has_events(conn):
+                raise PdfError("No assessment is available.")
+            event = _get(conn, scope, data.get("attempt"))
+            if not event:
+                raise PdfError("Assessment not found.")
+            node, context = _context(conn, scope)
+            eligible = (cfg["enabled"] and cfg["generation"] == event["generation"]
+                        and event["context_hash"] == context["context"] and verify(doc))
+            if op == "finish":
+                if event["status"] == "pending":
+                    raw, answer = data.get("response"), data.get("answer")
+                    grade = None
+                    if event["created_at"] + PENDING_SECONDS <= now:
+                        status = "unknown"
+                    elif (not eligible or not isinstance(answer, str) or _hash(_canon(answer)) != event["answer_hash"]
+                          or data.get("destination") != event["destination"]):
+                        status = "stale"
+                    elif raw is None:
+                        status = "error"
+                    else:
+                        try:
+                            grade = _evaluate(raw, answer, context["sources"])
+                            status = "done"
+                        except (ValueError, KeyError, TypeError, RecursionError):
+                            status = "error"
+                    conn.execute("UPDATE mastery_assessments SET status=?,result=?,finished_at=? WHERE id=?",
+                                 (status, json.dumps(grade) if grade else None, now, event["id"]))
+                    if status == "done" and event["auto_mark"] and cfg["auto_mark"] and node["stage"] == 0:
+                        changed = _advance(conn, scope, node, _get(conn, scope, event["id"]), now)
+            elif op == "apply":
+                if not eligible or event["status"] != "done" or not _advance(conn, scope, node, event, now):
+                    raise PdfError("This assessment can no longer advance learning progress.")
+                changed = True
+            else:
+                if not verify(doc):
+                    raise PdfError("PDF changed. Reopen before undoing the assessment.")
+                _undo(conn, scope, node, event, now)
+                changed = True
+        elif op != "read":
+            raise PdfError("Unknown knowledge assessment action.")
+        return {**_status(conn, doc, data, now), "changed": changed}

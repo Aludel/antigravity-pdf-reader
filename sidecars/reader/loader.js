@@ -28,6 +28,8 @@
     'ai-annot.js',
     'question.js',
     'notes-split.js',
+    'knowledge-mastery.js',
+    'knowledge-links.js', 'knowledge-link-ai.js',
     'graph-ai.js', 'book-index.js', 'knowledge.js',
     'pdf-export.js',
     'main.js',

@@ -6,6 +6,7 @@ import sqlite3
 import unicodedata
 
 import pdf_db
+import pdf_relations
 from pdf_db import PdfError
 
 
@@ -187,39 +188,15 @@ def _mutate(conn, scope, data):
                 raise PdfError("Unknown concept")
         return node
 
-    if op in ("link", "unlink"):
-        src, dst = _text(data, "source", 64), _text(data, "target", 64)
-        relation = data.get("relation")
-        if src == dst or relation not in ("requires", "related", "applies", "contrasts"):
-            raise PdfError("Invalid relation")
-        endpoints = conn.execute("""SELECT count(*) FROM knowledge_nodes
-            WHERE doc_id=? AND fp=? AND id IN (?,?)""", (*scope, src, dst)).fetchone()[0]
-        if endpoints != 2:
-            raise PdfError("Unknown concept in this book")
-        key = (*scope, src, dst, relation)
-        if op == "unlink":
-            conn.execute("""DELETE FROM knowledge_links
-                WHERE doc_id=? AND fp=? AND source=? AND target=? AND relation=?""", key)
-            return src
-        weight = data.get("weight")
-        if type(weight) is not int or weight not in range(1, 4):
-            raise PdfError("Choose a strength between 1 and 3")
-        # Arrows go from prerequisite to later concept. Only these edges
-        # participate in the learning order. Other relationships may cycle.
-        if relation == "requires" and conn.execute("""
-            WITH RECURSIVE reachable(id) AS (
-                SELECT ? UNION SELECT target FROM knowledge_links JOIN reachable ON source=reachable.id
-                WHERE doc_id=? AND fp=? AND relation='requires'
-            ) SELECT 1 FROM reachable WHERE id=?""", (dst, *scope, src)).fetchone():
-            raise PdfError("Prerequisite cycle. Choose another direction or relation.")
-        conn.execute("""INSERT INTO knowledge_links(doc_id,fp,source,target,relation,weight,reason)
-            VALUES (?,?,?,?,?,?,?) ON CONFLICT(doc_id,fp,source,target,relation)
-            DO UPDATE SET weight=excluded.weight,reason=excluded.reason""",
-                     (*key, weight, _text(data, "reason", 500)))
-        return src
+    if op == "link":
+        return pdf_relations.edit(conn, scope, data)[0]
 
     if op == "remove":
         changed = conn.execute("DELETE FROM knowledge_nodes WHERE doc_id=? AND fp=? AND id=?", (*scope, node))
+        if changed.rowcount:
+            from pdf_mastery import purge_card_assessments
+
+            purge_card_assessments(conn, *scope, node)
     elif op in ("learn", "review", "mention"):
         stage = {"learn": 0, "review": 1, "mention": 2}[op]
         changed = conn.execute("""UPDATE knowledge_nodes
@@ -261,12 +238,10 @@ def read_graph(conn: sqlite3.Connection, doc_id: str, fp: str, *, only_node=None
             node.setdefault("evidence", []).append(entry)
     if only_node is not None:
         return nodes, []
-    edges = [dict(r) for r in conn.execute("""SELECT source,target,relation,weight,reason
-        FROM knowledge_links WHERE doc_id=? AND fp=? ORDER BY rowid""", scope)]
-    return nodes, edges
+    return nodes, pdf_relations.read_links(conn, scope)
 
 
-def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
+def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict, *, suggestions=False) -> dict:
     scope = (doc_id, fp)
     write = data.get("op") != "read"
     conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -276,12 +251,34 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
         row = conn.execute("SELECT revision FROM knowledge_graphs WHERE doc_id=? AND fp=?", scope).fetchone()
         revision = row[0] if row else 0
         selected = None
+        link_edit = {}
+        link_commit = suggestions and data.get("op") == "commit_link_suggestions"
+        if link_commit:
+            identity = pdf_relations.commit_identity(data)
+            saved = pdf_relations.committed(conn, scope, identity)
+            if saved is not None:
+                # Lookup happens before the stale-revision check. Return a current
+                # snapshot but distinguish its revision from this save's revision.
+                nodes, edges = read_graph(conn, doc_id, fp)
+                conn.execute("COMMIT")
+                result = {"ok": True, "nodes": nodes, "edges": edges, "revision": revision,
+                          "selected": saved["selected"], "link_committed_revision": saved["revision"],
+                          "link_replayed": True}
+                if saved["undo_token"] and saved["revision"] == revision:
+                    result["link_undo"] = saved["undo_token"]
+                return result
         if write:
             if type(data.get("revision")) is not int or data["revision"] != revision:
                 raise PdfError("Graph changed in another window. Reopen the map.")
             if not row:
                 conn.execute("INSERT INTO knowledge_graphs(doc_id,fp) VALUES (?,?)", scope)
-            selected = _mutate(conn, scope, data)
+            if data.get("op") in pdf_relations.MUTATIONS:
+                selected, link_edit = pdf_relations.edit(conn, scope, data, revision)
+            elif link_commit:
+                import pdf_link_suggestions
+                selected, link_edit = pdf_link_suggestions.commit(conn, scope, data)
+            else:
+                selected = _mutate(conn, scope, data)
             conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope)
             revision += 1
         if data.get("delta") is True and data.get("op") in ("skip", "restore"):
@@ -292,8 +289,16 @@ def request(conn: sqlite3.Connection, doc_id: str, fp: str, data: dict) -> dict:
             conn.execute("COMMIT")
             return {"ok": True, "revision": revision, "changed_node": nodes[0], "selected": selected}
         nodes, edges = read_graph(conn, doc_id, fp)
+        result = {"ok": True, "nodes": nodes, "edges": edges, "revision": revision, "selected": selected}
+        if link_commit:
+            token = pdf_relations.remember_commit(conn, scope, identity, revision, selected, link_edit)
+            result["link_committed_revision"] = revision
+            if token:
+                result["link_undo"] = token
         conn.execute("COMMIT")
-        return {"ok": True, "nodes": nodes, "edges": edges, "revision": revision, "selected": selected}
+        if link_edit and not link_commit:
+            result["link_undo"] = pdf_relations.remember(scope, revision, selected, link_edit)
+        return result
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

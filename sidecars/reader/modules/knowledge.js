@@ -5,6 +5,9 @@ import { apiPost } from './api.js';
 import { M1State, tr } from './state.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
+import { masteryPanel } from './knowledge-mastery.js';
+import { bindConnectionPort, connectionForm, directedRelation, edgeTitle, relationSentence } from './knowledge-links.js';
+import { linkAssistant } from './knowledge-link-ai.js';
 
 function el(tag, cls = '', text = '') {
   const node = document.createElement(tag);
@@ -382,7 +385,7 @@ function starEdgePath(a, b, idx, relation) {
   const curve = Math.min(44, dist * 0.14) * (idx % 2 ? 1 : -1);
   const mx = (a.x + b.x) / 2 - (dy / dist) * curve;
   const my = (a.y + b.y) / 2 + (dx / dist) * curve;
-  if (relation === 'requires') {
+  if (directedRelation(relation)) {
     const midX = 0.25 * a.x + 0.5 * mx + 0.25 * b.x;
     const midY = 0.25 * a.y + 0.5 * my + 0.25 * b.y;
     const c1x = (a.x + mx) / 2;
@@ -528,6 +531,7 @@ export async function openKnowledge(initialize = false) {
       return;
     }
     stopSim();
+    linkAI.close();
     stop();
     stopLayout();
     frameResize?.disconnect();
@@ -555,6 +559,10 @@ export async function openKnowledge(initialize = false) {
   let detailsOpen = true;
   const savedPositions = new Map();
   let suppressClickId = null;
+  let linkSource = '';
+  let linkUndo = '';
+  const linkAI = linkAssistant({ doc, current, page: () => bridge.page, pageCount: () => bridge.pageCount,
+    nodes: () => data.nodes, jump, setGraph: applyLinkGraph, el, button });
 
   function resetSheetHeight() {
     body.style.removeProperty('--kg-sheet-height');
@@ -574,12 +582,6 @@ export async function openKnowledge(initialize = false) {
     method: tr('Method', '方法'),
     author: tr('Author’s thesis', '作者观点'),
     supplement: tr('Supplement', '书外补充'),
-  };
-  const relations = {
-    requires: tr('Prerequisite for', '是其先修'),
-    applies: tr('Applies', '应用'),
-    related: tr('Related', '相关'),
-    contrasts: tr('Contrasts', '对比'),
   };
   const stages = [tr('Unstudied', '未学'), tr('Learned', '已学'), tr('Reviewed', '已复习')];
 
@@ -610,6 +612,25 @@ export async function openKnowledge(initialize = false) {
     userMoved = false;
     draw();
   }, 'kg-isolated');
+  const linkButton = button(tr('Connect', '连线'), () => {
+    if (linkSource) return cancelLinkMode();
+    if (!selected) return;
+    const source = selected.id;
+    focused = isolated = false;
+    search.value = '';
+    draw();
+    startLinkMode(source);
+    [...graph.querySelectorAll('.kg-node')].find(n => n.dataset.id !== source)?.focus({ preventScroll: true });
+  }, 'kg-connect');
+  linkButton.setAttribute('aria-pressed', 'false');
+  linkButton.title = tr('Select another card to connect it', '选择另一张卡片连线');
+  const undoButton = button('↶', () => change('undo_link', { token: linkUndo }), 'kg-link-undo');
+  undoButton.title = tr('Undo last connection edit', '撤销最近的连线修改');
+  undoButton.setAttribute('aria-label', undoButton.title);
+  undoButton.hidden = true;
+  const hint = el('small', 'kg-link-hint');
+  hint.setAttribute('role', 'status');
+  hint.hidden = true;
   const addBtn = button(tr('+ Add', '＋ 知识点'), () => edit(), 'kg-add');
   addBtn.title = tr('New concept', '新增知识点');
   const dockBtn = button('', () => setDocked(!docked), 'kg-dock-toggle');
@@ -618,14 +639,55 @@ export async function openKnowledge(initialize = false) {
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
   const filterChips = el('div', 'kg-filter-chips');
-  filterChips.append(focus, filter);
-  canvasBar.append(search, filterChips);
+  filterChips.append(focus, filter, linkButton, undoButton);
+  canvasBar.append(search, filterChips, hint);
 
   const barActions = el('div', 'kg-bar-actions');
-  barActions.append(mode, addBtn);
+  barActions.append(mode, addBtn, linkAI.label);
   if (stageEl) barActions.append(dockBtn);
   barActions.append(closeBtn);
   bar.append(brand, barActions);
+
+  function startLinkMode(source) {
+    linkSource = source;
+    const n = data.nodes.find(n => n.id === source);
+    linkButton.setAttribute('aria-pressed', 'true');
+    graph.classList.add('kg-linking');
+    hint.textContent = tr(`Choose a target for ${n?.name || ''}. Esc cancels.`, `为 ${n?.name || ''} 选择目标，Esc 取消。`);
+    hint.hidden = false;
+  }
+
+  function cancelLinkMode() {
+    linkSource = '';
+    linkButton.setAttribute('aria-pressed', 'false');
+    graph.classList.remove('kg-linking');
+    hint.hidden = true;
+  }
+
+  function linkTarget(id) {
+    const source = data.nodes.find(n => n.id === linkSource);
+    if (!source || source.id === id || !data.nodes.some(n => n.id === id)) return;
+    openLinkEditor(source, id);
+  }
+
+  function openLinkEditor(source, target, original = null) {
+    cancelLinkMode();
+    setDetailsOpen(true);
+    details.replaceChildren(connectionForm({
+      source, target, original, canvas: true, nodes: data.nodes, el, field, button, change, cancel: showCard,
+    }));
+    details.scrollTop = 0;
+    details.querySelector('[name=relation]')?.focus();
+  }
+
+  dialog.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || (!linkSource && !details.querySelector('.kg-link-preview'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelLinkMode();
+    showCard();
+    linkButton.focus();
+  });
 
   function setDocked(nextDocked) {
     const target = Boolean(nextDocked && stageEl);
@@ -897,6 +959,23 @@ export async function openKnowledge(initialize = false) {
   function renderLegend() {
     canvasBar.classList.toggle('hidden', !data.nodes.length);
     search.classList.toggle('hidden', focused);
+    linkButton.disabled = !selected || data.nodes.length < 2;
+    undoButton.hidden = !linkUndo;
+  }
+
+  function applyLinkGraph(snapshot) {
+    if (!current() || !snapshot || snapshot.revision < data.revision) return;
+    const id = selected?.id || snapshot.selected;
+    data = snapshot;
+    linkUndo = snapshot.link_undo || '';
+    selected = data.nodes.find(n => n.id === id) || data.nodes[0];
+    if (details.querySelector('.kg-edit-form, .kg-link-preview, .kg-results')) {
+      // Do not discard a draft just because another request finished.
+      undoButton.hidden = !linkUndo;
+      return;
+    }
+    draw();
+    showCard();
   }
 
   async function change(op, fields = {}) {
@@ -906,8 +985,12 @@ export async function openKnowledge(initialize = false) {
     body.inert = true;
     bar.inert = true;
     try {
-      const res = await apiPost('/api/knowledge', { ...fields, doc: doc.id, fp: doc.fp, revision: data.revision, op, delta: true });
+      const link_grant = op === 'add' ? linkAI.grant : null;
+      const res = await apiPost('/api/knowledge', { ...fields, ...(link_grant ? { link_grant } : {}),
+        doc: doc.id, fp: doc.fp, revision: data.revision, op, delta: true });
       if (!current()) return;
+      if (res.revision < data.revision) return;
+      if (res.revision !== data.revision || op === 'undo_link') linkUndo = res.link_undo || '';
       if (res.changed_node) {
         const index = data.nodes.findIndex(n => n.id === res.selected);
         if (index < 0) data.nodes.push(res.changed_node);
@@ -921,6 +1004,7 @@ export async function openKnowledge(initialize = false) {
       if (!selected) focused = false;
       draw();
       showCard();
+      if (res.link_ai_request) void linkAI.afterSave(res);
     } catch (err) {
       error.textContent = err.message;
     } finally {
@@ -930,6 +1014,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function follow(id) {
+    if (linkSource) return linkTarget(id);
     selected = data.nodes.find(n => n.id === id);
     search.value = '';
     isolated = false;
@@ -969,8 +1054,9 @@ export async function openKnowledge(initialize = false) {
         const kinds = around.get(n.id).links.map(link => {
           if (link.relation === 'requires') return link.incoming
             ? tr('Prerequisite', '先修') : tr('Next concept', '后续');
-          if (link.relation === 'applies' && !link.incoming) return tr('Applied by center', '被中心知识点应用');
-          return relations[link.relation];
+          if (link.relation === 'applies') return link.incoming
+            ? tr('Method used by center', '中心知识点所用方法') : tr('Where center is used', '中心知识点的用途');
+          return link.relation === 'related' ? tr('Related', '相关') : tr('Contrast', '对比');
         });
         b.append(el('strong', '', n.name), el('small', '', kinds.join(' · ') + ' · ' + stages[n.stage]));
         group.append(b);
@@ -989,7 +1075,7 @@ export async function openKnowledge(initialize = false) {
     const term = search.value.trim().toLowerCase();
     const visible = nodes.filter(n => (!isolated || !connected.has(n.id))
       && (n.name + ' ' + n.aliases).toLowerCase().includes(term));
-    if (!visible.includes(selected) && !details.querySelector('.kg-form [name=name]')) {
+    if (!visible.includes(selected) && !linkSource && !details.querySelector('.kg-form [name=name]')) {
       selected = visible[0];
       showCard();
     }
@@ -1126,8 +1212,12 @@ export async function openKnowledge(initialize = false) {
       path.dataset.source = e.source;
       path.dataset.target = e.target;
       if (!stars) path.setAttribute('marker-end', 'url(#kg-arrow)');
-      else if (e.relation === 'requires') path.setAttribute('marker-mid', 'url(#kg-star-arrow)');
-      if (e.relation !== 'requires') path.setAttribute('stroke-dasharray', e.relation === 'related' ? '3 5' : '6 4');
+      else if (directedRelation(e.relation)) path.setAttribute('marker-mid', 'url(#kg-star-arrow)');
+      if (e.relation !== 'requires') path.setAttribute('stroke-dasharray',
+        { related: '2 5', contrasts: '8 3 2 3', applies: '7 4' }[e.relation] || '6 4');
+      const annotation = svg('title');
+      annotation.textContent = relationSentence(e.relation, nodeById.get(e.source).name, nodeById.get(e.target).name);
+      path.append(annotation);
       lines.append(path);
       edgeEls.push(path);
       boundEls.push(path);
@@ -1292,13 +1382,25 @@ export async function openKnowledge(initialize = false) {
     }
 
     function selectNode(n) {
+      if (linkSource) return linkTarget(n.id);
       selected = n;
       focus.disabled = !selected;
       for (const [nid, nodeEl] of nodeEls.entries()) {
         nodeEl.setAttribute('aria-pressed', String(nid === selected?.id));
       }
       setDetailsOpen(true);
+      for (const port of graph.querySelectorAll('.kg-link-port')) port.remove();
+      addPort(nodeEls.get(n.id), n);
       showCard();
+    }
+
+    function addPort(b, n) {
+      if (!b || data.nodes.length < 2) return;
+      const port = el('span', 'kg-link-port');
+      port.title = tr('Drag to another knowledge card', '拖到另一个知识点建立关系');
+      port.setAttribute('aria-hidden', 'true');
+      b.append(port);
+      bindConnectionPort(port, { frame, source: n, select: linkTarget, begin: startLinkMode, cancel: cancelLinkMode, svg });
     }
 
     for (const n of visible) {
@@ -1328,6 +1430,7 @@ export async function openKnowledge(initialize = false) {
       if (stars) b.append(star(n, 74));
       b.append(el('span', 'kg-node-label', n.name));
       if (!stars) b.append(el('small', 'kg-node-sub', stages[n.stage]));
+      if (n.id === selected?.id) addPort(b, n);
       b.addEventListener('mouseenter', () => setHover(n.id));
       b.addEventListener('mouseleave', () => setHover(null));
 
@@ -1335,7 +1438,7 @@ export async function openKnowledge(initialize = false) {
         const sn = sim.byId.get(n.id);
         let nodeDrag = null;
         b.addEventListener('pointerdown', e => {
-          if (e.button !== 0 || !sim) return;
+          if (e.button !== 0 || !sim || linkSource) return;
           e.stopPropagation();
           const rect = frame.getBoundingClientRect();
           const gx = (e.clientX - rect.left - view.x) / view.scale;
@@ -1413,6 +1516,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function edit(node = {}, seed = {}) {
+    cancelLinkMode();
     resetSheetHeight();
     setDetailsOpen(true);
     details.replaceChildren();
@@ -1475,6 +1579,7 @@ export async function openKnowledge(initialize = false) {
     if (!current()) return data;
     const res = await apiPost('/api/knowledge', { doc: doc.id, fp: doc.fp, op: 'read' });
     if (!current()) return data;
+    if (res.revision !== data.revision) linkUndo = '';
     data = res;
     if (selected) selected = data.nodes.find(n => n.id === selected.id) || data.nodes[0];
     draw();
@@ -1482,6 +1587,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function inspect(node = null, autoOpenAi = false) {
+    cancelLinkMode();
     resetSheetHeight();
     setDetailsOpen(true);
     inspectBook({ doc, node, data, sync: syncGraph, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
@@ -1510,7 +1616,7 @@ export async function openKnowledge(initialize = false) {
     return ico;
   }
 
-  function showCard() {
+  function showCard(reopenMastery = false) {
     resetSheetHeight();
     details.replaceChildren();
     details.scrollTop = 0;
@@ -1569,6 +1675,13 @@ export async function openKnowledge(initialize = false) {
       }, 'kg-danger-ghost'),
     );
     details.append(actionRow);
+    details.append(masteryPanel({
+      doc, node: n, current: () => current() && selected?.id === n.id, expanded: reopenMastery === true,
+      async onChange() {
+        await syncGraph();
+        if (current() && selected?.id === n.id) showCard(true);
+      },
+    }));
 
     if (n.summary) {
       const summary = el('div', 'kg-summary');
@@ -1611,37 +1724,28 @@ export async function openKnowledge(initialize = false) {
       const row = el('div', 'kg-connection');
       const other = edge.source === n.id ? edge.target : edge.source;
       const top = el('div', 'kg-conn-top');
+      const a = names.get(edge.source), b = names.get(edge.target);
+      const editConnection = button(tr('Edit connection', '编辑关系'), () => {
+        const source = data.nodes.find(x => x.id === edge.source);
+        if (source) openLinkEditor(source, edge.target, edge);
+      }, 'kg-connection-edit');
       top.append(
-        button(names.get(edge.source) + ' → ' + names.get(edge.target), () => follow(other), 'kg-follow'),
+        button(edgeTitle(edge.relation, a, b), () => follow(other), 'kg-follow'),
+        editConnection,
         button('×', () => change('unlink', edge), 'kg-icon-x'),
       );
       top.lastChild.title = tr('Unlink', '移除关系');
+      top.lastChild.setAttribute('aria-label', top.lastChild.title);
       const meta = el('small', 'kg-conn-meta',
-        `${relations[edge.relation]} · ${weightDots(edge.weight)}${edge.reason ? ' · ' + edge.reason : ''}`);
+        `${relationSentence(edge.relation, a, b)} · ${weightDots(edge.weight)}${edge.reason ? ' · ' + edge.reason : ''}`);
       row.append(top, meta);
       details.append(row);
     }
 
-    names.delete(n.id);
-    if (!names.size) return;
-    const form = el('form', 'kg-form kg-link-form');
-    form.append(el('div', 'kg-link-form-head', tr('Add connection', '建立新关系')));
-    const pair = el('div', 'kg-form-grid');
-    field(pair, tr('Relation', '关系类型'), 'relation', 'requires', relations);
-    field(pair, tr('Strength', '强度'), 'weight', 2, { 1: tr('Weak', '弱'), 2: tr('Medium', '中'), 3: tr('Strong', '强') });
-    form.append(pair);
-    field(form, tr('Target', '目标知识点'), 'target', names.keys().next().value, Object.fromEntries(names));
-    const reasonInput = field(form, tr('Reason', '关系依据'), 'reason', '');
-    reasonInput.placeholder = tr('Optional note or proof…', '选填：推导或关联说明…');
-    const submitBtn = el('button', 'kg-link', tr('Save connection', '保存关系'));
-    submitBtn.type = 'submit';
-    form.append(submitBtn);
-    form.onsubmit = e => {
-      e.preventDefault();
-      const values = Object.fromEntries(new FormData(form));
-      change('link', { ...values, source: n.id, weight: Number(values.weight) });
-    };
-    details.append(form);
+    linkAI.mount(n, details);
+    if (names.size > 1) details.append(connectionForm({
+      source: n, nodes: data.nodes, el, field, button, change,
+    }));
   }
 
   await change('read');
