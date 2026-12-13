@@ -18,15 +18,20 @@ Do not infer relationships from co-occurrence. Omit any unsupported relation. Us
 export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiProvider, callDirectAiProvider }) {
   const grants = new Map();
 
-  function revoke(token) {
+  function revoke(token, reason) {
     const grant = grants.get(token);
     if (!grant) return;
     grants.delete(token);
-    for (const r of grant.records.values()) r.controller?.abort();
+    clearTimeout(grant.expiryTimer);
+    for (const r of grant.records.values()) r.controller?.abort(reason);
+  }
+
+  function expire(token) {
+    revoke(token, new Error('AI connection authorization expired.'));
   }
 
   function prune() {
-    for (const [token, grant] of grants) if (grant.expires <= Date.now()) revoke(token);
+    for (const [token, grant] of grants) if (grant.expires <= Date.now()) expire(token);
   }
 
   function active(d) {
@@ -56,21 +61,28 @@ export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiPro
     r.controller = controller;
     const timer = setTimeout(() => controller.abort(), 35_000);
     timer.unref?.();
+    const stillAuthorized = () => {
+      const state = active(d);
+      recordFor(state.grant, d.request);
+      controller.signal.throwIfAborted();
+      return state;
+    };
     try {
       const fields = scope(g, r);
+      stillAuthorized();
       const packet = await worker.call('knowledge_links', { ...fields, op: 'prepare' });
-      active(d);
+      stillAuthorized();
       if (!packet.candidates.length) return { ok: true, edges: [], empty: true };
       const budget = await worker.call('knowledge_links', { ...fields, op: 'reserve' });
-      const { cfg } = active(d);
+      const { cfg } = stillAuthorized();
       const answer = await callDirectAiProvider(cfg, PROMPT + '\n' + JSON.stringify(packet), [], controller.signal,
         () => {}, { maxTokens: 1000, applyOutputLimit: true });
-      active(d);
+      stillAuthorized();
       let proposal;
       try { proposal = JSON.parse(answer.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '')).edges; }
       catch { throw new Error('AI returned invalid connection suggestions.'); }
       const edges = await worker.call('knowledge_links', { ...fields, op: 'validate', packet, proposal });
-      active(d);
+      stillAuthorized();
       r.edges = edges;
       return { ok: true, edges, budget };
     } finally {
@@ -101,7 +113,11 @@ export function knowledgeLinkRoutes({ api, worker, requireDoc, detectDirectAiPro
       if (grants.size >= 32) throw new Error('Close an earlier knowledge map before enabling AI links.');
       const grant = opaque();
       const expires = Date.now() + TTL_MS;
-      grants.set(grant, { doc: doc.id, fp, first, last, mode, expires,
+      // The reader may be closed, suspended, or unable to contact us. Stop
+      // in-flight provider requests at the server deadline without a browser RPC.
+      const expiryTimer = setTimeout(() => expire(grant), Math.max(0, expires - Date.now()));
+      expiryTimer.unref?.();
+      grants.set(grant, { doc: doc.id, fp, first, last, mode, expires, expiryTimer,
         destination: Object.fromEntries(KEY_FIELDS.map(key => [key, cfg[key]])), records: new Map() });
       return { ok: true, grant, budget, expires };
     }

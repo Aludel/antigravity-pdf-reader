@@ -203,7 +203,26 @@ with pdf_store._open_rw() as conn:
   await page.click('.kg-more-tools > summary');
   await page.click('.kg-ai-links-settings');
   await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /3\/5/ }).waitFor();
+  let failedStop;
+  const dropFirstStop = route => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'revoke' || failedStop) return route.continue();
+    failedStop = body;
+    return route.abort();
+  };
+  await page.route('**/api/knowledge/links', dropFirstStop);
   await page.click('.kg-ai-links-off');
+  await page.locator('.kg-link-ai-dialog .kg-ai-link-status')
+    .filter({ hasText: /server did not confirm|未收到服务端确认/ }).waitFor();
+  await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
+  const retriedStop = page.waitForResponse(r => r.url().endsWith('/api/knowledge/links')
+    && r.request().postDataJSON().op === 'revoke');
+  await page.locator('.kg-ai-links-off').filter({ hasText: /Retry stop|重试停止/ }).click();
+  const stopResponse = await retriedStop;
+  assert.deepEqual(stopResponse.request().postDataJSON(), failedStop);
+  assert.equal((await stopResponse.json()).ok, true);
+  await page.unroute('**/api/knowledge/links', dropFirstStop);
+  await page.waitForSelector('.kg-link-ai-dialog', { state: 'detached' });
   await page.waitForSelector('.kg-ai-links-settings[aria-pressed=false]', { state: 'attached' });
   await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
 

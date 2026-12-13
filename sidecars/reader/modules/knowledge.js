@@ -460,7 +460,7 @@ export async function openKnowledge(initialize = false) {
       else activePanel.close();
       return;
     }
-    activePanel.close();
+    activePanel.close({ documentChanged: true });
   }
   const stageEl = document.getElementById('stage');
   let docked = Boolean(stageEl && stageEl.clientWidth >= 640);
@@ -588,7 +588,11 @@ export async function openKnowledge(initialize = false) {
   let touchedStar = null;
   let isolated = false;
   let focused = false;
-  let busy = false;
+  let pendingOperation = null;
+  const saveInFlight = () => pendingOperation !== null && pendingOperation !== 'read';
+  dialog.addEventListener('cancel', e => {
+    if (saveInFlight()) e.preventDefault();
+  });
   let canvasSize = { width: 0, height: 0 };
   let view = { x: 0, y: 0, scale: 1 };
   let userMoved = false;
@@ -724,7 +728,7 @@ export async function openKnowledge(initialize = false) {
   feedback.append(cancelActionBtn, undoButton);
   const addBtn = button(tr('+ New card', '＋ 新建卡片'), () => { resetAction(); edit(); }, 'kg-add');
   const dockBtn = button('', () => { setDocked(!docked); dockBtn.focus({ preventScroll: true }); }, 'kg-dock-toggle');
-  const closeBtn = button('×', () => dialog.close(), 'kg-close');
+  const closeBtn = button('×', () => closePanel(), 'kg-close');
   closeBtn.title = tr('Close (Esc)', '关闭 (Esc)');
   closeBtn.setAttribute('aria-label', tr('Close', '关闭'));
 
@@ -795,6 +799,9 @@ export async function openKnowledge(initialize = false) {
   linkAction.setAttribute('aria-expanded', 'false');
   actionBar.append(addBtn, actionButton('learn'), actionButton('review'), linkAction, actionButton('edit'));
   const primaryKinds = new Set(['learn', 'review', 'link', 'edit']);
+  // Keep the live feedback outside the disabled regions so a pending save
+  // remains visible and announced even while its form cannot be changed.
+  const lockedRegions = [bar, actionBar, linkTypes, cancelActionBtn, undoButton, body];
 
   function setDraft(next) {
     draft = next;
@@ -865,7 +872,7 @@ export async function openKnowledge(initialize = false) {
   function armAction(kind, keyboard) {
     const origin = primaryKinds.has(kind) ? actionButtons.get(kind) : more.summary;
     closeMenus();
-    if (busy) return;
+    if (pendingOperation) return;
     if (action?.kind === kind) {
       if (draft) draft.cancel();
       else resetAction(true);
@@ -894,7 +901,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function chooseRelation(kind, keyboard) {
-    if (!current() || busy || !choosingRelation()) return;
+    if (!current() || pendingOperation || !choosingRelation()) return;
     action.relation = kind;
     const source = data.nodes.find(n => n.id === linkSource);
     if (source) {
@@ -968,7 +975,7 @@ export async function openKnowledge(initialize = false) {
 
   function chooseActionTarget(node) {
     if (!action) return false;
-    if (busy || choosingRelation() || !rules[action.kind].accepts(node)) return true;
+    if (pendingOperation || choosingRelation() || !rules[action.kind].accepts(node)) return true;
     const { kind, origin } = action;
     if (kind === 'link') {
       if (linkSource) linkTarget(node.id);
@@ -1001,7 +1008,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function focusSearch() {
-    if (!current() || !data.nodes.length || (draft && !linkEditor)) return false;
+    if (!current() || saveInFlight() || !data.nodes.length || (draft && !linkEditor)) return false;
     if (linkEditor) linkEditor.focusSearch();
     else {
       if (focused) {
@@ -1016,6 +1023,9 @@ export async function openKnowledge(initialize = false) {
 
   function cancelInteraction() {
     if (!current()) return false;
+    // Consume Escape/K without falling through to a close. SQLite may have
+    // committed the write even though we have not received its response.
+    if (saveInFlight()) return true;
     const openMenu = menus.find(m => m.root.open);
     if (openMenu) closeMenus(openMenu.summary);
     else if (draft) draft.cancel();
@@ -1025,7 +1035,13 @@ export async function openKnowledge(initialize = false) {
     return true;
   }
 
+  function closePanel({ documentChanged = false } = {}) {
+    if (!documentChanged && saveInFlight()) return;
+    dialog.close();
+  }
+
   function setDocked(nextDocked) {
+    if (saveInFlight()) return;
     const target = Boolean(nextDocked && stageEl);
     if (dialog.open) {
       ignoreCloses += 1;
@@ -1162,7 +1178,7 @@ export async function openKnowledge(initialize = false) {
     docId: doc.id,
     fp: doc.fp,
     isOpen: () => dialog.open,
-    close: () => dialog.close(),
+    close: closePanel,
     cancelInteraction,
     focusSearch,
     inspect: () => inspect(),
@@ -1317,14 +1333,19 @@ export async function openKnowledge(initialize = false) {
   }
 
   async function change(op, fields = {}, returnFocus = null) {
-    if (busy || !current()) return;
-    busy = true;
+    if (pendingOperation || !current()) return;
+    pendingOperation = op;
+    const oldMessage = actionStatus.textContent;
+    const waiting = saveInFlight()
+      ? tr('Saving… This change has been submitted and cannot be canceled.', '正在保存…更改已提交，不能取消。')
+      : '';
+    if (waiting) actionStatus.textContent = waiting;
+    dialog.toggleAttribute('data-save-pending', Boolean(waiting));
     const previous = selected?.id;
     const restoreFocus = body.contains(document.activeElement);
     let afterSaveFocus;
     error.textContent = '';
-    body.inert = true;
-    controls.inert = true;
+    for (const region of lockedRegions) region.inert = true;
     try {
       const link_grant = op === 'add' ? linkAI.grant : null;
       const res = await apiPost('/api/knowledge', { ...fields, ...(link_grant ? { link_grant } : {}),
@@ -1369,8 +1390,10 @@ export async function openKnowledge(initialize = false) {
       error.textContent = err.message;
       afterSaveFocus = draft ? details.querySelector('.kg-save, .kg-link, .kg-danger-btn') : returnFocus;
     } finally {
-      controls.inert = body.inert = false;
-      busy = false;
+      pendingOperation = null;
+      dialog.removeAttribute('data-save-pending');
+      for (const region of lockedRegions) region.inert = false;
+      if (waiting && actionStatus.textContent === waiting) actionStatus.textContent = oldMessage;
       if (current() && afterSaveFocus) afterSaveFocus.focus({ preventScroll: true });
     }
   }
@@ -2053,6 +2076,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function inspect(node = null, autoOpenAi = false, origin = null) {
+    if (saveInFlight()) return;
     setDraft(null);
     resetAction();
     resetSheetHeight();
@@ -2073,7 +2097,7 @@ export async function openKnowledge(initialize = false) {
   }
 
   function jump(n) {
-    if (!current()) return;
+    if (!current() || saveInFlight()) return;
     if (!docked) dialog.close();
     bridge.locateEvidence(n);
   }

@@ -154,7 +154,65 @@ book.save(sys.argv[1])
   await link.locator('[name=target]').selectOption({ label: 'Vector' });
   assert.match(await link.locator('.kg-link-direction').innerText(), /Vector uses Matrix/);
   assert.equal((await read()).edges.length, 0);
-  await saved('link', () => link.locator('.kg-link').click());
+
+  // Let SQLite commit but hold its acknowledgement. Closing the draft at
+  // this point would pretend to cancel a write that has already happened.
+  let markCommitted, rejectCommit, acknowledge;
+  const committed = new Promise((resolve, reject) => { markCommitted = resolve; rejectCommit = reject; });
+  const releaseAck = new Promise(resolve => { acknowledge = resolve; });
+  const knowledgeEndpoint = '**/api/knowledge';
+  let linkRequests = 0;
+  const holdLinkAck = async route => {
+    if (route.request().postDataJSON().op !== 'link') return route.continue();
+    linkRequests++;
+    try {
+      const response = await route.fetch();
+      const reply = await response.json();
+      markCommitted(reply);
+      await releaseAck;
+      await route.fulfill({ response });
+    } catch (err) {
+      rejectCommit(err);
+      throw err;
+    }
+  };
+  await page.route(knowledgeEndpoint, holdLinkAck);
+  const acknowledged = page.waitForResponse(r => r.url().endsWith('/api/knowledge') && r.request().postDataJSON().op === 'link');
+  try {
+    await link.locator('.kg-link').click();
+    assert.equal((await committed).ok, true);
+    assert.equal((await read()).edges.length, 1, 'the server has already committed');
+    const pending = page.locator('#knowledge-map[open][data-save-pending]');
+    const assertPending = async () => {
+      assert.equal(await pending.isVisible(), true);
+      assert.equal(await link.isVisible(), true, 'a submitted draft must stay open until its result arrives');
+      assert.match(await status(), /Saving.*cannot be canceled/);
+    };
+    // Real key events and the docked toolbar toggle must not hide the save.
+    await page.keyboard.press('Escape');
+    await assertPending();
+    await page.keyboard.press('k');
+    await assertPending();
+    await page.click('#btn-knowledge');
+    await assertPending();
+    assert.equal(await pending.locator('[role=status]#kg-action-status').evaluate(el => !el.closest('[inert]')), true);
+    // The on-sheet Cancel is blocked even via actual pointer input.
+    const cancelBox = await link.locator('.kg-form-actions .kg-ghost-btn').boundingBox();
+    await page.mouse.click(cancelBox.x + cancelBox.width / 2, cancelBox.y + cancelBox.height / 2);
+    await assertPending();
+    await pending.evaluate(panel => panel.requestClose());
+    await assertPending();
+    assert.equal(linkRequests, 1);
+  } finally {
+    acknowledge();
+    await acknowledged.catch(() => {});
+    await page.unroute(knowledgeEndpoint, holdLinkAck);
+  }
+  assert.equal((await (await acknowledged).json()).ok, true);
+  await page.waitForSelector('.kg-body:not([inert])');
+  assert.match(await status(), /Connection saved/);
+  assert.equal(await page.locator('#knowledge-map[data-save-pending]').count(), 0);
+  assert.equal(await link.count(), 0);
   const [created] = (await read()).edges;
   assert.equal(created.relation, 'applies');
   assert.equal(created.source, (await read()).nodes.find(n => n.name === 'Matrix').id);

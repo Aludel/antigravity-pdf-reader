@@ -17,6 +17,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
   const label = button(tr('AI links', 'AI 连线'), openSettings, 'kg-ai-links-settings');
   label.title = tr('Optional connections on newly saved cards', '新建卡片后的可选 AI 连线');
   label.setAttribute('aria-pressed', 'false');
+  const activeGrant = token => Boolean(token && current() && grant === token && options?.expires > Date.now());
 
   function paintBudget() {
     const budget = remainingBudget;
@@ -43,15 +44,14 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     const fields = { grant: token, request, ids };
     try { return await call(op, fields); }
     catch (err) {
-      if (!current() || grant !== token) throw err;
+      if (!activeGrant(token)) throw err;
       // Retry only the exact staged save, not generation. The worker replays a
       // durable receipt if it committed but lost the original response.
       return call(op, fields);
     }
   }
 
-  function revoke() {
-    const token = grant;
+  function clearLocalGrant() {
     grant = null;
     clearTimeout(consentTimer);
     consentTimer = null;
@@ -59,11 +59,22 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     batches.clear();
     label.setAttribute('aria-pressed', 'false');
     render();
-    return token ? call('revoke', { grant: token }) : Promise.resolve();
   }
   function close() {
     settings?.close();
-    void revoke().catch(() => {});
+    const live = grant && options?.expires > Date.now() ? grant : null;
+    clearLocalGrant();
+    if (live) void call('revoke', { grant: live }).catch(() => {});
+  }
+
+  function expire() {
+    // Expiry is enforced by the gateway; the browser only updates its display.
+    clearLocalGrant();
+    const status = settings?.querySelector('.kg-ai-link-status');
+    if (status) status.textContent = tr('AI connection authorization expired. Reopen settings to re-enable.',
+      'AI 连线授权已到期。如需继续，请重新打开设置。');
+    const off = settings?.querySelector('.kg-ai-links-off');
+    if (off) off.disabled = true;
   }
 
   async function openSettings() {
@@ -87,18 +98,32 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
     }, { once: true });
     document.body.append(modal);
     modal.showModal();
-    if (grant && options?.expires <= Date.now()) void revoke().catch(() => {});
+    if (grant && options?.expires <= Date.now()) clearLocalGrant();
     if (grant) {
       status.textContent = tr(
         `On for pages ${options.first}–${options.last} · ${options.destination} · ${options.model}`,
         `已开启：第 ${options.first}–${options.last} 页 · ${options.destination} · ${options.model}`);
       paintBudget();
       void refreshBudget();
-      contents.append(button(tr('Turn off', '关闭自动连线'), async () => {
-        try { await revoke(); modal.close(); }
-        catch { status.textContent = tr('Turned off in this window; server acknowledgement unavailable.',
-          '本窗口已关闭自动连线，但未收到服务端确认。'); }
-      }, 'kg-ai-links-off'));
+      const token = grant;
+      const deadline = options.expires;
+      const off = button(tr('Turn off', '关闭自动连线'), async () => {
+        if (grant === token) clearLocalGrant();
+        if (Date.now() >= deadline) return modal.close();
+        off.disabled = true;
+        try {
+          await call('revoke', { grant: token });
+          modal.close();
+        } catch {
+          if (!modal.open) return;
+          status.textContent = tr(
+            'Turned off in this window. The server did not confirm the stop; its grant deadline still applies.',
+            '本窗口已关闭自动连线，但未收到服务端确认。服务器仍会在授权到期时停止请求。');
+          off.textContent = tr('Retry stop', '重试停止');
+          off.disabled = false;
+        }
+      }, 'kg-ai-links-off');
+      contents.append(off);
       return;
     }
     try {
@@ -115,8 +140,8 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       const title = doc.title || doc.name;
       status.textContent = tr(`${title} · ${destination} · ${cfg.model}.`, `《${title}》· ${destination} · ${cfg.model}。`);
       contents.append(el('p', '', tr(
-        'New card and up to 8 candidate names/types plus short text or OCR excerpts from these indexed pages are sent. No notes, summaries or images. Provider charges may apply. Consent lasts up to 30 minutes or until the map closes.',
-        '仅发送新卡与最多 8 张候选卡的名称和类型，以及下列已索引页的短摘录或 OCR 文字；不发送笔记、摘要或图片。服务商可能计费。授权最多持续 30 分钟，关闭图谱即停止。')));
+        'New card and up to 8 candidate names/types plus short text or OCR excerpts from these indexed pages are sent. No notes, summaries or images. Provider charges may apply. Closing the map requests a stop. The server stops the request at the 30-minute deadline even if it cannot reach the reader. Already-sent text cannot be recalled.',
+        '仅发送新卡与最多 8 张候选卡的名称和类型，以及下列已索引页的短摘录或 OCR 文字；不发送笔记、摘要或图片。服务商可能计费。关闭图谱会请求停止；即使阅读器断线，服务器也会在 30 分钟授权到期时中止请求。已发给服务商的文字不能撤回。')));
       const form = el('form', 'kg-form');
       const range = el('div', 'kg-form-grid');
       const limits = [tr('First PDF page', '起始 PDF 页'), tr('Last PDF page', '结束 PDF 页')].map(text => {
@@ -160,7 +185,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
           // The map's visible consent badge must not outlive the grant it represents.
           clearTimeout(consentTimer);
           consentTimer = setTimeout(() => {
-            if (grant === res.grant) void revoke().catch(() => {});
+            if (grant === res.grant) expire();
           }, Math.max(0, res.expires - Date.now()));
           modal.close();
         } catch (err) {
@@ -210,14 +235,14 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
       output.append(row);
     }
     const accept = button(tr('Save selected links', '保存所选关系'), async () => {
-      const activeGrant = grant;
+      const token = grant;
       const ids = boxes.filter(c => c.checked).map(c => c.value);
-      if (!current() || !activeGrant || !ids.length || batch.saving) return;
+      if (!activeGrant(token) || !ids.length || batch.saving) return;
       batch.saving = accept.disabled = true;
       try {
         batch.reviewChoice = ids;
-        const response = await confirmLinks('accept', activeGrant, batch.request, ids);
-        if (!current() || grant !== activeGrant) return;
+        const response = await confirmLinks('accept', token, batch.request, ids);
+        if (!activeGrant(token)) return;
         batch.edges = [];
         batch.text = tr('Connections saved.', '关系已保存。');
         setGraph(response.graph);
@@ -243,34 +268,34 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
   }
 
   async function saveAutomatic(batch, token) {
-    if (!token || !current() || grant !== token || !batch.auto?.length || batch.saving) return;
+    if (!activeGrant(token) || !batch.auto?.length || batch.saving) return;
     const ids = batch.auto;
     batch.saving = true;
     try {
       const { graph } = await confirmLinks('accept_auto', token, batch.request, ids);
-      if (!current() || grant !== token) return;
+      if (!activeGrant(token)) return;
       batch.edges = batch.edges.filter(e => !ids.includes(e.id));
       batch.auto = null;
       afterCommitted(batch, ids.length);
       setGraph(graph);
     } catch (err) {
-      if (current() && grant === token) batch.text = err.message;
+      if (activeGrant(token)) batch.text = err.message;
     } finally {
       batch.saving = false;
-      if (current() && grant === token) render();
+      if (activeGrant(token)) render();
     }
   }
 
   async function afterSave(result) {
-    if (!result.link_ai_request || !grant || !current()) return;
-    const activeGrant = grant;
+    const token = grant;
+    if (!result.link_ai_request || !activeGrant(token)) return;
     const request = result.link_ai_request;
     const batch = { request, text: tr('Looking for related cards…', '正在寻找可关联的卡片…') };
     batches.set(result.selected, batch);
     render();
-    const active = () => current() && grant === activeGrant;
+    const active = () => activeGrant(token);
     try {
-      const res = await apiPost('/api/ai/knowledge-links', { ...scope, grant: activeGrant, request });
+      const res = await apiPost('/api/ai/knowledge-links', { ...scope, grant: token, request });
       if (!active()) return;
       batch.edges = res.edges;
       if (res.budget) {
@@ -282,7 +307,7 @@ export function linkAssistant({ doc, current, page, pageCount, nodes, jump, setG
         }
       }
       batch.auto = options.mode === 'auto' ? res.edges.filter(e => e.explicit).map(e => e.id) : [];
-      if (batch.auto.length) await saveAutomatic(batch, activeGrant);
+      if (batch.auto.length) await saveAutomatic(batch, token);
       else afterCommitted(batch, 0);
     } catch (err) {
       if (active()) batch.text = err.message;

@@ -166,3 +166,107 @@ test('link gateway retries the same SQLite receipt after an ambiguous worker res
   await assert.rejects(settings(auto), /off/);
   assert.equal(calls.length, 3);
 });
+
+function linkExpiryFixture(callWorker, send) {
+  const cfg = { provider: 'openai', recipient: 'localhost', model: 'expiry-test', endpoint_id: 'loopback' };
+  const handlers = new Map();
+  const routes = knowledgeLinkRoutes({
+    api: (path, handler) => handlers.set(path, handler),
+    requireDoc: async id => ({ id, fp: id + '-edition', pages: 1 }),
+    detectDirectAiProvider: () => cfg,
+    callDirectAiProvider: send,
+    worker: { call: (_, fields) => callWorker(fields) },
+  });
+  const settings = handlers.get('/api/knowledge/links');
+  return {
+    settings,
+    generate: handlers.get('/api/ai/knowledge-links'),
+    async arm(doc) {
+      const fp = doc + '-edition';
+      return { doc, fp, ...await settings({ ...cfg, doc, fp, op: 'arm', mode: 'auto', first: 1, last: 1 }) };
+    },
+    stage({ doc, fp, grant }) {
+      const { link_ai_request: request } = routes.afterManualSave(
+        { op: 'add', fp, link_grant: grant }, { id: doc }, { selected: 'new-card', revision: 1 });
+      return { doc, fp, grant, request };
+    },
+  };
+}
+
+test('gateway expiry aborts only the expired grant without receiving a reader revoke', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const timers = t.mock.method(globalThis, 'setTimeout', globalThis.setTimeout);
+  const clearing = t.mock.method(globalThis, 'clearTimeout', globalThis.clearTimeout);
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const sends = [];
+  const operations = [];
+  const fixture = linkExpiryFixture(async ({ doc, op }) => {
+    operations.push([doc, op]);
+    if (op === 'budget' || op === 'reserve') return { remaining: 5 };
+    if (op === 'prepare') return { doc, candidates: [{ id: 'a' }] };
+    throw new Error('Expired provider replies must not reach validation or storage');
+  }, async (_, prompt, _images, signal) => new Promise(resolve => {
+    // Deliberately allow a late provider reply even after the signal is aborted.
+    const { doc } = JSON.parse(prompt.split('\n').at(-1));
+    sends.push({ doc, signal, finish: () => resolve('{"edges":[]}') });
+    if (sends.length === 2) started();
+  }));
+  const old = await fixture.arm('first');
+  t.mock.timers.tick(10_000);
+  const other = await fixture.arm('second');
+  const otherTimer = timers.mock.calls.at(-1).result;
+  t.mock.timers.tick(old.expires - Date.now() - 5_000);
+  const olderSubmission = fixture.stage(old);
+  const otherSubmission = fixture.stage(other);
+  const older = assert.rejects(fixture.generate(olderSubmission), /off/);
+  const newer = assert.rejects(fixture.generate(otherSubmission), /off/);
+  await ready;
+  const firstSignal = sends.find(p => p.doc === old.doc).signal;
+  const secondSignal = sends.find(p => p.doc === other.doc).signal;
+  t.mock.timers.tick(4_999);
+  assert.equal(firstSignal.aborted, false);
+  t.mock.timers.tick(1);
+  // There was no intervening HTTP or IPC action when the actual deadline passed.
+  assert.equal(firstSignal.aborted, true);
+  assert.match(firstSignal.reason.message, /expired/);
+  assert.equal(secondSignal.aborted, false);
+  await assert.rejects(fixture.settings({ ...olderSubmission, op: 'accept_auto', ids: ['1'] }), /off/);
+  assert.throws(() => fixture.generate(olderSubmission), /off/);
+  await fixture.settings({ ...otherSubmission, op: 'revoke' });
+  assert.equal(secondSignal.aborted, true);
+  assert.ok(clearing.mock.calls.some(({ arguments: args }) => args[0] === otherTimer));
+  for (const sent of sends) sent.finish();
+  await Promise.all([older, newer]);
+  assert.deepEqual(operations.map(([, op]) => op).sort(), ['budget', 'budget', 'prepare', 'prepare', 'reserve', 'reserve']);
+});
+
+test('expired link authorization is not reusable after delayed preflight, reservation or validation', async t => {
+  for (const phase of ['prepare', 'reserve', 'validate']) {
+    await t.test(phase, async t => {
+      t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+      const calls = [];
+      let postpone;
+      let entered;
+      const arrived = new Promise(resolve => { entered = resolve; });
+      const values = { budget: { remaining: 5 }, reserve: { remaining: 4 }, prepare: { candidates: [{ id: 'a' }] },
+        validate: [{ id: '1', explicit: true }] };
+      const fixture = linkExpiryFixture(async ({ op }) => {
+        calls.push(op);
+        if (op === phase) await new Promise(resolve => { postpone = resolve; entered(); });
+        return values[op];
+      }, async () => { calls.push('provider'); return '{"edges":[]}'; });
+      const armed = await fixture.arm('book');
+      t.mock.timers.tick(armed.expires - Date.now() - 1);
+      const staged = fixture.stage(armed);
+      const reply = assert.rejects(fixture.generate(staged), /off/);
+      await arrived;
+      t.mock.timers.tick(1);
+      postpone();
+      await reply;
+      await assert.rejects(fixture.settings({ ...staged, op: 'accept_auto', ids: ['1'] }), /off/);
+      assert.deepEqual(calls, ['budget', 'prepare', 'reserve', 'provider', 'validate'].slice(
+        0, { prepare: 2, reserve: 3, validate: 5 }[phase]));
+    });
+  }
+});

@@ -2436,7 +2436,8 @@ body.kg-resizing .kg-resizer::after {
   font-size: 11px;
   line-height: 1.32;
 }
-.kg-dialog[data-action] .kg-action-status { font-weight: 650; color: var(--ag-fg); }
+.kg-dialog:is([data-action], [data-save-pending]) .kg-action-status { font-weight: 650; color: var(--ag-fg); }
+.kg-dialog[data-save-pending] :is(.kg-action-bar, .kg-form-actions) button { opacity: .6; }
 .kg-dialog :is(.kg-link-undo, .kg-action-cancel) { flex: none; font-size: 11px; }
 .kg-dialog :is(.kg-link-undo, .kg-action-cancel, .kg-link-reverse)[hidden] { display: none; }
 .kg-dialog :is(button, summary):focus-visible {
