@@ -101,6 +101,9 @@ const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beaco
 const SERVER_FILES = ['main.mjs', 'direct-stream.mjs', 'transfers.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const activeAiJobs = new Map();
+const revokingReaderViews = new Map();
+const READER_VIEW_RE = /^rv_[0-9a-f]{32}$/;
+const readerViewKey = (doc, fp, view) => JSON.stringify([doc, fp, view]);
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
 const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
@@ -1373,15 +1376,39 @@ function detectDirectAiProvider() {
   const cfg = preferred ? (Object.hasOwn(providers, preferred) && providers[preferred])
     : configured.length === 1 ? configured[0] : null;
   if (!cfg) return null;
-  if (cfg.baseUrl) {
-    try {
-      cfg.recipient = new URL(cfg.baseUrl).host;
-    } catch { return null; }
-    if (!cfg.recipient) return null;
-  } else {
-    cfg.recipient = cfg.provider;
+  try {
+    let endpoint;
+    if (cfg.baseUrl) {
+      const base = new URL(cfg.baseUrl);
+      if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password
+          || base.href.includes('?') || base.href.includes('#')) return null;
+      cfg.recipient = base.host;
+      base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';
+      endpoint = base;
+    } else {
+      cfg.recipient = cfg.provider;
+      endpoint = cfg.provider === 'gemini'
+        ? new URL(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`)
+        : new URL('https://api.anthropic.com/v1/messages');
+    }
+    cfg.endpoint = endpoint.href;
+    cfg.endpoint_label = endpoint.origin + endpoint.pathname;
+    cfg.endpoint_id = createHash('sha256').update(cfg.endpoint).digest('hex');
+    return cfg;
+  } catch {
+    return null;
   }
-  return cfg;
+}
+
+function directDestination(cfg) {
+  return JSON.stringify([cfg.provider, cfg.recipient, cfg.model, cfg.endpoint_id]);
+}
+
+function requireCurrentDirectDestination(expected) {
+  const current = detectDirectAiProvider();
+  if (!current || directDestination(expected) !== directDestination(current)) {
+    throw new Error('Direct AI recipient or endpoint changed. Confirm the destination again.');
+  }
 }
 
 async function loadTaskImagesBase64(task) {
@@ -1431,12 +1458,11 @@ function buildDirectAiPrompt(task) {
 
 async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
   if (cfg.provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:streamGenerateContent?alt=sse`;
     const parts = [{ text: promptText }];
     for (const img of images) {
       parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
     }
-    const res = await fetch(url, {
+    const res = await fetch(cfg.endpoint, {
       method: 'POST', redirect: 'error',
       signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
@@ -1449,7 +1475,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
     for (const img of images) {
       content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
     }
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+    const res = await fetch(cfg.endpoint, {
       method: 'POST', redirect: 'error',
       signal,
       headers: {
@@ -1465,7 +1491,7 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
   for (const img of images) {
     content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
   }
-  const res = await fetch(`${cfg.baseUrl}/chat/completions`, {
+  const res = await fetch(cfg.endpoint, {
     method: 'POST', redirect: 'error',
     signal,
     headers: {
@@ -1479,10 +1505,15 @@ async function callDirectAiProvider(cfg, promptText, images, signal, onProgress,
 
 function runDirectAiJob(task, cfg) {
   const taskId = task.id;
+  if (activeAiJobs.has(taskId)) return;
+  const view = task.snapshot?.reader_view_id;
+  const viewKey = view ? readerViewKey(task.doc_id, task.source_fp, view) : null;
+  if (viewKey && revokingReaderViews.has(viewKey)) return;
   const controller = new AbortController();
   const timeoutTimer = setTimeout(() => controller.abort(new Error('AI request timed out (90s)')), 90000);
-  let currentStage = 'thinking';
+  let currentStage = view ? 'queued' : 'thinking';
   const renewTimer = setInterval(() => {
+    if (currentStage === 'queued') return;
     worker.call('ai_task_update', {
       id: taskId,
       owner_id: GATEWAY_OWNER_ID,
@@ -1496,22 +1527,35 @@ function runDirectAiJob(task, cfg) {
     });
   }, 30000);
   renewTimer.unref?.();
-  const job = { controller, renewTimer, timeoutTimer, preview: '' };
+  const job = { controller, renewTimer, timeoutTimer, preview: '', viewKey };
   activeAiJobs.set(taskId, job);
 
   (async () => {
     try {
+      if (view) {
+        requireCurrentDirectDestination(cfg);
+        const claim = await worker.call('ai_claim_direct', {
+          id: taskId, owner_id: GATEWAY_OWNER_ID, reader_view_id: view,
+          single_destination: directDestination(cfg),
+        });
+        if (!claim?.claimed) return;
+        currentStage = 'streaming';
+      }
       const promptText = buildDirectAiPrompt(task);
       const images = await loadTaskImagesBase64(task);
       controller.signal.throwIfAborted();
-      await worker.call('ai_task_update', {
-        id: taskId,
-        owner_id: GATEWAY_OWNER_ID,
-        expected_status: 'thinking',
-        stage: 'streaming',
-        lease_seconds: 90,
-      });
-      currentStage = 'streaming';
+      if (!view) {
+        await worker.call('ai_task_update', {
+          id: taskId,
+          owner_id: GATEWAY_OWNER_ID,
+          expected_status: 'thinking',
+          stage: 'streaming',
+          lease_seconds: 90,
+        });
+        currentStage = 'streaming';
+      }
+      if (view) requireCurrentDirectDestination(cfg);
+      controller.signal.throwIfAborted();
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();
@@ -1533,7 +1577,7 @@ function runDirectAiJob(task, cfg) {
         author: 'ai_direct',
       });
     } catch (err) {
-      if (controller.signal.aborted && String(controller.signal.reason || '') === 'user_cancelled') return;
+      if (controller.signal.aborted && ['user_cancelled', 'reader_view_revoked'].includes(controller.signal.reason)) return;
       const msg = controller.signal.reason?.message || err?.message || 'AI annotation failed';
       await worker.call('ai_task_fail', {
         id: taskId,
@@ -1572,6 +1616,8 @@ api('/api/ai/config', () => {
     provider: cfg ? cfg.provider : null,
     recipient: cfg?.recipient || null,
     model: cfg ? cfg.model : null,
+    endpoint_id: cfg?.endpoint_id || null,
+    endpoint_label: cfg?.endpoint_label || null,
     hostAgent: detectHostAgent(),
     maxImages: 8,
   };
@@ -1611,8 +1657,9 @@ api('/api/ai/annotate', async (d) => {
   const executionMode = d.execution_mode ?? d.mode ?? 'mcp';
   if (!['mcp', 'direct'].includes(executionMode)) throw new Error('Invalid AI execution mode');
   if (executionMode === 'direct' && (!cfg || d.recipient !== cfg.recipient
-      || (single && (d.model !== cfg.model || (d.provider !== undefined && d.provider !== cfg.provider))))) {
-    throw new Error('Direct AI recipient unavailable or changed. Review the recipient and model.');
+      || (single && (d.model !== cfg.model || d.endpoint_id !== cfg.endpoint_id
+          || (d.provider !== undefined && d.provider !== cfg.provider))))) {
+    throw new Error('Direct AI recipient unavailable or changed. Review the endpoint and model.');
   }
   let selectionFields;
   if (single) {
@@ -1642,7 +1689,14 @@ api('/api/ai/annotate', async (d) => {
     }
     selectionFields = { single_selection: selection };
     if (executionMode === 'direct') {
-      selectionFields.single_destination = JSON.stringify([cfg.provider, cfg.recipient, cfg.model, cfg.baseUrl || '']);
+      if (typeof d.reader_view_id !== 'string' || !READER_VIEW_RE.test(d.reader_view_id)) {
+        throw new Error('Reader view changed. Confirm the selection again.');
+      }
+      if (revokingReaderViews.has(readerViewKey(doc.id, doc.fp, d.reader_view_id))) {
+        throw new Error('Reader view changed. Confirm the selection again.');
+      }
+      selectionFields.reader_view_id = d.reader_view_id;
+      selectionFields.single_destination = directDestination(cfg);
     }
   }
   let annotationBinding;
@@ -1673,8 +1727,15 @@ api('/api/ai/annotate', async (d) => {
     ...(executionMode === 'direct' ? { owner_id: GATEWAY_OWNER_ID, lease_seconds: 90 } : {}),
   });
   const task = res?.task || null;
-  if (executionMode === 'direct' && task && cfg && !res.replayed) {
-    runDirectAiJob(task, cfg);
+  if (executionMode === 'direct' && task && cfg) {
+    if (single) {
+      requireCurrentDirectDestination(cfg);
+      if (task.status === 'queued' && !task.owner_id && task.snapshot?.reader_view_id === d.reader_view_id) {
+        runDirectAiJob(task, cfg);
+      }
+    } else if (!res.replayed) {
+      runDirectAiJob(task, cfg);
+    }
   }
   return {
     ok: true,
@@ -1686,6 +1747,23 @@ api('/api/ai/annotate', async (d) => {
     provider: executionMode === 'direct' && cfg ? cfg.provider : null,
     model: executionMode === 'direct' && cfg ? cfg.model : null,
   };
+});
+
+api('/api/ai/revoke-view', d => {
+  if (typeof d.doc !== 'string' || !DOC_ID_RE.test(d.doc) || typeof d.fp !== 'string'
+      || !/^[a-f0-9]{64}$/.test(d.fp) || typeof d.reader_view_id !== 'string' || !READER_VIEW_RE.test(d.reader_view_id)) {
+    throw new Error('Invalid reader view.');
+  }
+  const key = readerViewKey(d.doc, d.fp, d.reader_view_id);
+  const pending = revokingReaderViews.get(key);
+  if (pending) return pending;
+  const revocation = worker.call('ai_revoke_view', { doc: d.doc, fp: d.fp, reader_view_id: d.reader_view_id })
+    .finally(() => revokingReaderViews.delete(key));
+  revokingReaderViews.set(key, revocation);
+  for (const job of activeAiJobs.values()) {
+    if (job.viewKey === key) job.controller.abort('reader_view_revoked');
+  }
+  return revocation;
 });
 
 function isGatewayOwnerAlive(ownerId) {

@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
@@ -691,12 +692,20 @@ test('single annotation HTTP route confirms direct destination and sends only it
   assert.equal(mkPdf.status, 0, mkPdf.stderr);
 
   const sent = [];
+  const paths = [];
+  let sawInFlight;
+  const inFlight = new Promise(resolve => { sawInFlight = resolve; });
   const provider = http.createServer(async (req, res) => {
     let json = '';
     for await (const chunk of req) json += chunk;
     sent.push(JSON.parse(json));
+    paths.push(req.url);
     if (sent.length === 1) {
       res.writeHead(503).end('Fixture temporarily unavailable');
+    } else if (sent.length === 3) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('data: {"choices":[{"delta":{"content":"Unfinished"},"finish_reason":null}]}\n\n');
+      sawInFlight(res);
     } else {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(
         'data: {"choices":[{"delta":{"content":"A complete answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
@@ -718,7 +727,7 @@ test('single annotation HTTP route confirms direct destination and sends only it
   const recipient = '127.0.0.1:' + provider.address().port;
   child = spawn(process.execPath, [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone'], {
     env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: runDir, PDF_READER_PYTHON: py,
-      PDF_READER_AI_PROVIDER: 'openai', OPENAI_BASE_URL: 'http://' + recipient, OPENAI_API_KEY: 'fixture',
+      PDF_READER_AI_PROVIDER: 'openai', OPENAI_BASE_URL: 'http://' + recipient + '/reviewed/v1/', OPENAI_API_KEY: 'fixture',
       PDF_READER_AI_MODEL: 'fixture-model' },
     stdio: ['ignore', 'pipe', 'ignore'],
   });
@@ -753,16 +762,36 @@ test('single annotation HTTP route confirms direct destination and sends only it
   assert.equal(JSON.parse(readFileSync(join(runDir, 'state.json'), 'utf8')).question_flows, 2);
   const tray = await post('/api/tray/add', { ...book, kind: 'selection', page: 1, quote: 'Draft tray excerpt' });
   assert.equal(tray.ok, true);
+  const cfg = await post('/api/ai/config', {});
+  const endpoint = 'http://' + recipient + '/reviewed/v1/chat/completions';
+  const endpoint_id = createHash('sha256').update(endpoint).digest('hex');
+  const staleEndpoint = createHash('sha256').update(endpoint.replace('/reviewed/', '/old/')).digest('hex');
+  assert.equal(cfg.endpoint_label, endpoint);
+  assert.equal(cfg.endpoint_id, endpoint_id);
+  const reader_view_id = 'rv_' + '1'.repeat(32);
   const request = { ...book, execution_mode: 'direct', idempotency_key: 'direct-crop-key',
-    recipient, provider: 'openai', model: 'fixture-model', prompt: 'Explain the formula',
+    recipient, provider: 'openai', model: 'fixture-model', endpoint_id, reader_view_id, prompt: 'Explain the formula',
     single_selection: { kind: 'area', page: 2, bbox: [.1, .2, .3, .4],
       image_data_url: 'data:image/png;base64,' + TINY_PNG_B64 } };
-  for (const mixed of [{ model: 'unconfirmed-model' }, { tray_ids: [tray.item.id] }, { auto_annotate: false }]) {
+  for (const mixed of [{ model: 'unconfirmed-model' }, { endpoint_id: staleEndpoint }, { endpoint_id: undefined },
+    { tray_ids: [tray.item.id] }, { auto_annotate: false }]) {
     assert.equal((await post('/api/ai/annotate', { ...request, ...mixed })).ok, false);
   }
   assert.equal(sent.length, 0);
-  const first = await post('/api/ai/annotate', request);
-  const same = await post('/api/ai/annotate', request);
+  // Simulate a gateway stopped after SQLite commit, before it claimed a provider call.
+  // Seed via the actual worker protocol; the new gateway receives only the same UI key.
+  const queued = spawnSync(py, [join(ROOT, 'server', 'pdf_store.py'), '--stdio-worker'], {
+    input: JSON.stringify({ id: 1, method: 'ai_task_create', params: { ...request,
+      owner_id: 'departed-gateway', single_destination: JSON.stringify([cfg.provider, cfg.recipient, cfg.model, endpoint_id]) } }) + '\n',
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: runDir },
+    encoding: 'utf-8', timeout: 8000,
+  });
+  assert.equal(queued.status, 0, queued.stderr);
+  const saved = JSON.parse(queued.stdout).result.task;
+  assert.equal(saved.status, 'queued');
+  assert.equal(saved.owner_id, null);
+  const [first, same] = await Promise.all([post('/api/ai/annotate', request), post('/api/ai/annotate', request)]);
+  assert.equal(first.task_id, saved.id);
   assert.equal(first.ok, true, first.error);
   assert.equal(same.task_id, first.task_id);
   assert.equal(first.task.snapshot.input_mode, 'single_selection');
@@ -795,6 +824,17 @@ test('single annotation HTTP route confirms direct destination and sends only it
   assert.equal(snapshot.items.length, 1);
   assert.equal(snapshot.items[0].page, 2);
   assert.equal(snapshot.items[0].comment, 'A complete answer');
+
+  const pending = await post('/api/ai/annotate', { ...request, idempotency_key: 'switch-doc-during-request' });
+  assert.equal(pending.ok, true, pending.error);
+  const unfinished = await Promise.race([inFlight, new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('Provider did not start')), 4000).unref())]);
+  assert.equal((await post('/api/ai/revoke-view', { ...book, reader_view_id })).ok, true);
+  unfinished.end('data: {"choices":[{"delta":{"content":"Late"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+  assert.equal((await waitForTerminal(pending.task_id)).status, 'cancelled');
+  assert.equal((await post('/api/ai/annotate', { ...request, idempotency_key: 'revoked-late-submit' })).ok, false);
+  assert.equal((await post('/api/doc', { doc: doc.id })).items.length, 1);
+  assert.deepEqual(paths, Array(3).fill('/reviewed/v1/chat/completions'));
 });
 
 test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) => {

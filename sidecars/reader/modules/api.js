@@ -71,6 +71,9 @@ export const aiApi = {
   annotate: (doc, payload) => apiPost('/api/ai/annotate', { doc, ...payload }),
   taskStatus: (doc, params = {}) => apiPost('/api/ai/task-status', { doc, ...params }),
   taskCancel: (doc, id) => apiPost('/api/ai/task-cancel', { doc, id }),
+  revokeView: (doc, fp, readerViewId) => apiPost('/api/ai/revoke-view', {
+    doc, fp, reader_view_id: readerViewId,
+  }),
 };
 
 export const notesMyApi = {

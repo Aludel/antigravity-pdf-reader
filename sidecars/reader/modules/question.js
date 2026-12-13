@@ -1,7 +1,7 @@
 /* One selection, one reviewed destination, one annotation task. */
 import { on } from './bus.js';
 import { M1State, tr } from './state.js';
-import { startAiAnnotationTask, annotationTaskBusy } from './ai-annot.js';
+import { startAiAnnotationTask, annotationTaskBusy, loadAiConfig, annotationNavigationWarning } from './ai-annot.js';
 import { currentChat, chatIsCurrent, questionEnter } from './question-delivery.js';
 
 const el = (id) => document.getElementById(id);
@@ -15,14 +15,16 @@ let committing = false;
 let composing = false;
 
 function directDestination() {
-  const { directAvailable, recipient, provider, model } = M1State.aiConfig;
-  return directAvailable && recipient && provider && model ? { recipient, provider, model } : null;
+  const { directAvailable, recipient, provider, model, endpointId, endpointLabel } = M1State.aiConfig;
+  return directAvailable && recipient && provider && model && endpointId && endpointLabel
+    ? { recipient, provider, model, endpointId, endpointLabel } : null;
 }
 
 function sameProvider(expected) {
   const live = directDestination();
   return Boolean(live && expected && live.recipient === expected.recipient &&
-    live.model === expected.model && live.provider === expected.provider);
+    live.model === expected.model && live.provider === expected.provider &&
+    live.endpointId === expected.endpointId && live.endpointLabel === expected.endpointLabel);
 }
 
 function error(message) {
@@ -37,14 +39,15 @@ export function renderQuestionDestination() {
   const direct = provider.value === 'direct' && draft.direct;
   const chat = draft.chat;
   if (!chatIsCurrent(chat)) draft.chatChanged = true;
-  const current = direct ? sameProvider(draft.direct) : !draft.chatChanged;
+  if (draft.direct && !sameProvider(draft.direct)) draft.endpointChanged = true;
+  const current = direct ? !draft.endpointChanged : !draft.chatChanged;
   const button = el('annotation-question-submit');
   button.disabled = committing || annotationTaskBusy() || !current;
   setText(button, committing ? tr('Submitting…', '提交中…')
     : direct || chat ? tr('Ask & annotate', '提问并批注') : tr('Copy annotation instructions', '复制批注指令'));
   setText(el('annotation-destination-label'), direct
-    ? tr(`Direct · ${draft.direct.recipient} • ${draft.direct.model}`,
-      `直连 · ${draft.direct.recipient} • ${draft.direct.model}`)
+    ? tr(`Direct · ${draft.direct.endpointLabel} • ${draft.direct.model}`,
+      `直连 · ${draft.direct.endpointLabel} • ${draft.direct.model}`)
     : chat ? tr(`Current chat · ${chat.id}`, `当前对话 · ${chat.id}`)
       : tr('Destination · Clipboard', '发送方式 · 剪贴板'));
   setText(el('annotation-destination-info'), direct
@@ -56,9 +59,13 @@ export function renderQuestionDestination() {
       (chat ? '' : '请将指令粘贴到已连接 PDF Reader MCP 的对话。') +
         '持有任务引用且能访问 MCP 的对话，可在 24 小时内读取这处选区并保存一条批注。',
     ));
-  if (!current && !committing) error(tr(
+  const viewWarning = annotationNavigationWarning();
+  if (viewWarning) error(viewWarning);
+  else if (!current && !committing) error(tr(
     'The destination changed. Close and reopen to review it.', '接收方已变化，请关闭后重新打开确认。',
   ));
+  else if (draft.viewWarning && el('annotation-question-error').textContent === draft.viewWarning) error('');
+  draft.viewWarning = viewWarning;
 }
 
 export function openAnnotationQuestion(selection, origin = null) {
@@ -70,7 +77,10 @@ export function openAnnotationQuestion(selection, origin = null) {
   }
   // Snapshot now, instead of rereading window.getSelection() after focusing the input.
   const single = Object.freeze({ ...selection, ...(selection.bbox ? { bbox: [...selection.bbox] } : {}) });
-  draft = { single, doc, origin, chat: currentChat(), chatChanged: false, direct: directDestination(), attempt: null };
+  draft = {
+    single, doc, origin, chat: currentChat(), chatChanged: false,
+    direct: directDestination(), endpointChanged: false, attempt: null,
+  };
   composing = false;
   const box = dialog();
   const page = single.page;
@@ -106,6 +116,9 @@ export function openAnnotationQuestion(selection, origin = null) {
   box.showModal();
   renderQuestionDestination();
   prompt().focus();
+  // An already-open review holds its original endpoint. A config refresh
+  // updates subsequent reviews but never silently retargets this one.
+  void loadAiConfig();
   return true;
 }
 
@@ -119,7 +132,8 @@ async function submit() {
   // This stays valid after closing the composer on task creation, until the
   // frozen instructions are actually copied/sent. It never retargets.
   const current = () => M1State.doc === opened.doc &&
-    (executionMode === 'direct' ? sameProvider(direct) : !opened.chatChanged && chatIsCurrent(chat));
+    (executionMode === 'direct' ? !opened.endpointChanged && sameProvider(direct)
+      : !opened.chatChanged && chatIsCurrent(chat));
   if (!current()) {
     renderQuestionDestination();
     return;
@@ -142,6 +156,7 @@ async function submit() {
     recipient: direct?.recipient,
     provider: direct?.provider,
     model: direct?.model,
+    endpointId: direct?.endpointId,
     singleSelection: opened.single,
     prompt: question,
     key: opened.attempt.key,
@@ -204,5 +219,6 @@ export function initQuestion() {
   });
   on('state:active-task', renderQuestionDestination);
   on('ai:launching', renderQuestionDestination);
+  on('ai:view-changed', renderQuestionDestination);
   on('state:ai-config', renderQuestionDestination);
 }

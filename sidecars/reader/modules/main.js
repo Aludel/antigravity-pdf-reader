@@ -11,7 +11,7 @@ import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { openKnowledge, closeKnowledge, isKnowledgeOpen } from './knowledge.js';
 import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
-import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
+import { initAiAnnot, syncActiveTasksFromPoll, prepareAnnotationDocumentChange } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
 import {
   initNotesSplit,
@@ -67,6 +67,7 @@ export function initM1() {
     resolveAgentBrand,
     addToTray,
     openAnnotationQuestion,
+    prepareAnnotationDocumentChange,
     refreshQuestionDestinations() {
       renderChatAction();
       renderQuestionDestination();

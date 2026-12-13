@@ -4621,6 +4621,62 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertTrue(result.get("document_changed"))
         self.assertFalse(store.load_items(doc["id"]))
 
+    def test_single_mcp_retry_uses_original_material_and_expiry(self):
+        store, doc = self.store, self.doc_a
+        req = dict(doc=doc["id"], fp=doc["fp"], execution_mode="mcp", idempotency_key="first-mcp",
+                   single_selection={"kind": "area", "page": 1, "bbox": [.1, .2, .4, .3],
+                                     "image_data_url": "data:image/png;base64," + self.TINY_PNG_B64},
+                   prompt="Explain this figure", ttl_seconds=60)
+        first = store._dispatch_rpc("ai_task_create", req)["task"]
+        store.ai_task_fail(first["id"], "fixture_failure")
+        retry = {**req, "retry_of": first["id"], "idempotency_key": "retry-mcp", "ttl_seconds": 3600}
+        with self.assertRaisesRegex(self.db.PdfError, "Retry request changed"):
+            store._dispatch_rpc("ai_task_create", {**retry, "prompt": "Another question"})
+        task = store._dispatch_rpc("ai_task_create", retry)["task"]
+        self.assertNotEqual(first["id"], task["id"])
+        self.assertEqual(task["status"], "queued")
+        self.assertEqual((task["snapshot"], task["expires_at"]), (first["snapshot"], first["expires_at"]))
+        self.assertEqual(len(list(store.CAPTURES_DIR.glob("*.png"))), 1)
+        self.assertTrue(store._dispatch_rpc("ai_task_create", retry)["replayed"])
+        with contextlib.closing(store._open_rw()) as conn, conn:
+            conn.execute("UPDATE ai_tasks SET expires_at=0 WHERE id=?", (first["id"],))
+        with self.assertRaisesRegex(self.db.PdfError, "Cannot retry an expired task"):
+            store._dispatch_rpc("ai_task_create", {**retry, "idempotency_key": "expired-mcp"})
+
+    def test_direct_single_claim_is_durable_and_reader_view_revocation_is_scoped(self):
+        store, doc = self.store, self.doc_a
+        view, other = ("rv_" + digit * 32 for digit in ("1", "2"))
+        destination = "confirmed-endpoint"
+        request = dict(doc=doc["id"], fp=doc["fp"], execution_mode="direct", prompt="Explain",
+                       idempotency_key="direct-relaunch", reader_view_id=view, owner_id="old-gateway",
+                       single_destination=destination, single_selection={"kind": "selection", "page": 1, "quote": "Alpha"})
+        initial = store._dispatch_rpc("ai_task_create", request)["task"]
+        self.assertEqual((initial["status"], initial["owner_id"]), ("queued", None))
+        new = store._dispatch_rpc("ai_task_create", {**request, "owner_id": "new-gateway"})
+        self.assertTrue(new["replayed"])
+        self.assertEqual(new["task"]["id"], initial["id"])
+        args = dict(id=initial["id"], owner_id="new-gateway", reader_view_id=view, single_destination=destination)
+        with self.assertRaisesRegex(self.db.PdfError, "destination or reader view changed"):
+            store._dispatch_rpc("ai_claim_direct", {**args, "single_destination": "different-endpoint"})
+        claimed = store._dispatch_rpc("ai_claim_direct", args)
+        self.assertTrue(claimed["claimed"])
+        self.assertEqual((claimed["task"]["status"], claimed["task"]["owner_id"]), ("streaming", "new-gateway"))
+        self.assertFalse(store._dispatch_rpc("ai_claim_direct", {**args, "owner_id": "third-gateway"})["claimed"])
+        reloaded = store._dispatch_rpc("ai_task_create", {**request, "owner_id": "third-gateway"})
+        self.assertTrue(reloaded["replayed"])
+        self.assertEqual(reloaded["task"]["status"], "streaming")
+        parallel_book = store._dispatch_rpc("ai_task_create",
+            {**request, "reader_view_id": other, "idempotency_key": "other-view"})["task"]
+        cancelled = store._dispatch_rpc("ai_revoke_view", {**request, "reader_view_id": view})
+        self.assertEqual(cancelled, {"ok": True, "cancelled": [initial["id"]]})
+        self.assertEqual(store.ai_task_get(parallel_book["id"])["status"], "queued")
+        self.assertFalse(store._dispatch_rpc("ai_claim_direct", args)["claimed"])
+        with self.assertRaisesRegex(self.db.PdfError, "cancelled"):
+            store.ai_task_complete(initial["id"], "Should not be saved", owner_id="new-gateway")
+        with self.assertRaisesRegex(self.db.PdfError, "Reader view changed"):
+            store._dispatch_rpc("ai_task_create", {**request, "idempotency_key": "late-submission"})
+        self.assertFalse(store.load_items(doc["id"]))
+
     def test_submission_replay_and_retry_after_tray_cleanup(self) -> None:
         doc = self.doc_a["id"]
         item = self.store.tray_add(doc, page=1, kind="area", image_base64=self.TINY_PNG_B64)["item"]

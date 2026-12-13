@@ -1310,6 +1310,11 @@ async function pdfSource(doc, token) {
   return { range: transport, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: true };
 }
 
+function setMappedPdfPages(pdf) {
+  const mapper = pdfjsLib.PagesMapper?.instance;
+  if (mapper) mapper.pagesNumber = pdf?.numPages || 0;
+}
+
 async function openDoc(doc, { page = 0 } = {}) {
   if (!doc) return;
   if (S.doc && S.pdf && doc.id === S.doc.id && doc.fp === S.loadedFp) {
@@ -1352,6 +1357,9 @@ async function openDoc(doc, { page = 0 } = {}) {
     }
     return;
   }
+  // The bundled PDF.js loader updates a page mapper shared with PDFViewer
+  // as soon as a file parses. Keep the old book usable while waiting to switch.
+  if (S.pdf) setMappedPdfPages(S.pdf);
   if (token !== S.loadToken) {
     pdf.destroy();
     return;
@@ -1359,6 +1367,14 @@ async function openDoc(doc, { page = 0 } = {}) {
   // The annotation bridge targets S.doc. Drain edits before replacing it.
   const saved = await window.__pdfReaderM1?.flushNotes?.();
   if (token !== S.loadToken || saved === false) {
+    pdf.destroy();
+    if (token === S.loadToken) hideLoading();
+    return;
+  }
+  // Do not clear the old task/UI until the gateway confirms revocation of
+  // direct tasks started by this reader view, including in-flight submissions.
+  const annotationSafe = await window.__pdfReaderM1?.prepareAnnotationDocumentChange?.();
+  if (token !== S.loadToken || annotationSafe === false) {
     pdf.destroy();
     if (token === S.loadToken) hideLoading();
     return;
@@ -1400,6 +1416,10 @@ async function openDoc(doc, { page = 0 } = {}) {
   S.ocrChecked.clear();
   undoStack.length = 0;
   redoStack.length = 0;
+  // Detaching an existing viewer resets that mapper. Restore the new page
+  // count between detaching and attaching, before PDFViewer requests page 1.
+  if (old) pdfViewer.setDocument(null);
+  setMappedPdfPages(pdf);
   pdfViewer.setDocument(pdf);
   linkService.setDocument(pdf, null);
   if (old) old.destroy();
@@ -1577,13 +1597,12 @@ function currentConversation() {
 async function retireLegacyAnnotationMode() {
   if (legacyModeRetired || legacyModeRequest) return;
   legacyModeRequest = true;
-  try {
-    if (localStorage.getItem(LEGACY_MODE_KEY)) $('legacy-annotation-status').hidden = false;
-  } catch {}
+  // A missing browser marker is not evidence that the gateway has no grant.
+  const status = $('legacy-annotation-status');
+  status.hidden = false;
   try {
     const mode = await api('/api/annotation-mode', {});
     if (mode.enabled === true) {
-      $('legacy-annotation-status').hidden = false;
       // Also tell an old tab on the same origin to stop its renewals.
       try { localStorage.setItem(LEGACY_MODE_KEY, 'revoking'); } catch {}
       const revoked = await api('/api/annotation-mode', { enabled: false });
@@ -1593,10 +1612,9 @@ async function retireLegacyAnnotationMode() {
     }
     legacyModeRetired = true;
     try { localStorage.removeItem(LEGACY_MODE_KEY); } catch {}
-    $('legacy-annotation-status').hidden = true;
+    status.hidden = true;
   } catch {
-    // Keep the warning if a previous grant or an unconfirmed revoke was known.
-    // No message claims successful revocation until the gateway confirms it.
+    // Leave the warning visible until the server confirms the safe state.
   } finally {
     legacyModeRequest = false;
   }
@@ -2531,6 +2549,8 @@ function selectionInViewer() {
 function showSelToolbar() {
   const anchor = selectionAnchor();
   if (!anchor) return hideSelToolbar();
+  // A nearby hover preview must not intercept the new selection's actions.
+  if (S.popId && !S.popPinned && !isPopoverEditing()) closePopover(false);
   clearTimeout(followupTimer);
   lastFollowupItem = null;
   $('sel-main-row').classList.remove('hidden');
@@ -4275,7 +4295,7 @@ async function handleNavRequest(req) {
       return;
     }
   }
-  if (!S.pdf) return;
+  if (!S.pdf || (req.doc_id && S.doc?.id !== req.doc_id)) return;
   const requestingPdf = S.pdf;
   const targetPage = clamp(req.page || S.page || 1, 1, S.pages);
   pushNavHistory();

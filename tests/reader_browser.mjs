@@ -13,9 +13,10 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = mkdtempSync(join(tmpdir(), 'reader-browser-'));
 const pdf = join(root, 'sample.pdf');
 const dropped = join(root, 'drop.pdf');
+const switchPdf = join(root, 'other-book.pdf');
 const notes = join(root, 'notes');
 const python = process.env.PDF_READER_PYTHON || 'python3';
-let browser, server, pending;
+let browser, server, pending, onProviderStream;
 const requests = [];
 const provider = createServer(async (req, res) => {
   let source = '';
@@ -38,6 +39,7 @@ const provider = createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.write('data: {"choices":[{"delta":{"content":"A partial answer"}}]}\n\n');
   pending = res;
+  onProviderStream?.(res);
 });
 try {
   execFileSync(python, ['-c', `
@@ -55,7 +57,10 @@ doc.save(sys.argv[1])
 stream = doc[0].get_contents()[0]
 doc.update_stream(stream, doc.xref_stream(stream) + b" " * (4 * 1024 * 1024), compress=False)
 doc.save(sys.argv[2])
-`, pdf, dropped]);
+other = pymupdf.open()
+other.new_page().insert_text((72, 72), "A different document.")
+other.save(sys.argv[3])
+`, pdf, dropped, switchPdf]);
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
@@ -317,27 +322,37 @@ with pymupdf.open(sys.argv[1]) as doc:
   // Upgrade from an old remembered grant while its revocation endpoint is
   // temporarily unavailable. Never re-enable or renew it from local storage.
   const readState = () => JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8'));
-  const oldRevision = 'remembered-from-an-older-reader';
-  writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
-    ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
-    annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
-  }));
-  await page.evaluate(value => localStorage.setItem('pdf-reader-annotation-mode', value), oldRevision);
   const unavailableMode = route => route.abort();
-  await page.route('**/api/annotation-mode', unavailableMode);
-  await page.reload();
-  await page.waitForSelector('#legacy-annotation-status:visible');
-  assert.match(await page.innerText('#legacy-annotation-status'), /not been confirmed off|尚未确认关闭/);
-  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
-  assert.equal(await page.locator('#btn-auto-annotate, #sel-pin, #tray-ai-note, #tray-direct').count(), 0);
-  assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), oldRevision);
-  // A normal state publication clears any lease and leaves a clear upgrade marker.
-  await page.unroute('**/api/annotation-mode', unavailableMode);
-  await page.waitForSelector('#legacy-annotation-status', { state: 'hidden' });
-  assert.equal(readState().annotation_enabled, false);
-  assert.equal(readState().annotation_until, 0);
-  assert.equal(readState().question_flows, 2);
-  assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), null);
+  const oldRevision = 'remembered-from-an-older-reader';
+  for (const marker of [oldRevision, null]) {
+    writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
+      ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
+      annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
+    }));
+    await page.evaluate(value => {
+      if (value) localStorage.setItem('pdf-reader-annotation-mode', value);
+      else localStorage.removeItem('pdf-reader-annotation-mode');
+    }, marker);
+    // Neither a grant lookup nor the upgrade state publication can be
+    // acknowledged offline, whether or not local storage knows the grant.
+    await page.route('**/api/annotation-mode', unavailableMode);
+    await page.route('**/api/state', unavailableMode);
+    await page.reload();
+    await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+    await page.waitForSelector('#legacy-annotation-status:visible');
+    assert.match(await page.innerText('#legacy-annotation-status'), /not been confirmed off|尚未确认关闭/);
+    assert.equal(await page.locator('#btn-auto-annotate, #sel-pin, #tray-ai-note, #tray-direct').count(), 0);
+    assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), marker);
+    assert.equal(readState().annotation_enabled, true);
+    await page.unroute('**/api/annotation-mode', unavailableMode);
+    await page.unroute('**/api/state', unavailableMode);
+    assert.equal(await page.evaluate(() => window.__pdfReaderBridge.reportState({ immediate: true })), true);
+    await page.waitForSelector('#legacy-annotation-status', { state: 'hidden' });
+    assert.equal(readState().annotation_enabled, false);
+    assert.equal(readState().annotation_until, 0);
+    assert.equal(readState().question_flows, 2);
+    assert.equal(await page.evaluate(() => localStorage.getItem('pdf-reader-annotation-mode')), null);
+  }
 
   const selectText = async () => {
     if (await page.locator('#btn-area.active').count()) await page.click('#btn-area');
@@ -561,6 +576,39 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.match(readFileSync(draft, 'utf8'), /Edited \$z=3\$/);
   assert.equal(requests.length, 0);
   await page.keyboard.press('Escape');
+  // A refreshed same-host provider path cannot reuse the open review.
+  let releaseConfig;
+  let configFetched;
+  const configRead = new Promise(resolve => { configFetched = resolve; });
+  const configGate = new Promise(resolve => { releaseConfig = resolve; });
+  await page.route('**/api/ai/config', async route => {
+    const response = await route.fetch();
+    const cfg = await response.json();
+    configFetched(cfg);
+    await configGate;
+    await route.fulfill({ response, json: {
+      ...cfg, endpoint_id: 'a'.repeat(64),
+      endpoint_label: `http://${cfg.recipient}/different-path/chat/completions`,
+    } });
+  }, { times: 1 });
+  const beforeEndpointChange = submissions;
+  await selectText();
+  await page.click('#sel-annotate');
+  const originalEndpoint = await configRead;
+  await page.selectOption('#annotation-provider', 'direct');
+  assert.ok((await page.innerText('#annotation-destination-label')).includes(originalEndpoint.endpoint_label));
+  assert.equal(await page.locator('#annotation-question-submit').isEnabled(), true);
+  releaseConfig();
+  await page.waitForSelector('#annotation-question-submit:disabled');
+  assert.match(await page.innerText('#annotation-question-error'), /destination changed|接收方已变化/);
+  await page.press('#annotation-question-prompt', 'Enter');
+  assert.equal(submissions, beforeEndpointChange);
+  assert.equal(requests.length, 0);
+  await page.keyboard.press('Escape');
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady &&
+    window.__pdfReaderM1.state.aiConfig.endpointId, null);
+
   const directQuestion = async () => {
     await selectText();
     await page.click('#sel-annotate');
@@ -571,7 +619,11 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
     await page.fill('#annotation-question-prompt', 'Explain this text');
     await page.click('#annotation-question-submit');
   };
+  const requestForReviewedEndpoint = page.waitForRequest(r => r.url().endsWith('/api/ai/annotate'));
   await directQuestion();
+  const reviewedPayload = (await requestForReviewedEndpoint).postDataJSON();
+  assert.equal(reviewedPayload.endpoint_id, originalEndpoint.endpoint_id);
+  assert.match(reviewedPayload.reader_view_id, /^rv_[0-9a-f]{32}$/);
   await page.waitForSelector('#ai-preview:visible');
   assert.equal(await page.isVisible('#ai-status-copy'), false);
   assert.equal(await page.isVisible('#ai-status-dot.breathing'), true);
@@ -597,6 +649,77 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   assert.equal(readFileSync(md, 'utf8'), merged);
   await page.click('#drawer-close');
+  // Let a direct job reach the local provider but hold the create response
+  // from the reader. A host request to open another book must revoke the view
+  // before switching, even though the UI cannot yet know the task ID.
+  const localEnv = { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') };
+  const otherDocId = String(execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from pdf_store import register_doc
+print(register_doc(sys.argv[1])['id'])
+`, switchPdf], { env: localEnv })).trim();
+  await page.evaluate(() => {
+    const fetch = window.sidecar.fetch;
+    window.sidecar.fetch = async (path, opts) => {
+      if (path !== '/api/ai/annotate') return fetch(path, opts);
+      window.sidecar.fetch = fetch;
+      const response = await fetch(path, opts);
+      window.heldDirectTask = (await response.clone().json()).task;
+      await new Promise(resolve => { window.releaseDirectResponse = resolve; });
+      return response;
+    };
+  });
+  const integratedStream = new Promise(resolve => {
+    onProviderStream = (res) => {
+      onProviderStream = null;
+      resolve(res);
+    };
+  });
+  await directQuestion();
+  await page.waitForFunction(() => window.heldDirectTask && window.releaseDirectResponse);
+  const directTask = await page.evaluate(() => window.heldDirectTask);
+  const staleProvider = await Promise.race([
+    integratedStream,
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('Direct fixture did not start')), 10000).unref();
+    }),
+  ]);
+  assert.match(directTask.id, /^tk_/);
+  let navSequence = Date.now();
+  function requestOpen(id) {
+    const path = join(root, 'run', 'open_request.json');
+    writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
+    renameSync(path + '.next', path);
+  }
+  await page.route('**/api/ai/revoke-view', route => route.fulfill({
+    json: { ok: false, error: 'Unable to confirm revocation' },
+  }), { times: 1 });
+  const failedRevoke = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
+  requestOpen(otherDocId);
+  assert.equal((await (await failedRevoke).json()).ok, false);
+  await page.locator('#annotation-question-error:visible').filter({ hasText: /confirm annotation cancellation|未能确认批注已取消/ }).waitFor();
+  assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.doc.id), docId);
+  const revokedView = page.waitForResponse(r => r.url().endsWith('/api/ai/revoke-view'));
+  const disconnected = once(staleProvider, 'close', { signal: AbortSignal.timeout(10000) });
+  requestOpen(otherDocId);
+  assert.equal((await (await revokedView).json()).ok, true);
+  await disconnected;
+  await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, otherDocId);
+  await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'A different document.' }).waitFor();
+  await page.evaluate(() => window.releaseDirectResponse());
+  await page.waitForSelector('#annotation-question', { state: 'hidden' });
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from pdf_store import ai_task_get
+assert ai_task_get(sys.argv[1])['status'] == 'cancelled'
+`, directTask.id], { env: localEnv });
+  requestOpen(docId);
+  await page.waitForFunction(id => window.__pdfReaderM1.state.doc?.id === id && window.__pdfReaderBridge.itemsReady, docId);
+  await page.locator('.page[data-page-number="1"] .textLayer span').filter({ hasText: 'Gradient descent' }).waitFor();
+  assert.equal(await page.locator('#ai-status-pill').isVisible(), false);
+  assert.equal(readFileSync(draft, 'utf8').match(/partial answer completed/g)?.length, 1);
   await page.click('#tray-clear-selected');
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 1);
   const removeSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
@@ -658,6 +781,53 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
   await page.keyboard.press('Escape');
   await page.waitForSelector('#annotation-question', { state: 'hidden' });
   await page.evaluate(() => { window.sidecar.conversationId = 'test-conversation'; });
+
+  // Retrying a failed hosted annotation needs a new delivery review. A
+  // changed host may offer clipboard copy, but it never copies by default.
+  await selectText();
+  await page.click('#sel-annotate');
+  await page.fill('#annotation-question-prompt', 'Keep this exact wording on retry');
+  const firstMcp = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  await page.click('#annotation-question-submit');
+  const firstMcpRequest = await firstMcp;
+  const failedTask = (await firstMcpRequest.json()).task;
+  await page.waitForFunction(() => window.hostMessages.length === 1);
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from pdf_store import ai_task_fail
+ai_task_fail(sys.argv[1], "Host fixture declined")
+`, failedTask.id], { env: localEnv });
+  await page.waitForSelector('#ai-status-retry:visible');
+  const beforeRetry = submissions;
+  const copiesBeforeRetry = await page.evaluate(() => {
+    delete window.sidecar.agent;
+    return window.copied.length;
+  });
+  await page.click('#ai-status-retry');
+  assert.match(await page.innerText('#handoff-confirm'), /Copy retry instructions|复制重试指令/);
+  await page.click('#handoff-cancel');
+  assert.equal(submissions, beforeRetry);
+  assert.equal(await page.evaluate(() => window.copied.length), copiesBeforeRetry);
+  await page.click('#ai-status-retry');
+  const retried = page.waitForResponse(r => r.url().endsWith('/api/ai/annotate'));
+  await page.click('#handoff-confirm');
+  const retriedResponse = await retried;
+  const retryBody = retriedResponse.request().postDataJSON();
+  const originalBody = firstMcpRequest.request().postDataJSON();
+  assert.equal(retryBody.retry_of, failedTask.id);
+  assert.equal(retryBody.prompt, originalBody.prompt);
+  assert.deepEqual(retryBody.single_selection, originalBody.single_selection);
+  const retryTask = (await retriedResponse.json()).task;
+  assert.notEqual(retryTask.id, failedTask.id);
+  await page.waitForFunction(id => window.copied.at(-1)?.includes(id), retryTask.id);
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  await page.evaluate(() => {
+    window.hostMessages = [];
+    window.sidecar.agent = { sendMessage: async (text, id) => { window.hostMessages.push({ text, id }); } };
+  });
+
   await selectText();
   await page.click('#sel-tray');
   await page.waitForFunction(() => window.__pdfReaderM1.state.trayItems.length === 3);
