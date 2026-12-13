@@ -5,7 +5,7 @@
 <h1 align="center">PDF Reader — Universal Agent Plugin</h1>
 
 <p align="center">
-  <strong>Local <code>pdf.js</code> context canvas &amp; 15-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
+  <strong>Local <code>pdf.js</code> context canvas &amp; 18-tool MCP server for <em>Antigravity</em>, <em>Claude Desktop</em>, and <em>DeepSeek Harness</em> — 1-step area crop, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.</strong>
 </p>
 
 <p align="center">
@@ -40,7 +40,7 @@
 ---
 
 > **Release and source versions**
-> The v2.0.0 downloads predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. These sections describe the development source. Install the reader and MCP server from the same revision. Before trying the migration, back up your notes folder including the hidden `.pdfnotes` directory.
+> The v2.0.0 downloads include 14 MCP tools and predate the multi-capture tray, host annotation tasks, SQLite migration, offline math and split notes. The development source described below has 18 tools. Install the reader and MCP server from the same revision.
 
 [Development status](docs/PROGRESS.md) · [Knowledge map guide](docs/knowledge-map.md) (Chinese) · [Per-PDF book project guide](docs/book-project.md) (Chinese)
 
@@ -79,10 +79,16 @@
 
 ## 🚀 Installation
 
+### Before switching development builds
+
+Close the reader and all MCP processes, then back up your entire notes directory, including the hidden `.pdfnotes` folder. Check `TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py). A build targeting 3.3 cannot upgrade to or open a 3.4 database.
+
+This documentation change does not implement edition-specific filtering or a combined direct-AI image limit. Until the corresponding runtime changes ship, do not rely on this build to hide stale tray entries or exclude all annotations from another edition on export. Reselect legacy captures from the current PDF before sharing. Follow [edition safety (#43)](https://github.com/Aludel/antigravity-pdf-reader/pull/43) and [transfer limits (#44)](https://github.com/Aludel/antigravity-pdf-reader/pull/44) for implementation details.
+
 ### Prerequisites (All Hosts)
 
 - **Node.js** >= 18 (zero `npm install` needed — uses built-in Node APIs only)
-- **Python 3** with `mcp` and `pymupdf` (or `uv` installed — the launcher auto-detects conda, Homebrew, system Python, or `uv run`):
+- **Python 3.10+** with `mcp` and `pymupdf` (or `uv` installed — the launcher auto-detects conda, Homebrew, system Python, or `uv run`):
   ```bash
   pip install -r requirements.txt
   ```
