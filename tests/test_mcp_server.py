@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end and static-safety test suite for `pdf_reader_mcp` v2 (`server/mcp_server.py`).
 
-Exercises all 15 declared MCP tools:
+Exercises all 19 declared MCP tools:
   1.  pdf_current
   2.  pdf_open
   3.  pdf_navigate
@@ -17,6 +17,10 @@ Exercises all 15 declared MCP tools:
   13. pdf_edit_note
   14. pdf_export_notes
   15. pdf_graph_batch
+  16. pdf_knowledge_read
+  17. pdf_memory_read
+  18. pdf_memory_write
+  19. pdf_chat_reply
 """
 
 from __future__ import annotations
@@ -69,6 +73,7 @@ ALL_TOOL_NAMES = (
     "pdf_knowledge_read",
     "pdf_memory_read",
     "pdf_memory_write",
+    "pdf_chat_reply",
 )
 
 READ_ONLY_TOOLS = {
@@ -89,6 +94,7 @@ DESTRUCTIVE_TOOLS = {
 }
 
 NON_DESTRUCTIVE_WRITE_TOOLS = {
+    "pdf_chat_reply",
     "pdf_graph_batch",
     "pdf_open",
     "pdf_navigate",
@@ -304,7 +310,7 @@ class TestMcpStaticSafety(unittest.TestCase):
         self.source = SERVER_PATH.read_text("utf-8")
         self.tree = ast.parse(self.source, filename=str(SERVER_PATH))
 
-    def test_all_18_tools_declare_four_boolean_hints(self) -> None:
+    def test_all_19_tools_declare_four_boolean_hints(self) -> None:
         found: dict[str, dict[str, bool]] = {}
         for node in self.tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -1682,6 +1688,8 @@ setInterval(() => {}, 500);
         # Security: AGENTS.md binds doc_id and NEVER embeds raw PDF body text.
         agents_text = (pdir / "AGENTS.md").read_text("utf-8")
         self.assertIn(doc_id, agents_text)
+        self.assertIn("pdf_chat_reply", agents_text)
+        self.assertIn("not a live study session", agents_text)
         self.assertNotIn("Attention Is All You Need", agents_text)
         self.assertNotIn("Scaled dot-product attention", agents_text)
 
@@ -2881,6 +2889,176 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 self.srv.pdf_add_note(source_task_id=tid, comment="Too late")
         self.assertFalse(self.store.load_items(doc))
 
+    def _chat_slot(self):
+        data = dict(doc=self.doc_a["id"], fp=self.doc_a["fp"], target="chat:private-host",
+                    proof=os.urandom(32).hex())
+        slot = self.store._dispatch_rpc("reader_chat", dict(data, op="begin"))
+        self.assertEqual(slot["ttl"], 900)
+        return dict(data, token=slot["token"])
+
+    def test_reader_chat_scoped_encrypted_and_repeatable(self):
+        import pdf_chat
+        def notes_snapshot():
+            return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in self.notes_dir.rglob("*.md")}
+        before = notes_snapshot()
+        turn = self._chat_slot()
+        token = turn["token"]
+        pending = dict(turn, op="status")
+        self.assertEqual(pdf_chat.reader(pending), {"ok": True, "status": "pending"})
+        answer = "Example content only visible within the reply. 中文。"
+        self.assertEqual(self.srv.pdf_chat_reply(token, answer), {"ok": True})
+        self.assertEqual(self.srv.pdf_chat_reply(token, answer), {"ok": True})
+        with self.assertRaises(self.db.PdfError):
+            self.srv.pdf_chat_reply(token, "Replace it")
+        for override in ({"target": "clipboard"}, {"proof": os.urandom(32).hex()},
+                         {"doc": self.doc_b["id"]}, {"fp": self.doc_b["fp"]}, {"question": "not allowed"}):
+            with self.assertRaises(self.db.PdfError):
+                pdf_chat.reader({**pending, **override})
+        # A dropped status response must not consume the answer.
+        for _ in range(2):
+            self.assertEqual(pdf_chat.reader(pending), {"ok": True, "status": "ready", "answer": answer})
+        with contextlib.closing(self.store._open_ro()) as conn:
+            row = conn.execute("SELECT * FROM reader_chat_turns").fetchone()
+            self.assertIsNotNone(row["ciphertext"])
+            for value in (token, turn["proof"], turn["target"], answer):
+                self.assertNotIn(value, str(dict(row)))
+            self.assertNotIn(answer.encode(), row["ciphertext"])
+        for _ in range(2):
+            pdf_chat.reader(dict(turn, op="ack"))
+        self.assertEqual(pdf_chat.reader(pending)["status"], "collected")
+        self.assertEqual(self.srv.pdf_chat_reply(token, answer), {"ok": True})
+        with contextlib.closing(self.store._open_ro()) as conn:
+            self.assertIsNone(conn.execute("SELECT ciphertext FROM reader_chat_turns").fetchone()[0])
+        self.assertFalse(self.store.load_items(self.doc_a["id"]))
+        self.assertEqual(notes_snapshot(), before)
+
+    def test_reader_chat_revocation_bounds_and_expiry(self):
+        import pdf_chat
+        turn = self._chat_slot()
+        for answer in ("", "  ", "x" * 20001, turn["token"], "\ud800"):
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply(turn["token"], answer)
+        for op in ("ack", "edit"):
+            with self.assertRaises(self.db.PdfError):
+                pdf_chat.reader(dict(turn, op=op))
+        pdf_chat.reader(dict(turn, op="cancel", proof=os.urandom(32).hex()))
+        self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "pending")
+        pdf_chat.reader(dict(turn, op="cancel"))
+        with self.assertRaises(self.db.PdfError):
+            self.srv.pdf_chat_reply(turn["token"], "Late")
+        turn = self._chat_slot()
+        self.srv.pdf_chat_reply(turn["token"], "a" * 20000)
+        with patch.object(pdf_chat.time, "time", return_value=2**40):
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply(turn["token"], "Late")
+            self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+            pdf_chat.cleanup_expired()
+        with contextlib.closing(self.store._open_ro()) as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM reader_chat_turns").fetchone())
+
+    def test_reader_chat_lease_only_live_owner_renews_and_never_past_deadline(self):
+        import pdf_chat
+        with patch.object(pdf_chat.time, "time", return_value=1000) as clock:
+            abandoned = self._chat_slot()
+            live = self._chat_slot()
+            clock.return_value += 60
+            for wrong_target in ("clipboard", "chat:another-host"):
+                with self.assertRaises(self.db.PdfError):
+                    pdf_chat.reader(dict(abandoned, target=wrong_target, op="status"))
+            self.assertEqual(pdf_chat.reader(dict(live, op="status"))["status"], "pending")
+            clock.return_value += 60
+            # The rejected polls must not buy another 90 seconds for this turn.
+            self.assertEqual(pdf_chat.reader(dict(abandoned, op="status"))["status"], "closed")
+            for _ in range(13):
+                self.assertEqual(pdf_chat.reader(dict(live, op="status"))["status"], "pending")
+                clock.return_value += 60
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply(abandoned["token"], "No viewer")
+            self.assertEqual(pdf_chat.reader(dict(abandoned, op="status"))["status"], "closed")
+            self.assertEqual(clock.return_value, 1000 + pdf_chat.TTL)
+            self.assertEqual(pdf_chat.reader(dict(live, op="status"))["status"], "closed")
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply(live["token"], "Past cap")
+
+    def test_reader_chat_stale_poll_cannot_renew_a_finished_turn(self):
+        import pdf_chat
+        open_rw = self.store._open_rw
+        for outcome in ("ready", "collected", "closed"):
+            with self.subTest(outcome=outcome), patch.object(pdf_chat.time, "time", return_value=1000) as clock:
+                turn = self._chat_slot()
+                clock.return_value += 60
+
+                def finish_before_renewal():
+                    # Interleave real transactions between the poll's read and writer lock.
+                    with patch.object(self.store, "_open_rw", open_rw):
+                        if outcome == "closed":
+                            pdf_chat.reader(dict(turn, op="cancel"))
+                        else:
+                            self.srv.pdf_chat_reply(turn["token"], "Received")
+                            if outcome == "collected":
+                                pdf_chat.reader(dict(turn, op="ack"))
+                    return open_rw()
+
+                with patch.object(self.store, "_open_rw", side_effect=finish_before_renewal):
+                    result = self.store._dispatch_rpc("reader_chat", dict(turn, op="status"))
+                if outcome == "ready":
+                    clock.return_value = 1000 + pdf_chat.LEASE
+                    self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+                    self.assertEqual(result["answer"], "Received")
+                elif outcome == "collected":
+                    # Ack preserves the receipt until the hard deadline, not just one more lease.
+                    clock.return_value = 1000 + pdf_chat.TTL - 1
+                    self.assertEqual(self.srv.pdf_chat_reply(turn["token"], "Received"), {"ok": True})
+                    clock.return_value += 1
+                    self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+                self.assertEqual(result["status"], outcome)
+
+    def test_reader_chat_abandoned_or_elapsed_during_verification(self):
+        import pdf_chat
+        with patch.object(pdf_chat.time, "time", return_value=1000) as clock:
+            turn = self._chat_slot()
+            late = self._chat_slot()
+            self.srv.pdf_chat_reply(turn["token"], "Staged before expiry")
+            def slow_verify(*args):
+                clock.return_value += pdf_chat.LEASE
+            with patch.object(pdf_chat, "_verify", side_effect=slow_verify):
+                self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+            self.assertEqual(pdf_chat.reader(dict(late, op="status"))["status"], "closed")
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply(late["token"], "No live lease")
+
+    def test_reader_chat_preserves_turn_on_page_change_only(self):
+        import pdf_chat
+        with patch.object(self.store, "_open_rw", side_effect=AssertionError("no migration")):
+            with self.assertRaises(self.db.PdfError):
+                self.srv.pdf_chat_reply("rc_" + "1" * 64, "Unknown")
+        turn = self._chat_slot()
+        self.store.update_doc_meta(turn["doc"], {"last_page": 2}, fp=turn["fp"])
+        self.srv.pdf_chat_reply(turn["token"], "Follow-up")
+        self.store.register_doc(str(self.pdf_a))
+        self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["answer"], "Follow-up")
+        original = self.pdf_a.read_bytes()
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        self.store.register_doc(str(self.pdf_a))
+        self.pdf_a.write_bytes(original)
+        self.store.register_doc(str(self.pdf_a))
+        self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+
+    def test_reader_chat_changed_or_forgotten_pdf(self):
+        import pdf_chat
+        turn = self._chat_slot()
+        pending = self._chat_slot()
+        self.srv.pdf_chat_reply(turn["token"], "Already staged")
+        self.pdf_a.write_bytes(self.pdf_b.read_bytes())
+        self.assertEqual(pdf_chat.reader(dict(turn, op="status"))["status"], "closed")
+        with self.assertRaises(self.db.PdfError):
+            self.srv.pdf_chat_reply(pending["token"], "Late")
+        with self.assertRaises(self.db.PdfError):
+            self._chat_slot()
+        self.assertTrue(self.store.forget_doc(turn["doc"]))
+        with contextlib.closing(self.store._open_ro()) as conn:
+            self.assertFalse(conn.execute("SELECT 1 FROM reader_chat_turns").fetchone())
+
     def test_chatgpt_private_diagnostics(self):
         import chatgpt_mcp
         with self.assertLogs("chatgpt_mcp", level="WARNING") as log, self.assertRaises(ValueError) as error:
@@ -2917,6 +3095,14 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 await client.initialize()
                 tools = {t.name: t for t in (await client.list_tools()).tools}
                 self.assertEqual(set(tools), {"pdf_current", "pdf_add_note", "pdf_graph_batch"})
+                # A valid reply token grants no extra tool on this private adapter.
+                turn = self._chat_slot()
+                result = await client.call_tool("pdf_chat_reply", {"token": turn["token"], "answer": "Answer"})
+                self.assertTrue(result.isError)
+                self.assertNotIn(turn["token"], result.content[0].text)
+                self.assertEqual(self.store._dispatch_rpc("reader_chat", dict(turn, op="status"))["status"], "pending")
+                self.assertEqual(self.srv.pdf_chat_reply(turn["token"], "Full MCP answer"), {"ok": True})
+                self.assertEqual(self.store._dispatch_rpc("reader_chat", dict(turn, op="status"))["answer"], "Full MCP answer")
                 self.assertTrue(tools["pdf_current"].annotations.readOnlyHint)
                 self.assertFalse(tools["pdf_add_note"].annotations.readOnlyHint)
                 for args in ({}, {"task_id": "tk_legacy"}, {"task_id": task, "handoff_id": token},

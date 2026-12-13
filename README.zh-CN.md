@@ -30,13 +30,13 @@
 
 ## 为什么选择 PDF Reader
 
-许多 PDF AI 插件会在文档上强行叠加第二个聊天框，既遮挡页面、割裂宿主原本的模型切换和上下文能力，又容易把解答散落在临时对话里。**PDF Reader** 走另一条路：
+读到不懂的地方，可以在 PDF 上直接追问，也可以把解释保存在原文旁。两种方式都使用已有的宿主 Agent，不需要在阅读器里再配置一个模型。
 
-- **纯上下文供给，告别重复聊天框**：完整保留宿主原生提问框（Antigravity `Ask anything`、Claude Desktop、`dsh`）的模型切换、语音、`/` 命令、`@` 引用与中途停止能力；阅读器底部预留 `96px` 安全区，末页内容不被遮挡。
+- **边读边问**：点击 PDF 右下角的「对话」，可以在小窗里连续追问。收起后不影响阅读，收到回答再展开。宿主原有的对话框和模型切换功能照常可用。
 - **边界清晰的本地优先设计**：选文、框选截图和托盘收集在确认发送前完全留在本地，不会静默上传；所有高亮、批注和导图均存入本地笔记库，源 PDF 文件保持原样。
 - **面向长文与专业书籍的精读闭环**：双栏论文重排与页眉页脚去噪、印刷书页偏移映射、离线 KaTeX 数学公式渲染、macOS 原生 Vision 本地 OCR、按书隔离的知识导图与单书项目工作区，让阅读直接沉淀为可复用的知识。
 - **轻量易部署**：Node.js 端零第三方依赖（无需 `npm install`），Python 端由单一标准库 + PyMuPDF 存储内核统一驱动。
-- **支持AI原生批注**: 用户可以框选内容，进行提问，回答内容变成PDF的批注。
+- **提问并批注**：选中文字或框选图片后，Agent 的回答会作为阅读器批注保存在选区旁。源 PDF 不变；需要分享时，可另行导出带批注的 PDF 副本。
 ---
 
 ## 核心工作流
@@ -53,9 +53,12 @@
    - 回答只由宿主 Agent 生成。复制指令不等于发送，粘贴到已连接 PDF Reader MCP 的对话并发送后，Agent 才能处理。
    - 批注内容采用离线 **KaTeX 公式**（支持行内/块级公式、转义金额符以及裸 `align`/`cases`/`matrix` 等 LaTeX 环境）与完整 Markdown（横向滚动表格、引用块内公式、代码块、保留序号的有序列表）渲染，超长批注支持自动折叠与展开。
    - 仅在 Agent 报告开始生成后显示呼吸灯。
-2. **＋ 加入对话** —— 在底部采集托盘中跨页收集文字与最多 **8 张区域截图**，统一输入问题、核对勾选数量与目标会话后，点击**发送到对话**或**复制提问指令**。
+2. **＋ 加入对话** —— 在收集栏中跨页收集文字与最多 **8 张区域截图**，统一输入问题、核对勾选数量与目标会话后，点击**发送到对话**或**复制提问指令**。
    - 即使只勾一项，回答也只留在对话里，不会额外生成页边批注，也不会在未发送的宿主输入框中插入缩略图。
-   - 请勿转发指令：持有任务/交接引用且可访问 PDF Reader MCP 的会话最多在 24 小时内读取该次冻结快照；仅批注任务允许回写阅读器。
+   - 请勿转发指令：持有任务/交接引用且可访问 PDF Reader MCP 的会话最多在 24 小时内读取该次冻结快照；仅批注任务可以保存阅读器批注。
+   - **页内对话**（当前源码版）：选中文字后点「就地对话」，在选区旁提问，发送前可核对或移除选文。也可以从 PDF 右下角打开「对话」，默认只发送问题。需要引用本页时，点击「＋ 第 N 页文字」，核对最多 4,000 字的文字层节选。不会自动 OCR，也不附带整页截图、历史对话或笔记。
+   - 不限 Agent 品牌。请使用私有对话，并确保 MCP 服务连接的是当前阅读器的同一本地笔记库。宿主提供当前对话 ID 和 `sendMessage` 时可以直发；否则需要把指令粘贴到**同一个**已连接 MCP 的对话。拥有指令和 MCP 权限的人，可在 15 分钟内通过 `pdf_chat_reply` 回答一次。ChatGPT 私有连接器等不提供该工具的宿主只在聊天中显示回答，不会回传到页内对话框。请保持阅读器连接：连续 90 秒失联，回答权限即失效。「停止等待」不能撤回已发送的内容。
+   - [对话框](docs/reader-conversation.md)仅在内存中保留最近 20 轮。刷新、切换 PDF 版本或切换已连接的宿主对话会清空此窗口记录，不删除宿主历史。收集栏多材料提问仍在宿主原生对话中回答。
 
 ### 2. 专注阅读、四色批注、分屏写作与完整导出
 
@@ -101,7 +104,7 @@
 | **ChatGPT** | 本地阅读器，按勾选分享文字与截图 | 私有 OpenAI Secure MCP Tunnel（支持批注回写与建图复核） | [ChatGPT 连接指南](integrations/chatgpt/README.md) |
 
 > **发行包与源码版说明**
-> [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 中的 **v2.0.0** 预打包发行件（`.mcpb` / `.zip`）包含 **14 个 MCP 工具**，尚未包含多图托盘、宿主批注任务、SQLite 存储、离线 KaTeX、分屏笔记与知识导图；本文档介绍的**当前源码版**包含 **18 个 MCP 工具**。请确保阅读器与 MCP 服务来自同一版本；跨 SQLite 数据结构版本（见 [`server/pdf_db.py`](server/pdf_db.py) 中 `TARGET_SCHEMA_VERSION`）切换前，请先关闭阅读器并备份 `~/Documents/PDF Notes`（含隐藏的 `.pdfnotes/` 目录）。
+> [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 中的 **v2.0.0** 预打包发行件（`.mcpb` / `.zip`）包含 **14 个 MCP 工具**，尚未包含多图托盘、宿主批注任务、SQLite 存储、离线 KaTeX、分屏笔记与知识导图；本文档介绍的**当前源码版**通用服务器提供 **19 个 MCP 工具**，ChatGPT 私有连接器提供 **3 个**。请确保阅读器与 MCP 服务来自同一版本；跨 SQLite 数据结构版本（见 [`server/pdf_db.py`](server/pdf_db.py) 中 `TARGET_SCHEMA_VERSION`）切换前，请先关闭阅读器并备份 `~/Documents/PDF Notes`（含隐藏的 `.pdfnotes/` 目录）。
 
 **升级独立阅读器：** 先保存旧标签页的编辑，完成或取消其中的任务。升级后请通过新版 Agent 重新打开 PDF，不要沿用收藏的本地地址。旧进程仍在运行时，新版可能使用另一个端口，不会终止旧进程或删除笔记。未接入宿主时可运行 `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'`；源码版将命令开头替换为 `python3 server/mcp_server.py`。
 
@@ -164,7 +167,7 @@ bash bin/install.sh --target deepseek-harness
 
 ---
 
-## 18 个 MCP 工具一览（`pdf_reader_mcp`）
+## 19 个 MCP 工具一览（`pdf_reader_mcp`）
 
 | 工具名称 | 安全级别 | 核心用途 |
 | :--- | :--- | :--- |
@@ -182,6 +185,7 @@ bash bin/install.sh --target deepseek-harness
 | `pdf_add_note` | 写入（追加） | 新增文字高亮（`quote`）、区域截图批注（`bbox`）、页笔记，或完成已授权的 `source_task_id` 批注回写（最高 20,000 字）并生成待合并 Markdown 草稿。 |
 | `pdf_edit_note` | 破坏性 | 修改或永久删除插件笔记（PDF 原生 `pdf_*` 批注为只读，受保护不可删）。 |
 | `pdf_export_notes` | 破坏性（覆盖） | 导出待合并 Markdown 草稿或自定义路径 Markdown（自动重写图片相对路径）、在 Typora/Finder 打开，或另存单文件带批注 PDF 副本（严禁覆盖源 PDF）。 |
+| `pdf_chat_reply` | 写入（非破坏性） | 凭阅读器签发的单轮指令向页内对话框返回一次回答。不能读取选区、写入笔记或批注。 |
 | `pdf_graph_batch` | 写入（非破坏性） | 凭阅读器授权令牌分批建图，或为单张卡片推荐连线、评估自测。仅暂存建议，保存和进度变更须由读者确认。 |
 | `pdf_knowledge_read` | 只读 | 只读查询当前或指定 PDF 已保存的知识导图（概念、书外补充、掌握阶段、关系、孤立点与已钉依据）。 |
 | `pdf_memory_read` | 只读 | 只读查询单书项目记忆（`BOOK_BRIEF.md`、`STUDY_LOG.md`、`sessions/`）与实时插件进度，不创建或修改文件。 |
@@ -194,7 +198,7 @@ bash bin/install.sh --target deepseek-harness
 ```text
 plugin.json / manifest.json / package.json   多宿主清单（Antigravity、Claude Desktop .mcpb、dsh）
 bin/mcp-launcher.mjs & bin/install.sh        跨平台 Python/uv 自动探测启动器与统一安装脚本
-server/mcp_server.py & chatgpt_mcp.py        18 工具 FastMCP 服务端与 ChatGPT 私有隧道服务端
+server/mcp_server.py & chatgpt_mcp.py        通用 FastMCP 服务端（19 项）与 ChatGPT 私有连接器（3 项）
 server/pdf_store.py & pdf_db.py              纯标准库单一存储内核、SQLite 数据库、Markdown 合并与 stdio RPC
 server/pdf_layout.py & pdf_ocr_mac.py        双栏重排、BM25 检索、原生批注读取与 macOS Vision 本地 OCR
 server/pdf_export.py & pdf_appendix.py       单文件带批注 PDF 副本、可打印汇总附录与知识卡片排版

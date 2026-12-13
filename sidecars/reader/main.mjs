@@ -105,7 +105,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
@@ -743,6 +743,7 @@ api('/api/health', () => ({
   mode: IS_STANDALONE ? 'standalone' : 'sidecar',
   pid: process.pid,
   gateway_protocol: READER_PROTOCOL,
+  reader_chat: 1,
   version: APP_VERSION,
   channel: INSTALL_CHANNEL,
 }));
@@ -1448,6 +1449,9 @@ api('/api/tray/handoff', async (d) => {
   };
 });
 
+// Local answer return slot only. No question text, page data, or model traffic.
+api('/api/reader-chat', d => worker.call('reader_chat', d));
+
 // AI is performed by the connected agent, not this gateway. The host name
 // below is a display hint only; it is not proof that a chat can receive a task.
 function detectHostAgent() {
@@ -1751,7 +1755,7 @@ function startStandaloneServer() {
           res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
           return;
         }
-        const limit = u.pathname === '/api/knowledge/links' || u.pathname === '/api/knowledge/mastery'
+        const limit = u.pathname === '/api/reader-chat' || u.pathname === '/api/knowledge/links' || u.pathname === '/api/knowledge/mastery'
           ? 32 * 1024 : Math.min(requestBodyLimit(u.pathname),
           u.pathname === '/api/ai/annotate' ? 17 * 1024 * 1024 : Infinity);
         const chunks = [];

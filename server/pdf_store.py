@@ -688,6 +688,8 @@ def register_doc(value: str, touch: bool = True, *, expected_fp: str | None = No
                     old_items = pdf_db.load_items_ro(conn, doc["id"])
                     conn.execute("INSERT OR IGNORE INTO schema_meta(key, value) VALUES (?, ?)",
                                  (_notes_workspace_key(doc["id"]), _legacy_notes_workspace_edition(doc, old_items)))
+                    import pdf_chat
+                    pdf_chat.revoke_document(conn, doc["id"])
                     pdf_db._bump_tray_version_tx(conn, doc["id"])
                     pdf_db._bump_items_version_tx(conn, doc["id"], markdown_changed=False)
                     # Preserve legacy rows but quarantine unverified geometry on replacement.
@@ -884,6 +886,8 @@ def forget_doc(doc_id: str) -> bool:
             ).fetchone():
                 conn.execute("DELETE FROM graph_runs WHERE doc_id = ?", (did,))
             from pdf_mastery import invalidate_agent_pending
+            import pdf_chat
+            pdf_chat.revoke_document(conn, did)
             invalidate_agent_pending(conn, did)
             if conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_agent_turns'"
@@ -3915,6 +3919,10 @@ def _verified_book(doc):
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
 
+    if method == "reader_chat":
+        import pdf_chat
+        return pdf_chat.reader(p)
+
     if method in ("graph_run", "graph_batch"):
         import pdf_graph
         if method == "graph_batch":
@@ -4387,7 +4395,9 @@ def run_stdio_worker() -> int:
                 next_card_cleanup = time.monotonic() + 60
                 try:
                     import pdf_card_agent
+                    import pdf_chat
                     pdf_card_agent.cleanup_expired()
+                    pdf_chat.cleanup_expired()
                 except (OSError, sqlite3.Error):
                     # Expiry is enforced on every token use even if pruning fails.
                     pass
