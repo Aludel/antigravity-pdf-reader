@@ -1801,17 +1801,15 @@ function renderPageHighlights(n) {
     }
     const chip = el('div', `pr-task-anchor${anchor.stalled ? ' is-stalled' : ''}`);
     chip.dataset.agent = anchor.brandId;
-    chip.style.left = `clamp(4px, ${x * 100}%, max(4px, 100% - 284px))`;
-    chip.style.top = `min(calc(${(y + height) * 100}% + 5px), calc(100% - 32px))`;
+    chip.title = anchor.label || '';
+    chip.setAttribute('aria-label', anchor.label || '');
+    const ax = w > 0 ? Math.min(0.96, x + w) : x;
+    chip.style.left = `clamp(4px, calc(${ax * 100}% - 10px), calc(100% - 26px))`;
+    chip.style.top = `clamp(4px, calc(${y * 100}% - 10px), calc(100% - 26px))`;
     const beacon = window.__pdfReaderM1?.createAgentBeacon
-      ? window.__pdfReaderM1.createAgentBeacon(anchor.brandId, { breathing: !anchor.stalled, size: 17 })
+      ? window.__pdfReaderM1.createAgentBeacon(anchor.brandId, { breathing: !anchor.stalled, size: 20 })
       : el('span', anchor.stalled ? 'ai-status-dot' : 'ai-status-dot breathing');
-    const textWrap = el('span', 'pr-task-text');
-    if (anchor.brandName && anchor.brandId !== 'generic') {
-      textWrap.append(el('span', 'pr-task-agent', anchor.brandName), el('span', 'pr-task-sep', '·'));
-    }
-    textWrap.append(el('span', 'pr-task-label', anchor.label));
-    chip.append(beacon, textWrap);
+    chip.append(beacon);
     frag.append(chip);
   }
   for (const it of natives) {

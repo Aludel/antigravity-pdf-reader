@@ -333,6 +333,7 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.keyboard.press('Escape');
   await page.waitForSelector('#prompt-copy', { state: 'hidden' });
   await page.waitForSelector('.pr-task-anchor .agent-beacon.breathing svg');
+  assert.equal((await page.innerText('.pr-task-anchor')).trim(), '', 'On-page task beacon should render pure icon without text label');
   assert.ok(await page.locator('.pr-task-bbox').count() >= 1, 'Active AI task with bbox should show breathing target highlight');
   assert.equal(await page.locator('#ai-status-dot.agent-beacon.breathing svg').count(), 1, 'Top status pill should render matching agent SVG beacon');
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
