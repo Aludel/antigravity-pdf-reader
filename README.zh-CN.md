@@ -104,10 +104,12 @@
 
 ## 🚀 安装指南
 
+升级到数据库版本 3.4 前，请关闭旧版阅读器和 MCP 进程，备份整个笔记目录，包括隐藏的 .pdfnotes 文件夹。缺少版本指纹的旧托盘记录保留在数据库中，界面会隐藏这些记录，请从当前 PDF 重新选取。阅读器与带批注 PDF 导出会跳过已知属于其他版本的标记。导出也会跳过无法核实版本的旧批注并提示数量。直连批注每张 PNG 上限 12 MiB，合计上限 32 MiB。
+
 ### 通用前置依赖
 
 - **Node.js** >= 18（零第三方 npm 依赖，无需 `npm install`）
-- **Python 3**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
+- **Python 3.10+**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
   ```bash
   pip install -r requirements.txt
   ```

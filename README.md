@@ -79,10 +79,12 @@
 
 ## 🚀 Installation
 
+Before upgrading to schema 3.4, close older reader and MCP processes and back up the notes directory, including the hidden .pdfnotes folder. Older tray entries without an edition fingerprint stay in the database but are hidden. Select the material again from the current PDF. The reader and annotated PDF export omit marks known to belong to other editions. Export also skips and counts marks with no verifiable edition. Direct annotations accept up to 12 MiB per PNG and 32 MiB in total.
+
 ### Prerequisites (All Hosts)
 
 - **Node.js** >= 18 (zero `npm install` needed — uses built-in Node APIs only)
-- **Python 3** with `mcp` and `pymupdf` (or `uv` installed — the launcher auto-detects conda, Homebrew, system Python, or `uv run`):
+- **Python 3.10+** with `mcp` and `pymupdf` (or `uv` installed — the launcher auto-detects conda, Homebrew, system Python, or `uv run`):
   ```bash
   pip install -r requirements.txt
   ```
