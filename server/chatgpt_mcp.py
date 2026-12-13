@@ -1,5 +1,7 @@
 """Private ChatGPT connector. Run via Secure MCP Tunnel (stdio), never a public listener."""
 import json
+import logging
+import traceback
 import re
 import time
 from contextlib import contextmanager
@@ -22,7 +24,10 @@ def _private_errors():
     # Local errors can contain filesystem paths or task details.
     try:
         yield
-    except Exception:
+    except Exception as exc:
+        # No messages, local paths, argument values or source text on stderr.
+        frames = " > ".join(f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__))
+        logging.getLogger(__name__).warning("PDF connector %s at %s", type(exc).__name__, frames)
         raise ValueError("Request unavailable. Check the copied instruction, selection and expiry in PDF Reader.") from None
 
 

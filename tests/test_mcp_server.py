@@ -2209,14 +2209,27 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         with self.assertRaisesRegex(self.db.PdfError, "At most 8"):
             self.store.ai_task_create(doc_id, execution_mode="mcp", prompt="Too many")
 
+    def test_chatgpt_private_diagnostics(self):
+        import chatgpt_mcp
+        with self.assertLogs("chatgpt_mcp", level="WARNING") as log, self.assertRaises(ValueError) as error:
+            with chatgpt_mcp._private_errors():
+                raise OSError("/secret/book.pdf token")
+        self.assertRegex(log.output[0], r"OSError at .*test_chatgpt_private_diagnostics:")
+        self.assertNotIn("secret", log.output[0] + str(error.exception))
+
     def test_chatgpt_private_stdio(self):
+        import base64
+        import fitz
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
 
         doc = self.doc_a["id"]
+        pngs = []
         for i in range(3):
+            pix = fitz.Pixmap(fitz.csRGB, 1, 1, bytes([i, 0, 0]), False)
+            pngs.append(base64.b64encode(pix.tobytes("png")).decode())
             item = self.store.tray_add(doc, page=1, kind="area", bbox=[0.1*i, 0.1, 0.2, 0.2],
-                                       image_base64=self.TINY_PNG_B64)["item"]
+                                       image_base64=pngs[i])["item"]
             if i == 1:
                 self.store.tray_update(doc, item["id"], selected=False)
         token = self.store.tray_handoff(doc, prompt="Compare")["handoff_id"]
@@ -2243,6 +2256,7 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                     res = await client.call_tool("pdf_current", dict(args, handoff_id=token))
                     self.assertFalse(res.isError, res.content[0].text)
                     self.assertEqual([c.type for c in res.content], ["text"] + ["image"] * count)
+                    self.assertEqual([c.data for c in res.content[1:]], [pngs[0], pngs[2]][2-count:])
                     text = res.content[0].text
                     self.assertEqual(json.loads(text)["prompt"], "Compare")
                     self.assertEqual([x["bbox"][0] for x in json.loads(text)["capture_tray"]], [0, 0.2])
@@ -2252,7 +2266,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
                 note = await client.call_tool("pdf_current", {"task_id": task})
                 self.assertEqual(json.loads(note.content[0].text)["prompt"], "Explain")
                 for retry in (False, True):
-                    saved = await client.call_tool("pdf_add_note", {"source_task_id": task, "comment": "Answer"})
+                    saved = await client.call_tool("pdf_add_note", {"source_task_id": task, "comment": "Retry" if retry else "Answer"})
+                    self.assertEqual([n["comment"] for n in self.store.load_items(doc)], ["Answer"])
                     self.assertEqual(json.loads(saved.content[0].text), {"ok": True, "already_done": retry, "page": 1})
                 self.assertTrue((await client.call_tool("pdf_current", {"task_id": task})).isError)
 
@@ -2745,7 +2760,8 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertNotIn("Beta", first["pages"][0]["text"])
         a = dict(name="Alpha", page=1, quote="Alpha is a vector", origin="concept")
         b = dict(name="Beta", page=1, quote="Beta uses Alpha", origin="method")
-        second = batch(token, 0, dict(nodes=[a, b], edges=[]))
+        second = chatgpt_mcp.pdf_graph_batch(token, 0, dict(nodes=[a, b], edges=[]))
+        self.assertEqual(second["step"], 1)
         self.assertEqual(second["rejected"], 1)
         self.assertEqual(batch(token, 0, dict(nodes=[a, b], edges=[])), second)
         with self.assertRaisesRegex(self.db.PdfError, "already advanced"):
