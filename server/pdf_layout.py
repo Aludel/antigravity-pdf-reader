@@ -95,9 +95,11 @@ def open_fitz(path: str):
 # ---------------------------------------------------------------------------
 
 
-def compact_with_map(text: str) -> tuple[str, list[int]]:
+def _compact(text: str, offsets: list[int] | None = None) -> str:
+    """Use the same per-character NFKC rules with or without source offsets."""
+    if offsets is None and text.isascii():
+        return "".join(text.lower().replace("-", "").split())
     chars: list[str] = []
-    idx: list[int] = []
     for i, ch in enumerate(text):
         if ch.isspace() or ch in SKIP_CHARS:
             continue
@@ -105,12 +107,18 @@ def compact_with_map(text: str) -> tuple[str, list[int]]:
             if c.isspace() or c in SKIP_CHARS:
                 continue
             chars.append(c)
-            idx.append(i)
-    return "".join(chars), idx
+            if offsets is not None:
+                offsets.append(i)
+    return "".join(chars)
+
+
+def compact_with_map(text: str) -> tuple[str, list[int]]:
+    offsets: list[int] = []
+    return _compact(text, offsets), offsets
 
 
 def compact(text: str) -> str:
-    return compact_with_map(text)[0]
+    return _compact(text)
 
 
 def additional_ocr_text(native: str, ocr: str) -> str:
@@ -592,13 +600,19 @@ def _search_layer(text):
     if cached is not None:
         return cached
     counts = Counter(tokenize_bm25(text))
-    # Preserve per-character NFKC semantics. Only returned hits need source offsets.
-    normalized = "".join(text.lower().replace("-", "").split()) if text.isascii() else compact(text)
+    normalized = compact(text)
     layer = counts, normalized
-    size = sum(map(sys.getsizeof, (text, counts, normalized))) + sum(map(sys.getsizeof, counts))
-    size += len(counts) * sys.getsizeof(0)
+    # Counter's shallow size excludes both the distinct token strings and their frequencies.
+    size = sum(map(sys.getsizeof, (text, layer, counts, normalized)))
+    size += sum(map(sys.getsizeof, counts.keys())) + sum(map(sys.getsizeof, counts.values()))
     _search_cache.put(text, layer, size)
     return layer
+
+
+def _normalized_for_fallback(text: str) -> str:
+    # An evicted or oversized layer needs neither fresh BM25 counts nor an offset map.
+    cached = _search_cache.get(text)
+    return cached[1] if cached is not None else compact(text)
 
 
 def search_documents(
@@ -742,17 +756,19 @@ def search_documents(
         result["searched_docs"] = len(docs)
 
     if total_hits == 0:
-        words = [compact(w) for w in re.split(r"\s+", query.strip()) if compact(w)]
+        words = list(filter(None, map(compact, query.split())))
         if len(words) > 1:
             matched_pages: list[Any] = []
             for entry in corpus:
                 # Words may occur in either layer, but a word must not span layers.
-                layers = [compact(text) for text in entry["layers"]]
+                layers = [_normalized_for_fallback(text) for text in entry["layers"]]
                 if all(any(w in layer for layer in layers) for w in words):
                     matched_pages.append(
                         entry["page"] if len(docs) == 1 else {"doc_id": entry["doc"]["id"], "page": entry["page"]}
                     )
-            result["pages_with_all_words"] = matched_pages[:50]
+                    if len(matched_pages) == 50:
+                        break
+            result["pages_with_all_words"] = matched_pages
         result["hint"] = (
             "No matching text found; try shorter keywords, run pdf_ocr on scanned pages, "
             "or use pdf_page_image if searching inside figures/equations."

@@ -3402,6 +3402,43 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(change(6, "remove", id=bid)["edges"], [])
         self.assertEqual(len(change(0, "read")["nodes"]), 1)
 
+    def test_search_cache_charges_distinct_token_strings(self) -> None:
+        layout = self.srv.pdf_layout
+        text = " ".join(f"distinct{i}" for i in range(1024))
+        with patch.object(layout, "_search_cache", layout.ByteCache(1024 * 1024)) as cache:
+            layer = layout._search_layer(text)
+            counts, normalized = layer
+            minimum = sum(map(sys.getsizeof, (text, counts, normalized))) + sum(map(sys.getsizeof, counts.keys()))
+            self.assertGreaterEqual(cache.used, minimum)
+            self.assertIs(cache.get(text), layer)
+
+        # Large enough for the shallow containers and frequencies, not the keys.
+        with patch.object(layout, "_search_cache", layout.ByteCache(minimum - 1)) as cache:
+            self.assertEqual(layout._search_layer(text), layer)
+            self.assertIsNone(cache.get(text))
+            self.assertEqual(cache.used, 0)
+
+    def test_multiword_misses_skip_offsets_even_when_uncached(self) -> None:
+        layout = self.srv.pdf_layout
+        did = self.doc_a["id"]
+        native, ocr = "Ｇra\u00addient", "de\u2010scent"
+        self.store.save_ocr_pages(did, self.doc_a["fp"], "en-US", {1: {"text": ocr}})
+        for budget in (0, 65536):
+            with (
+                self.subTest(budget=budget),
+                patch.object(layout, "_search_cache", layout.ByteCache(budget)),
+                patch.object(self.srv, "page_texts_readonly", return_value=[native]),
+                patch.object(layout, "compact_with_map", side_effect=AssertionError("unexpected offset map")),
+                patch.object(layout, "compact", wraps=layout.compact) as normalize,
+            ):
+                for query in ("grad desc", "grad ntdes"):
+                    result = self.srv.pdf_search(query=query, doc=did)
+                    self.assertEqual(result["hits"], [])
+                    self.assertEqual(result["pages_with_all_words"], [1] if query == "grad desc" else [])
+                if budget:
+                    for text in (native, ocr):
+                        self.assertEqual(sum(call.args == (text,) for call in normalize.call_args_list), 1)
+
     def test_multiword_search_fallback_checks_each_layer(self) -> None:
         did = self.doc_a["id"]
         self.store.save_ocr_pages(did, self.doc_a["fp"], "en-US", {1: {"text": "descent"}})
