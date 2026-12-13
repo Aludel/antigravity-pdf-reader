@@ -417,6 +417,23 @@ mcp_server.pdf_add_note(comment='Result $y=2$', source_task_id=sys.argv[1])
   assert.match(await page.innerText('.kg-source'), /定义|Definition/);
   await page.click('.kg-lookup');
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
+  assert.equal(await page.locator('.kg-evidence-review').count(), 0);
+  const changedText = async route => {
+    if (route.request().postDataJSON().op !== 'pages') return route.continue();
+    const response = await route.fetch();
+    const json = await response.json();
+    json.pages[0].text = 'Unrelated replacement';
+    await route.fulfill({ response, json });
+  };
+  await page.route('**/api/book-index', changedText);
+  await page.click('.kg-refresh');
+  await page.waitForSelector('.kg-evidence-review');
+  assert.match(await page.innerText('.kg-evidence-review'), /Gradient descent/);
+  await page.unroute('**/api/book-index', changedText);
+  await page.click('.kg-refresh');
+  await page.waitForSelector('.kg-hit');
+  assert.equal(await page.locator('.kg-evidence-review').count(), 0);
+  assert.equal(await page.locator('.kg-pin').count(), 0);
   await page.evaluate(() => window.__pdfReaderBridge.goToPage(2));
   await page.waitForFunction(() => window.__pdfReaderBridge.page === 2);
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).click();

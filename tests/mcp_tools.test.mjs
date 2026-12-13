@@ -659,6 +659,29 @@ test('index joins native text and fresh OCR without losing evidence or mixing ra
   assert.equal(hits.results.at(-1).role, 'passing');
 });
 
+test('evidence review checks saved excerpts independently of ranking and keeps snapshots intact', async () => {
+  const { collectIndex } = await import('../sidecars/reader/modules/book-index.js');
+  const bbox = [0.2, 0.15, 0.5, 0.1];
+  const evidence = [
+    { page: 1, quote: 'Alpha example' },
+    { page: 1, quote: 'Alpha is defined as X', bbox },
+    { page: 1, quote: 'Alpha old' },
+    { page: 2, quote: 'Alpha elsewhere' },
+  ];
+  const original = structuredClone(evidence);
+  const block = { text: 'Alpha is defined as X', bbox: [0.4, 0.15, 0.5, 0.1] };
+  const read = () => collectIndex({ total: 2, indexed: 1 }, { name: 'Alpha', evidence },
+    async () => [{ page: 1, text: 'Alpha   example', ocr: { blocks: [block], text: block.text } }], () => true);
+  const report = await read();
+  assert.equal(report.results[0].quote, block.text);
+  assert.deepEqual(report.reviews.map(r => r.reason), ['position', 'missing', 'unindexed']);
+  block.bbox = [0.20001, 0.15, 0.5, 0.1];
+  assert.deepEqual((await read()).reviews.map(r => r.reason), ['missing', 'unindexed']);
+  block.text = 'No match';
+  assert.equal((await read()).reviews[0].reason, 'missing');
+  assert.deepEqual(evidence, original);
+});
+
 test('focus groups direct neighbors with one card per concept and preserves direction', async () => {
   const { neighborhood } = await import('../sidecars/reader/modules/knowledge.js');
   const groups = neighborhood([
