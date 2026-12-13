@@ -1489,7 +1489,9 @@ body.tray-open .toast { top: 66px; }
   }
 }
 
+.pr-hl-layer:has(.pr-task-anchor) { z-index: 5; }
 .pr-task-anchor {
+  pointer-events: auto;
   position: absolute;
   display: inline-flex;
   align-items: center;

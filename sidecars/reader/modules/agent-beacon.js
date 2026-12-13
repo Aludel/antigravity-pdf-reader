@@ -56,15 +56,12 @@ export function resolveAgentBrand(task = null, aiConfig = null) {
       aiConfig?.provider,
       aiConfig?.model,
       aiConfig?.recipient,
-      aiConfig?.hostAgent,
     ]
     : [
       task?.agent,
       task?.provider,
       task?.model,
       aiConfig?.hostAgent,
-      aiConfig?.provider,
-      aiConfig?.model,
     ];
   for (const token of candidates) {
     const id = matchBrandToken(token);

@@ -333,6 +333,9 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.keyboard.press('Escape');
   await page.waitForSelector('#prompt-copy', { state: 'hidden' });
   await page.waitForSelector('.pr-task-anchor .agent-beacon.breathing svg');
+  const taskAnchor = page.locator('.pr-task-anchor');
+  await taskAnchor.hover({ timeout: 5000 });
+  assert.ok(await taskAnchor.getAttribute('title'), 'Pending annotation should expose its status on hover');
   assert.equal((await page.innerText('.pr-task-anchor')).trim(), '', 'On-page task beacon should render pure icon without text label');
   assert.ok(await page.locator('.pr-task-bbox').count() >= 1, 'Active AI task with bbox should show breathing target highlight');
   assert.equal(await page.locator('#ai-status-dot.agent-beacon.breathing svg').count(), 1, 'Top status pill should render matching agent SVG beacon');
