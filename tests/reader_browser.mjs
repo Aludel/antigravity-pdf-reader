@@ -674,14 +674,70 @@ with pymupdf.open() as doc:
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
   await page.click('.kg-ai summary');
+  // Pause after a committed model batch, then resume without paying for it twice.
+  const batches = [];
+  let releaseGraph;
+  const firstGraph = new Promise(resolve => { releaseGraph = resolve; });
+  await page.route('**/api/ai/graph', async route => {
+    const response = await route.fetch();
+    batches.push((await response.json()).step);
+    if (batches.length === 1) releaseGraph(() => route.fulfill({ response }));
+    else await route.fulfill({ response });
+  });
+  await page.click('.kg-generate');
+  const release = await Promise.race([firstGraph, new Promise((_, reject) =>
+    setTimeout(() => reject(new Error('No AI graph batch')), 8000).unref())]);
+  await page.click('.kg-ai-pause');
+  await release();
+  await page.waitForSelector('.kg-progress');
   await page.click('.kg-generate');
   await page.waitForSelector('.kg-accept-graph');
+  assert.deepEqual(batches, [1, 2, 3]);
+  if (process.env.READER_GRAPH_SCREENSHOT) await page.screenshot({ path: process.env.READER_GRAPH_SCREENSHOT });
   assert.equal(await page.locator('.kg-ai label').count(), 2);
+  await page.locator('.kg-ai label input').first().uncheck();
+  assert.ok(await page.locator('.kg-ai label input').last().isDisabled());
+  assert.ok(await page.isDisabled('.kg-accept-graph'));
+  await page.locator('.kg-ai label input').first().check();
+  assert.match(await page.innerText('.kg-accept-graph'), /2/);
   assert.equal(await page.locator('.kg-node').count(), 4);
   await page.click('.kg-accept-graph');
   await page.locator('.kg-details h2').filter({ hasText: '向量' }).waitFor();
   assert.equal(await page.locator('.kg-node').count(), 5);
   assert.match(await page.innerText('.kg-connection'), /梯度/);
+  // Hand the reader's scoped token to the real Python tool in another process.
+  await page.click('.kg-scan');
+  await page.click('.kg-ai summary');
+  await page.click('.kg-host-copy');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.kg-host-copy:enabled');
+  assert.equal(await page.evaluate(() => window.copied.length), 0);
+  await page.click('.kg-host-copy');
+  await page.click('.kg-graph-ok');
+  await page.waitForSelector('.kg-progress');
+  const graphToken = await page.evaluate(() => window.copied.at(-1).match(/kg_[a-f0-9]{64}/)[0]);
+  execFileSync(python, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+token = sys.stdin.read()
+batch = pdf_graph_batch(token)
+for step in range(3):
+    assert batch['phase'] == 'extract' and batch['step'] == step, batch
+    nodes = [{"name": "迭代", "origin": "method", "page": 3, "quote": "负梯度方向更新参数"}] if step == 0 else []
+    batch = pdf_graph_batch(token, step, {"nodes": nodes, "edges": []})
+assert batch["phase"] == "done", batch
+`], { input: graphToken, env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
+  await page.reload();
+  await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
+  await initialize();
+  await page.click('.kg-ai summary');
+  await page.waitForSelector('.kg-accept-graph');
+  assert.equal(await page.locator('.kg-node').count(), 5);
+  assert.match(await page.innerText('.kg-ai'), /迭代/);
+  await page.click('.kg-accept-graph');
+  await page.locator('.kg-details h2').filter({ hasText: '迭代' }).waitFor();
+  assert.equal(await page.locator('.kg-node').count(), 6);
   assert.deepEqual(errors, []);
   console.log('Standalone browser acceptance passed');
 } finally {

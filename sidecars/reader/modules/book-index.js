@@ -270,7 +270,7 @@ export async function inspectBook({ doc, node, data, details, current, error, ed
     const { empty, failed, count } = report;
     results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
       + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
-    if (!node) results.append(graphPanel({ doc, state: cached, data, read, active: valid, change, el, button, config: M1State.aiConfig }));
+    if (!node) results.append(graphPanel({ doc, state: cached, data, active: valid, change, el, button, config: M1State.aiConfig }));
     function ocrButton(getPage) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();
