@@ -1,6 +1,7 @@
 # Antigravity PDF Reader v3 总体架构设计文档与分阶段路线图
 
-> 本文记录 V3 原始设计目标。当前实现与验收情况见[开发进度](PROGRESS.md)。
+> 本文以 v2.0.0（`2541966`）为设计基线，记录 V3 目标与后续契约修订。当前实现与验收情况见[开发进度](PROGRESS.md)。
+
 > 文档状态：架构定稿（Architecture Spec v3.0）
 > 基线版本：`v2.0.0`（以 origin/main 合并提交 2541966 为实现基线）
 > 适用范围：Google Antigravity Sidecar / Claude Desktop / DeepSeek Harness / Standalone Web Reader
@@ -131,7 +132,7 @@ flowchart TB
    - 将现有小浮窗 `#page-note` 升级为可拖拽 **50% / 50% 左右分屏面板**（分隔条支持 `35%–65%` 自由调节，窄屏 `<720px` 自动切为上下分屏），支持“当前页笔记”与“整书自由笔记（`My Notes`）”两个编辑页签，并附带整书完整 Markdown 只读预览。
 9. **Typora 深度协同 + 本地免费版双轨与无冲突所有权模型（需求 11）**：
    - 鉴于 Typora 为闭源商业软件、无法嵌入网页控件内部，且 `<书名>.md` 下半部分 `## Page N` 批注列表由插件自动覆盖生成，必须明确数据所有权以彻底避免双向覆盖冲突：
-     - **`My Notes` 自由笔记区（双向同步）**：`<!-- My Notes:start -->` 与 `<!-- My Notes:end -->` 之间的内容支持在插件右半屏（内置类 Typora 即时渲染 Markdown + KaTeX 编辑器）与外部 Typora 中任意双向编辑，通过 `mdSig` + 乐观锁 `base_my_notes_version` 检测外部更新。无法原子校验并替换已有文件时，保留外部文件并按书复用可合并草稿。
+     - **`My Notes` 自由笔记区（双向同步）**：`<!-- My Notes:start -->` 与 `<!-- My Notes:end -->` 之间的内容支持在插件右半屏（内置类 Typora 即时渲染 Markdown + KaTeX 编辑器）与外部 Typora 中任意双向编辑，通过包含全文 SHA-256 的 `mdSig` + 乐观锁 `base_my_notes_version` 检测外部更新。无法原子校验并替换已有文件时，保留外部文件并按书复用可合并草稿。
      - **结构化页笔记与批注（单向镜像）**：单页笔记（`kind: "note"`）、高亮与 AI 批注的单一事实源在 SQLite `annotations` 中；在插件内修改即时落库并单向刷新 `<书名>.md` 的 `## Page N` 区域，镜像发布遵循同一草稿与合并规则。
 10. **底层统一管理方案（需求 9）**：
     - `~/Documents/PDF Notes/.pdfnotes/knowledge.db` 作为单一事实源（SQLite WAL 模式），统一管理书目、目录、全文/OCR 索引、批注、知识图谱、学习进度与多图托盘；
@@ -276,8 +277,22 @@ CREATE UNIQUE INDEX idx_book_global_concept ON concepts(doc_id, global_id)
 
 CREATE TABLE review_events (
   event_id TEXT PRIMARY KEY NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('review', 'mention')),
   concept_id TEXT NOT NULL REFERENCES concepts(id),
   occurred_at TEXT NOT NULL
+);
+-- M2：每个批次包含完整、可恢复的候选集与确认回执。
+CREATE TABLE graph_batches (
+  batch_id TEXT PRIMARY KEY NOT NULL,
+  doc_id TEXT NOT NULL,
+  source_fp TEXT NOT NULL,
+  page_range_json TEXT NOT NULL,
+  candidates_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'confirmed')),
+  confirmation_hash TEXT,
+  outcome_json TEXT,
+  CHECK ((status = 'pending' AND confirmation_hash IS NULL AND outcome_json IS NULL)
+      OR (status = 'confirmed' AND confirmation_hash IS NOT NULL AND outcome_json IS NOT NULL))
 );
 -- M4：UTC 日历日作为首版复习周期。
 CREATE TABLE review_reminders (
@@ -368,7 +383,7 @@ CREATE VIRTUAL TABLE page_fts USING fts5(doc_id UNINDEXED, page UNINDEXED, text)
 
 | 阶段 | 工具总数 | 工具变更说明 | 静态安全注解 |
 | :--- | :--- | :--- | :--- |
-| **M1** | **14（不变）** | 不新增工具；增强 `pdf_current`（返回多图托盘与 有序 pending_ai_tasks，按 task_id 或 handoff_id 拉取相应快照）和 `pdf_add_note`（支持 `source_task_id` 闭环） | 完全维持既有 14 工具注解 |
+| **M1** | **14（不变）** | 不新增工具；增强 `pdf_current`（返回多图托盘与按 created_at、rowid 升序排列的 pending_ai_tasks，按 task_id 或 handoff_id 拉取相应快照）和 `pdf_add_note`（支持 `source_task_id` 闭环） | 完全维持既有 14 工具注解 |
 | **M2** | **16（+2）** | 新增 `pdf_knowledge_read`（查询图谱、星图状态、孤立点、书外补充）与 `pdf_knowledge_write`（写入/更新知识点、边、掌握度与补充卡） | `read`: `readOnly=True`; `write`: `readOnly=False, destructive=False` |
 | **M3** | **17（+1）** | 新增 `pdf_concept_lookup`（按知识点三层混合反查原文并按 `role` 过滤 `passing_mention`）；增强 `pdf_outline` 返回 AI 虚拟目录 | `lookup`: `readOnly=True, idempotent=True` |
 

@@ -1,6 +1,7 @@
 # Antigravity PDF Reader v3 · 第一阶段（M1）详细开发文档
 
-> 本文记录 V3 原始设计目标。当前实现与验收情况见[开发进度](PROGRESS.md)。
+> 本文以 v2.0.0（`2541966`）为设计基线，记录 V3 目标与后续契约修订。当前实现与验收情况见[开发进度](PROGRESS.md)。
+
 > 所属里程碑：**Stage 1 (M1) — 底座升级与核心阅读交互闭环**
 > 目标：在不破坏任何现有 v2 功能与 `TestMcpStaticSafety` 测试的前提下，完成 **SQLite 存储迁移、前端模块化拆分、顶部多截图勾选托盘、AI 呼吸灯与批注写入（兼容非 OCR 扫描件）、离线 KaTeX 公式双态编辑、以及半屏类 Typora 笔记面板**。
 
@@ -207,36 +208,36 @@ CREATE TABLE IF NOT EXISTS notes_drafts (
 | :--- | :--- | :--- | :--- |
 | `tray_list` | `{ doc }` | `{ items: TrayItem[], sig }` | 返回当前文档托盘内所有截图/选区 |
 | `tray_add` | `{ doc, page, kind, quote?, bbox?, image_base64? }` | `{ item, items, sig }` | 保存 PNG 到 `.pdfnotes/captures/tr_<id>.png` 并入队（默认 `selected=1`） |
-| `tray_update` | `{ doc, id, selected?, sort_order? }` | `{ item, sig }` | 切换单张图勾选状态或排序 |
-| `tray_remove` | `{ doc, id }` | `{ ok, sig }` | 从托盘移除指定项 |
-| `tray_clear` | `{ doc, only_selected?: false }` | `{ removed, sig }` | 清空托盘或仅清空已勾选项 |
-| `tray_handoff` | `{ doc, prompt, tray_ids }` | `{ handoff_id, task, expires_at }` | 创建 `target_mode='chat_handoff'` 不可变快照任务（24h 有效）供宿主 `pdf_current(handoff_id=...)` 拉取 |
+| `tray_update` | `{ doc, id, expected_sig, selected?, sort_order? }` | `{ item, sig }` | 切换单张图勾选状态或排序 |
+| `tray_remove` | `{ doc, id, expected_sig }` | `{ ok, sig }` | 从托盘移除指定项 |
+| `tray_clear` | `{ doc, expected_sig, only_selected?: false }` | `{ removed, sig }` | 清空托盘或仅清空已勾选项 |
+| `tray_handoff` | `{ doc, prompt, tray_ids, idempotency_key }` | `{ handoff_id, task, expires_at }` | 创建 `target_mode='chat_handoff'` 不可变快照任务（24h 有效）供宿主 `pdf_current(handoff_id=...)` 拉取 |
 | `ai_task_create` | `{ doc, execution_mode, target_mode, prompt, tray_ids, anchor_page, anchor_bbox?, anchor_quote? }` | `{ task }` | 保存提交快照；宿主任务初始 queued，直连任务初始 thinking |
 | `ai_task_update` | `{ id, owner_id, expected_status, stage }` | `{ task }` | 只推进运行阶段；终态经专用事务提交 |
 | `ai_task_list` | `{ doc, active_only?: true }` | `{ tasks }` | 供前端轮询或重连恢复呼吸灯状态 |
-| `notes_my_read` | `{ doc }` | `{ path, my_notes, full_md, draft_text, draft_version, my_notes_version, mtime_ms, md_sig }` | 读取 `<书名>.md` 中 `My Notes` 自由区内容与整书只读预览 |
+| `notes_my_read` | `{ doc }` | `{ path, my_notes, full_md, draft_text, draft_version, proposed_md, proposed_hash, my_notes_version, mtime_ms, md_sig }` | 读取 `<书名>.md` 中 `My Notes` 自由区内容与整书只读预览 |
 | `notes_my_write` | `{ doc, my_notes, base_my_notes_version, expected_draft_version }` | `{ ok, draft_version, my_notes_version, mtime_ms, md_sig, conflict?, external_my_notes?, draft_path? }` | **仅替换 `USER_START..USER_END` 区间**并重渲染下半部分自动批注；若当前自由区内容版本（原文 SHA-256）与编辑基线不匹配则返回 `conflict: true` 不覆盖 |
-| `notes_my_confirm` | `{ doc, expected_draft_version, expected_merged_md_hash }` | `{ ok, conflict?, draft_version }` | 核对原文件与预览合并内容的摘要，按草稿版本条件清除；任一不匹配即保留草稿。 |
+| `notes_my_confirm` | `{ doc, expected_draft_version, expected_merged_md_hash }` | `{ ok, conflict?, draft_version }` | expected_merged_md_hash 必须等于服务端为该书该草稿版本生成的 proposed_hash。持锁重算含草稿的预览摘要并核对磁盘全文摘要，三者相等才可继续，按草稿版本条件清除；任一不匹配即保留草稿。 |
 
 ### 3.2 `sidecars/reader/main.mjs` 新增路由（全面兼容 Sidecar 与 Standalone）
 
 1. **多图托盘 API**：`POST /api/tray/list`、`/api/tray/add`、`/api/tray/update`、`/api/tray/remove`、`/api/tray/clear`、`POST /api/tray/handoff`（调用 `tray_handoff` 固化聊天交接并返回 `handoff_id`）。
 2. **AI 批注异步执行与状态轮询（替代 SSE，100% 兼容 `sidecar_sdk`）**：
    - **`POST /api/ai/annotate`**：
-     - 请求体：`{ doc, prompt, tray_ids, anchor_page, anchor_bbox, anchor_quote, mode: "direct" | "mcp" }`。
+     - 请求体：`{ doc, prompt, tray_ids, anchor_page, anchor_bbox, anchor_quote, mode: "direct" | "mcp", recipient?, idempotency_key }`。直连必须先调用 `POST /api/ai/config`，向用户展示并确认接收方，将返回的 recipient 原样传回。配置变化时停止并重新确认。
      - **通道 A（用户选择显示服务名和截图数的直连按钮，且后端已配置密钥）**：
        - 立即在 SQLite 创建 `ai_tasks(status='thinking')` 并在 Node 内存 `activeAiJobs` Map 中启动后台流式请求（支持 Gemini / Claude / OpenAI 兼容端点，自动携带 `tray_ids` 对应的多张 base64 PNG 截图），**立刻返回** `{ ok: true, mode: "direct", task_id, status: "thinking" }`。
        - 后台流式消费时实时更新 `activeAiJobs.get(task_id)` 中的 `{ stage: "thinking" | "streaming" | "anchoring" | "done" | "error", partial_text, note, error }`；流结束后调用统一任务完成事务 落盘 `kind: "ai_note"`（原生 PDF 锚定 `quote/rects`，扫描件锚定 `bbox` + 截图）并同步更新 `<书名>.md`。
      - **通道 B（用户选择宿主 / MCP 模式）**：
        - 创建 `ai_tasks(status='queued', target_mode='pdf_annotation')` 并持久化 execution_mode=mcp，返回 `{ ok: true, mode: "mcp_queued", task_id, status: "queued", copy_hint }`；宿主 Agent 调用 `pdf_current()` 列出待办，再以 task_id 拉取快照，完成后调 `pdf_add_note(source_task_id=...)` 写回。
    - **`POST /api/ai/task-status`**：
-     - 请求体：`{ task_id }`。
+     - 请求体：`{ doc, task_id }`。
      - 先读取 SQLite 状态；仅运行中的任务可附带所属执行者的内存预览。
      - 返回 `{ ok: true, task_id, status, partial_text, note_id, note?, error? }`。前端在任务活跃期间每 **300ms** 轮询一次驱动呼吸灯与流式预览，进入 `done`/`error`/`cancelled` 后立即停止轮询。
-   - **`POST /api/ai/task-cancel`**：先以事务将活跃任务转为 cancelled，再通知所有者中止 AbortController；所有者在进度更新或续租时发现取消即停止。终态再次取消返回已提交结果。
+   - **`POST /api/ai/task-cancel`**：请求体 `{ doc, id }`。主线当前拒绝非所有者取消其他活跃网关的直连任务。跨网关取消是后续目标，要求网关校验文档归属及调用权限后，无需冒用所有者身份即可通过共享库事务将活跃任务转为 cancelled，再通知所有者中止 AbortController；所有者在进度更新或续租时发现取消即停止。终态再次取消返回已提交结果。
 3. **半屏笔记与 Typora 双向同步 (`POST /api/notes/my/*` + `/api/poll` 扩展)**：
    - `POST /api/notes/my/read` → 调 `notes_my_read`；`POST /api/notes/my/write` → 调 `notes_my_write`（同时校验原文和草稿版本）；POST /api/notes/my/confirm 调 notes_my_confirm。
-   - `/api/poll` 新增返回 `mdSig`（`<书名>.md` 的 `size:mtime_ms`）、`traySig` 与 `activeTasks`。
+   - `/api/poll` 新增返回 `mdSig`（`<书名>.md` 的 `size:mtime_ms:sha256，摘要覆盖全文，即使大小与时间相同也重新核对内容`）、`traySig` 与 `activeTasks`。
    - 当外部 Typora 保存 `<书名>.md` 导致 `mdSig` 变化时：若半屏 `My Notes` 编辑器无未保存脏改动，自动拉取 `notes_my_read` 无感刷新；若有未保存改动，弹出非阻塞提示条“Typora 已更新外部笔记：[查看差异并重载] / [保留当前编辑]”，绝不静默丢数据。
 4. **静态资源**：新增 `/vendor/katex/`（`katex.min.js`, `katex.min.css`, `fonts/*.woff2`）与 `/modules/*.js` 静态路由（按扩展名返回 text/javascript、text/css 或 font/woff2，并使用 NO_CACHE）。
 
@@ -244,7 +245,7 @@ CREATE TABLE IF NOT EXISTS notes_drafts (
 
 - **`pdf_current(include_capture=True, task_id="", handoff_id="")`**：
   - 保留原有全部字段（向后兼容）。
-  - 新增 `capture_tray` 数组（列出当前文档已勾选的托盘项：页码、书页码、`kind`、`quote`、`bbox`、`image_rel`）和 `tray_prompt`（用户在托盘输入框填写的疑惑）。省略 task_id 时同时返回跨文档 pending_ai_tasks（仅列出 target_mode=pdf_annotation、execution_mode=mcp 且 queued 的任务摘要，含 ID 和 doc_id，按 created_at、id 升序）。指定 task_id 时只返回该宿主任务的文档、问题、锚点与有序快照，未知 ID 或终态返回明确错误。
+  - 新增 `capture_tray` 数组（列出当前文档已勾选的托盘项：页码、书页码、`kind`、`quote`、`bbox`、`image_rel`）和 `tray_prompt`（用户在托盘输入框填写的疑惑）。省略 task_id 时同时返回跨文档 pending_ai_tasks（仅列出 target_mode=pdf_annotation、execution_mode=mcp 且 queued 的任务摘要，含 ID 和 doc_id，按 created_at、rowid 升序）。指定 task_id 时只返回该宿主任务的文档、问题、锚点与有序快照，未知 ID 或终态返回明确错误。
   - 普通调用在 `include_capture=True` 时，将所有**已勾选（`selected=1`）**的截图 PNG（上限 8 张，单张路径经白名单 `Path.resolve()` 校验）作为多个 `Image(data=..., format="png")` 一并返回。指定任务时从快照取图；include_capture=False 时仅返回元数据。提交时校验最多 8 张，超限提示调整选择。
 - **`pdf_add_note(...)`**：
   - 新增可选参数 `source_task_id: str = ""`：若传入，按任务快照定位文档和锚点，在同一事务内追加批注并将对应 `ai_tasks` 标记为 `done` 并写入 `result_note_id`，使阅读器前端的呼吸灯立即完成闭环并定位到新批注。
@@ -252,9 +253,13 @@ CREATE TABLE IF NOT EXISTS notes_drafts (
 
 ---
 
-聊天交接复用 ai_tasks，target_mode=chat_handoff、execution_mode=mcp，handoff_id 为该行 ID，创建后保留 24 小时。pdf_current 的 handoff_id 与 task_id 互斥，并分别校验类型。交接读取可重复，始终返回提交时的内容；过期或撤销返回明确错误。写入 worker 释放过期交接的截图引用；只读拉取不更新状态。普通无 ID 调用仍展示当前阅读上下文。
+托盘修改、删除、清空必须携带最近一次读取的 sig 作为 expected_sig。写事务内先比对，缺失或不符时拒绝修改并提示刷新。
 
-两条批注通道在提交时冻结文档、source_fp、问题、有序截图引用与锚点。任务持有截图资产至终态；清空托盘、切书或重新勾选不改变快照。宿主拉取待办时按 task_id 返回对应快照。完成事务校验任务状态，已完成返回原批注 ID，已取消拒绝回写。首次完成时，在同一写事务内比较任务 source_fp 与已登记文档当前指纹。换版时保留 result_text，将任务置为 error 并返回 document_changed，不创建批注；界面显示答案，供用户在新版重新选择锚点后显式创建新批注。取消与完成以首个提交的终态为准。直连网关以进程实例 ID 持有数据库租约，执行中定期续租；以数据库时钟判定过期。只有条件更新确认仍为活跃且租约已过期，才将任务置为 error；过期任务显示已中断并允许显式重试。直连完成事务必须校验所有者和有效租约。密钥只在后端读取；发布时更新 PRIVACY.md，列明接收方和发送内容。
+交接幂等设计目标：客户端每次提交生成随机 idempotency_key，超时重试沿用同一键。服务端在创建快照的事务中唯一约束书目与键摘要，记录请求摘要。用数据库外的持久密钥对书目和随机键进行 HMAC-SHA256 生成交接令牌，重试可重建同一令牌。相同请求返回原交接和原过期时间，参数冲突、撤销或过期均拒绝重建。保留已用键摘要，宿主按交接去重投递。
+
+聊天交接复用 ai_tasks，target_mode=chat_handoff、execution_mode=mcp，handoff_id 是独立高熵令牌，数据库仅存其 SHA-256 摘要作为查找键，读取时对输入令牌求摘要再匹配，禁止用存储键直接提取快照，创建后保留 24 小时。pdf_current 的 handoff_id 与 task_id 互斥，并分别校验类型。交接读取可重复，始终返回提交时的内容；过期或撤销返回明确错误。写入 worker 释放过期交接的截图引用；只读拉取不更新状态。普通无 ID 调用仍展示当前阅读上下文。
+
+两条批注通道在提交时冻结文档、source_fp、问题、有序截图引用与锚点。任务持有截图资产至终态；清空托盘、切书或重新勾选不改变快照。宿主拉取待办时按 task_id 返回对应快照。完成事务校验任务状态，已完成返回原批注 ID，已取消拒绝回写。目标约束：PDF 登记、换版与完成操作共用按规范路径的跨进程锁，从读取实际文件指纹前持有到数据库提交后。在同一写事务内核对任务 source_fp、登记指纹和实际指纹。外部程序可以绕过应用锁，因此批注必须绑定不可变的文档版本，读取和导出时也按实际指纹过滤，禁止按路径迁移到新版。无法确认版本时仅保留答案。换版时保留 result_text，将任务置为 error 并返回 document_changed，不创建批注；界面显示答案，供用户在新版重新选择锚点后显式创建新批注。取消与完成以首个提交的终态为准。直连网关以进程实例 ID 持有数据库租约，执行中定期续租；以数据库时钟判定过期。只有条件更新确认仍为活跃且租约已过期，才将任务置为 error；过期任务显示已中断并允许显式重试。直连完成事务必须校验所有者和有效租约。密钥只在后端读取；发布时更新 PRIVACY.md，列明接收方和发送内容。
 
 所有 Markdown 写入共用按书串行的合并流程，兼容 v2 带说明文字的起始标记。保存前重读，只有自动区变化时合并最新批注；自由区双方都有修改时保留外部正文与本地草稿。只有能原子校验并替换目标版本的平台才自动覆盖已有文件。普通文件系统默认保留原路径，按 doc_id 复用一份持久工作草稿（首次排他创建，后续按草稿版本原子更新；陈旧编辑请求返回版本冲突并保留客户端编辑内容），并在 UI 返回 conflict、draft_path 与合并入口。重开时恢复草稿和编辑基线。用户点击“合并到原文件”后展示最新原文与草稿差异；支持原子版本校验时确认后发布，普通文件系统在外部编辑器中由用户合并保存。重新读取原文件确认与合并结果一致后才清除对应版本草稿。此规则同样适用于自动保存及批注触发的 Markdown 重建；SQLite 批注提交成功与镜像待合并分别显示。
 
@@ -293,7 +298,7 @@ sidecars/reader/
 **精确加载流程（零构建器、双模一致）**：
 1. 在 `loader.js` 中按严格无环依赖顺序（拓扑序）声明模块清单：
    `['bus.js', 'state.js', 'api.js', 'md-math.js', 'viewer.js', 'annotations.js', 'tray.js', 'ai-annot.js', 'notes-split.js', 'drawer.js', 'main.js']`。
-2. 沿用 loader.js 的 get()，Sidecar 使用 window.sidecar.fetch，Standalone 使用 window.fetch，按版本参数 并发拉取全部模块源码，同时拉取 `pdf.min.mjs`、`pdf_viewer.mjs`、`pdf.worker.min.mjs` 与 `katex.min.js`（挂载到 `globalThis.katex`）。
+2. 沿用 loader.js 的 get()，两种模式统一使用 window.sidecar.fetch，Standalone 由 /preload.js 注入认证令牌，缺失时停止加载并报错，按版本参数 并发拉取全部模块源码，同时拉取 `pdf.min.mjs`、`pdf_viewer.mjs`、`pdf.worker.min.mjs` 与 `katex.min.js`（挂载到 `globalThis.katex`）。
 3. 按拓扑顺序逐个重写模块源码中的相对导入语句：
    - 正则匹配 `/(from\s+['"])\.\/([A-Za-z0-9_-]+\.js)(['"])/g` 与 `/(import\s+['"])\.\/([A-Za-z0-9_-]+\.js)(['"])/g`，将 `./xxx.js` 替换为已生成的 `blobMap.get('xxx.js')`。
    - 为重写后的源码生成 `URL.createObjectURL(new Blob([rewritten], { type: 'text/javascript' }))` 并存入 `blobMap`。
@@ -377,7 +382,7 @@ sidecars/reader/
 | 两个宿主任务 | 不同书各提交一项，再清空托盘并切书 | 按返回顺序取得两个 ID，分别拉取时只收到原书截图 |
 | 首迁切换 | 用 v2 register_doc 生成书目并保持旧宿主打开，再请求迁移 | 旧写入者退出前不切换，退出前最后保存的笔记可见；缺失 updated_at 的书目按约定回填 |
 | 双标签草稿 | 两页读取同一版本后先后保存；合并预览后另一页继续编辑 | 陈旧保存返回冲突，陈旧确认不能清除新草稿 |
-| 双网关 | A 执行时 B 取消或重启 | 重启 B 不影响 A 的有效租约；取消先提交则 A 的迟到结果无法追加批注，两个界面均看到相同终态 |
+| 双网关 | A 执行时 B 取消或重启 | 目标验收（跨网关取消尚未实现）。重启 B 不影响 A 的有效租约；取消先提交则 A 的迟到结果无法追加批注，两个界面均看到相同终态 |
 | 跨书同 ID | 两本 v2 书各含相同批注 ID，升级后编辑 | 两条均保留；省略 doc 返回候选，指定书目仅更新该书 |
 | 连续保存 | 连续十次自动保存后重开并合并 | 同书一份工作草稿、恢复最终编辑，发布后才显示原文件已同步 |
 | 外部编辑竞争 | 在读完外部版本、准备发布草稿时让 Typora 保存另一版本 | 逐字核对原路径上的外部正文和返回的草稿内容，重启后仍可读取两份 |
