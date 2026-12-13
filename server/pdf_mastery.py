@@ -20,6 +20,7 @@ ANSWER_LIMIT = 1200
 SOURCE_LIMIT = 300
 RUBRIC_VERSION = 2
 PENDING_SECONDS = 75
+AGENT_SECONDS = 15 * 60
 REVIEW_DELAY_SECONDS = 86400
 ATTEMPT_RE = re.compile(r"ma_[0-9a-f]{32}")
 CRITERIA = ("core", "application")
@@ -110,11 +111,45 @@ def _same_answer(event, answer):
     return actual == exact if exact else _hash(_canon(answer)) == event["answer_hash"]
 
 
+def _retire_agent_attempt(conn, doc_id, aid, now):
+    import pdf_card_agent
+    conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+        WHERE doc_id=? AND id=? AND destination='agent' AND status='pending'""", (now, doc_id, aid))
+    pdf_card_agent.revoke_mastery(conn, doc_id, aid)
+
+
+def invalidate_agent_pending(conn, doc_id, fp=None, now=None):
+    """A graph change or removal makes earlier card snapshots unusable."""
+    if not _has_events(conn):
+        return
+    now = int(time.time()) if now is None else now
+    rows = conn.execute("""SELECT id FROM mastery_assessments
+        WHERE doc_id=? AND (? IS NULL OR fp=?) AND destination='agent' AND status='pending'""",
+                        (doc_id, fp, fp)).fetchall()
+    for row in rows:
+        _retire_agent_attempt(conn, doc_id, row["id"], now)
+
+
 def purge_card_assessments(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str) -> None:
     """Drop this edition's card history in the caller's card-removal transaction."""
     if _has_events(conn):
         conn.execute("DELETE FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?",
                      (doc_id, fp, node_id))
+
+
+def invalidate_progress(conn: sqlite3.Connection, doc_id: str, fp: str, node_id: str, rolled_back: int) -> None:
+    """Retire reverted progress without deleting history or spending more allowance."""
+    if not _has_events(conn):
+        return
+    scope = (doc_id, fp, node_id)
+    now = int(time.time())
+    # A reviewed -> learned rollback retains the original valid learned
+    # assessment. A learned -> unread rollback also clears that eligibility.
+    conn.execute("""UPDATE mastery_assessments SET undone_at=?
+        WHERE doc_id=? AND fp=? AND node_id=? AND undone_at IS NULL AND applied_stage>=?""",
+                 (now, *scope, rolled_back))
+    conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+        WHERE doc_id=? AND fp=? AND node_id=? AND destination<>'agent' AND status='pending'""", (now, *scope))
 
 
 def _scope(doc, node_id):
@@ -186,6 +221,40 @@ def _context(conn, scope):
     return node, {"mode": mode, "name": node["name"], "sources": sources, "context": stamp}
 
 
+def _live_agent_attempt(conn, scope, event, cfg, context, now):
+    import pdf_card_agent
+    return (cfg["enabled"] and event["generation"] == cfg["generation"]
+            and event["context_hash"] == context["context"]
+            and pdf_card_agent.has_pending_answer(conn, scope, event["id"], now))
+
+
+def _busy_assessment(conn, verify, now):
+    """Release the shared pending slot if no valid request can use it."""
+    rows = conn.execute("""SELECT * FROM mastery_assessments WHERE status='pending'
+        AND created_at + (CASE WHEN destination='agent' THEN ? ELSE ? END)>?""",
+                        (AGENT_SECONDS, PENDING_SECONDS, now)).fetchall()
+    busy = False
+    for event in rows:
+        if event["destination"] != "agent":
+            busy = True  # An older worker may still be finishing a provider request.
+            continue
+        scope = event["doc_id"], event["fp"], event["node_id"]
+        doc = conn.execute("SELECT id,fp,path FROM documents WHERE id=? AND fp=?", scope[:2]).fetchone()
+        live = False
+        if doc:
+            try:
+                cfg = _settings(conn, scope[0])
+                _, context = _context(conn, scope)
+                live = _live_agent_attempt(conn, scope, event, cfg, context, now) and verify(doc)
+            except (PdfError, OSError):
+                pass
+        if live:
+            busy = True
+        else:
+            _retire_agent_attempt(conn, scope[0], event["id"], now)
+    return busy
+
+
 def _question(name, mode, lang):
     if lang == "zh":
         if mode == "learn":
@@ -200,7 +269,8 @@ def _public(row, now):
     if not row:
         return None
     status = row["status"]
-    if status == "pending" and row["created_at"] + PENDING_SECONDS <= now:
+    timeout = AGENT_SECONDS if row["destination"] == "agent" else PENDING_SECONDS
+    if status == "pending" and row["created_at"] + timeout <= now:
         status = "unknown"
     return {"id": row["id"], "status": status, "created_at": row["created_at"],
             "result": json.loads(row["result"]) if row["result"] else None,
@@ -340,6 +410,7 @@ def _advance(conn, scope, node, event, now):
             return False
     conn.execute("UPDATE knowledge_nodes SET stage=? WHERE doc_id=? AND fp=? AND id=?", (target, *scope))
     conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope[:2])
+    invalidate_agent_pending(conn, *scope[:2], now=now)
     conn.execute("UPDATE mastery_assessments SET applied_stage=?,applied_at=? WHERE id=?", (target, now, event["id"]))
     return True
 
@@ -356,6 +427,7 @@ def _undo(conn, scope, node, event, now):
     conn.execute("UPDATE knowledge_nodes SET stage=? WHERE doc_id=? AND fp=? AND id=?",
                  (event["stage"], *scope))
     conn.execute("UPDATE knowledge_graphs SET revision=revision+1 WHERE doc_id=? AND fp=?", scope[:2])
+    invalidate_agent_pending(conn, *scope[:2], now=now)
     conn.execute("UPDATE mastery_assessments SET undone_at=? WHERE id=?", (now, event["id"]))
 
 
@@ -371,6 +443,9 @@ def _status(conn, doc, data, now):
             """SELECT * FROM mastery_assessments WHERE doc_id=? AND fp=? AND node_id=?
             ORDER BY created_at DESC,rowid DESC LIMIT 1""", scope).fetchone())
         latest = _public(row, now)
+        if (latest and latest["status"] == "pending" and row["destination"] == "agent"
+                and not _live_agent_attempt(conn, scope, row, cfg, context, now)):
+            latest["status"] = "stale"
         if latest and latest["result"] and row["status"] == "done" and row["applied_at"] is None:
             latest["can_apply"] = bool(cfg["enabled"] and row["context_hash"] == context["context"]
                 and row["generation"] == cfg["generation"] and latest["result"]["verdict"] == "strong"
@@ -389,7 +464,7 @@ def _status(conn, doc, data, now):
 
 
 def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int | None = None) -> dict:
-    """Only the private reader gateway can call start and finish."""
+    """The reader alone can authorize an Agent handoff or change progress."""
     now = int(time.time()) if now is None else now
     op = data.get("op", "read")
     conn.execute("BEGIN" if op == "read" else "BEGIN IMMEDIATE")
@@ -406,11 +481,33 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 config = {"enabled": enabled, "auto_mark": auto_mark, "generation": cfg["generation"] + 1}
                 conn.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES (?,?)",
                              ("knowledge-mastery:" + doc["id"], json.dumps(config)))
-        elif op == "start":
+                if _has_events(conn):
+                    conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=?
+                        WHERE doc_id=? AND destination='agent' AND status='pending'""", (now, doc["id"]))
+                import pdf_card_agent
+                pdf_card_agent.revoke_mastery(conn, doc["id"])
+        elif op == "cancel":
+            if not _has_events(conn):
+                raise PdfError("No assessment is available.")
+            event = _get(conn, scope, data.get("attempt"))
+            if not event or event["destination"] != "agent":
+                raise PdfError("No Agent assessment is available.")
+            # The Agent may have staged a result while the previous pending
+            # snapshot still showed Cancel. Retire that result too, but never
+            # undo progress that the reader has already confirmed.
+            conn.execute("""UPDATE mastery_assessments SET status='stale',finished_at=coalesce(finished_at,?)
+                WHERE id=? AND applied_at IS NULL AND status IN ('pending','done')""", (now, event["id"]))
+            import pdf_card_agent
+            pdf_card_agent.revoke_mastery(conn, doc["id"], event["id"])
+        elif op in ("start", "handoff"):
             if not cfg["enabled"]:
                 raise PdfError("AI assessment is off for this book.")
             node, context = _context(conn, scope)
             aid, answer, destination = (data.get(k) for k in ("attempt", "answer", "destination"))
+            if op == "handoff":
+                if type(data.get("generation")) is not int or data["generation"] != cfg["generation"]:
+                    raise PdfError("Self-check settings changed. Review the task again.")
+                destination = "agent"
             if (not isinstance(aid, str) or not ATTEMPT_RE.fullmatch(aid) or not isinstance(answer, str)
                     or not 1 <= len(answer.strip()) <= ANSWER_LIMIT or data.get("own_answer") is not True
                     or not isinstance(destination, str) or not 1 <= len(destination) <= 500):
@@ -442,8 +539,7 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 return {**_status(conn, doc, {**data, "attempt": cached["id"]}, now), "send": False}
             if practice and data.get("practice") is not True:
                 raise PdfError("This cannot count as a review yet. Confirm a practice attempt or wait for the review window.")
-            if conn.execute("SELECT 1 FROM mastery_assessments WHERE status='pending' AND created_at>? LIMIT 1",
-                            (now - PENDING_SECONDS,)).fetchone():
+            if _busy_assessment(conn, verify, now):
                 raise PdfError("An AI assessment is already in progress. Wait for it to finish.")
             if not verify(doc):
                 raise PdfError("PDF changed. Review the assessment again.")
@@ -452,7 +548,13 @@ def request(conn: sqlite3.Connection, doc: dict, data: dict, *, verify, now: int
                 (id,doc_id,fp,node_id,context_hash,answer_hash,answer_exact_hash,destination,stage,mentions,generation,auto_mark,status,created_at)
                 VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)""",
                          (aid, *scope, context["context"], answer_hash, exact_hash, destination, node["stage"], node["mentions"],
-                          cfg["generation"], cfg["auto_mark"], now))
+                          cfg["generation"], False if op == "handoff" else cfg["auto_mark"], now))
+            if op == "handoff":
+                import pdf_card_agent
+
+                fields = {"lang": "zh" if data.get("lang") == "zh" else "en",
+                          "generation": cfg["generation"], "context": context["context"]}
+                return pdf_card_agent.issue(conn, scope, "mastery", fields, aid, now, answer=answer.strip())
             return {"ok": True, "send": True, "packet": {
                 "question": _question(context["name"], context["mode"], data.get("lang")),
                 "sources": context["sources"], "answer": answer.strip(), "mode": context["mode"],

@@ -1,4 +1,4 @@
-// End-to-end mastery acceptance with a synthetic PDF and loopback provider.
+// End-to-end Agent handoff and review with a synthetic PDF and a provider trap.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,19 +15,9 @@ const source = 'Gradient descent follows the negative gradient; use a suitable s
 const answer = 'Move against the slope to lower the objective. Use a small enough step to avoid overshooting.';
 const py = process.env.PDF_READER_PYTHON || 'python3';
 const requests = [];
-const provider = createServer(async (req, res) => {
-  let raw = '';
-  for await (const b of req) raw += b;
-  const received = JSON.parse(raw);
-  requests.push({ path: req.url, ...received });
-  const result = {
-    core: { status: 'covered', source_id: 'source_1', source_quote: 'follows the negative gradient',
-      answer_quote: 'Move against the slope' },
-    application: { status: 'covered', source_id: 'source_1', source_quote: 'use a suitable step size',
-      answer_quote: 'Use a small enough step' },
-  };
-  res.writeHead(200, { 'Content-Type': 'application/json' });
-  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
+const provider = createServer((req, res) => {
+  requests.push(req.url);
+  res.writeHead(422).end();
 });
 let gateway, browser;
 try {
@@ -50,7 +40,8 @@ try {
   const [output] = await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10000) });
   const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage({ viewport: { width: 1180, height: 850 } });
+  const page = await browser.newPage({ viewport: { width: 1180, height: 850 },
+    permissions: ['clipboard-read', 'clipboard-write'] });
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on('pageerror', err => errors.push(err.message));
@@ -70,6 +61,16 @@ try {
       name: 'Gradient descent', origin: 'method', quote: source });
     return { doc: params, node: added.selected };
   }, source);
+  await page.evaluate(async () => {
+    await navigator.clipboard.writeText('previous clipboard content');
+    window.readTestClipboard = navigator.clipboard.readText.bind(navigator.clipboard);
+    window.copied = [];
+    window.denyClipboard = false;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => {
+      if (window.denyClipboard) throw new Error('Clipboard API unavailable');
+      window.copied.push(text);
+    } } });
+  });
   await page.click('#btn-knowledge');
   await page.locator('.kg-node').filter({ hasText: 'Gradient descent' }).click();
   assert.equal(requests.length, 0, 'opening a card never triggers mastery requests');
@@ -82,54 +83,126 @@ try {
   assert.equal(requests.length, 0);
   await enabled.check();
   await page.locator('.kg-mastery-destination').waitFor();
-  assert.match(await page.locator('.kg-mastery-destination').innerText(), /mastery-test\/v1\/chat\/completions/);
+  assert.match(await page.locator('.kg-mastery-destination').innerText(), /15/);
   assert.match(await page.locator('.kg-mastery-source').innerText(), /negative gradient/);
-  assert.equal(await page.locator('.kg-mastery-auto').isChecked(), false);
-  assert.equal(requests.length, 0);
+  assert.equal(await page.locator('.kg-mastery-auto,.kg-mastery-submit').count(), 0);
   await page.fill('.kg-mastery-answer', answer);
-  assert.equal(await page.locator('.kg-mastery-submit').isDisabled(), true);
-  const declined = await page.evaluate(async ({ doc, node }) => {
-    const body = { ...doc, node_id: node, endpoint_id: 'unreviewed', answer: 'Synthetic only' };
-    return window.sidecar.fetch('/api/ai/knowledge-mastery', { method: 'POST', body: JSON.stringify(body) })
-      .then(r => r.json());
-  }, { doc, node });
-  assert.equal(declined.ok, false);
-  assert.equal(requests.length, 0);
+  assert.equal(await page.locator('.kg-mastery-copy').isDisabled(), true);
+  // Losing the reply after local authorization must not cause an automatic
+  // send or a second submission. A delayed reply must not outlive opt-out.
+  for (const [fault, remaining] of [['lost', 4], ['opt-out', 3]]) {
+    const intervene = async route => {
+      if (route.request().postDataJSON().op !== 'handoff') return route.continue();
+      const granted = await route.fetch();
+      assert.ok((await granted.json()).token);
+      if (fault === 'lost') return route.abort();
+      await page.evaluate(async ({ doc, node }) => {
+        for (const enabled of [false, true]) {
+          const res = await window.sidecar.fetch('/api/knowledge/mastery', { method: 'POST',
+            body: JSON.stringify({ ...doc, node_id: node, op: 'settings', enabled }) });
+          if (!(await res.json()).ok) throw new Error('Unable to change self-check settings');
+        }
+      }, { doc, node });
+      await route.fulfill({ response: granted });
+    };
+    await page.route('**/api/knowledge/mastery', intervene);
+    await page.locator('.kg-mastery-own').check();
+    await page.click('.kg-mastery-copy');
+    await page.locator('.kg-mastery-budget').filter({ hasText: remaining + '/5' }).waitFor();
+    await page.waitForSelector('.kg-mastery-error');
+    assert.equal(await page.locator('.kg-mastery-own').isChecked(), false);
+    assert.equal(await page.evaluate(() => window.copied.length), 0);
+    await page.unroute('**/api/knowledge/mastery', intervene);
+  }
+  // The final read can also be stale in transit. A second reader revokes the
+  // request after the server produced its pending snapshot, before delivery.
+  const lateOptOut = async route => {
+    const body = route.request().postDataJSON();
+    if (body.op !== 'read' || !body.attempt) return route.continue();
+    const pending = await route.fetch();
+    assert.equal((await pending.json()).assessment.status, 'pending');
+    await page.evaluate(async ({ doc, node }) => {
+      for (const enabled of [false, true]) {
+        const response = await window.sidecar.fetch('/api/knowledge/mastery', { method: 'POST',
+          body: JSON.stringify({ ...doc, node_id: node, op: 'settings', enabled }) });
+        if (!(await response.json()).ok) throw new Error('Unable to revoke a pending authorization');
+      }
+    }, { doc, node });
+    await route.fulfill({ response: pending });
+  };
+  await page.route('**/api/knowledge/mastery', lateOptOut);
   await page.locator('.kg-mastery-own').check();
-  await page.click('.kg-mastery-submit');
-  await page.locator('.kg-mastery-apply').waitFor();
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].path, '/mastery-test/v1/chat/completions');
-  const prompt = requests[0].messages[0].content[0].text;
-  assert.match(prompt, /^PDF_MASTERY:/);
-  const packet = JSON.parse(prompt.split('\n').at(-1));
-  assert.deepEqual(Object.keys(packet).sort(), ['answer', 'mode', 'question', 'sources']);
-  assert.equal(packet.answer, answer);
-  assert.deepEqual(packet.sources, [{ id: 'source_1', page: 1, text: source }]);
-  assert.ok(!prompt.includes(root));
-  assert.match(await page.locator('.kg-stage-meta').innerText(), /Unstudied|未学/);
+  await page.click('.kg-mastery-copy');
+  await page.waitForSelector('.kg-mastery-check');
+  await page.unroute('**/api/knowledge/mastery', lateOptOut);
+  const [revokedHandoff] = await page.evaluate(() => window.copied.splice(0));
+  assert.ok(!revokedHandoff.includes(answer));
+  const env = { ...process.env, PDF_READER_NOTES_DIR: join(root, 'notes'), PDF_READER_RUN_DIR: join(root, 'run') };
+  execFileSync(py, ['-c', `
+import sys
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+from pdf_db import PdfError
+try:
+    pdf_graph_batch(sys.stdin.read())
+except PdfError:
+    pass
+else:
+    raise AssertionError("A revoked token disclosed a learner answer")
+`], { input: revokedHandoff.match(/ka_[0-9a-f]{64}/)[0], env });
+  // A normal poll will refresh the stale response and allow another check.
+  await page.evaluate(() => { window.denyClipboard = true; });
+  await page.fill('.kg-mastery-answer', answer);
+  await page.locator('.kg-mastery-own').check();
+  await page.click('.kg-mastery-copy');
+  await page.waitForSelector('.kg-mastery-check');
+  await page.locator('#prompt-copy[open]').waitFor();
+  const prompt = await page.locator('#prompt-copy-text').inputValue();
+  assert.equal(await page.evaluate(async () => window.readTestClipboard()), 'previous clipboard content');
+  assert.ok(!prompt.includes(answer), 'The manually copyable prompt holds only a bounded capability');
+  await page.click('#prompt-copy-close');
+  assert.ok(!prompt.includes(root) && !prompt.includes(source));
+  assert.match(await page.innerText('.kg-mastery-budget'), /1\/5/);
+  const token = prompt.match(/ka_[0-9a-f]{64}/)[0];
+  execFileSync(py, ['-c', `
+import json, sys
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+payload = json.load(sys.stdin)
+token = payload["token"]
+task = pdf_graph_batch(token)
+assert task["phase"] == "mastery"
+assert task["sources"] == [dict(id="source_1", page=1, text=payload["source"])]
+assert task["answer"] == payload["answer"]
+result = dict(core=dict(status="covered", source_id="source_1", source_quote="follows the negative gradient",
+              answer_quote="Move against the slope"),
+    application=dict(status="covered", source_id="source_1", source_quote="use a suitable step size",
+                     answer_quote="Use a small enough step"))
+assert pdf_graph_batch(token, 0, result)["phase"] == "done"
+`], { input: JSON.stringify({ token, answer, source }), env });
+  await page.waitForSelector('.kg-mastery-apply');
+  const stage = () => page.evaluate(async ({ doc, node }) => {
+    const graph = await window.sidecar.fetch('/api/knowledge', { method: 'POST',
+      body: JSON.stringify({ ...doc, op: 'read' }) }).then(r => r.json());
+    return graph.nodes.find(n => n.id === node).stage;
+  }, { doc, node });
+  assert.equal(await stage(), 0, 'Agent staging never changes progress');
   await page.click('.kg-mastery-apply');
-  await page.waitForFunction(() => /Learned|已学/.test(document.querySelector('.kg-stage-meta').textContent));
   await page.locator('.kg-mastery-practice-only').waitFor();
+  assert.equal(await stage(), 1);
   assert.match(await page.locator('.kg-mastery-practice-only').innerText(), /UTC/);
   await page.fill('.kg-mastery-answer', answer);
   await page.locator('.kg-mastery-own').check();
-  assert.equal(await page.locator('.kg-mastery-submit').isDisabled(), true);
+  assert.equal(await page.locator('.kg-mastery-copy').isDisabled(), true);
   await page.locator('.kg-mastery-practice').check();
-  assert.equal(await page.locator('.kg-mastery-submit').isDisabled(), false);
-  assert.equal(requests.length, 1);
-  await page.locator('.kg-mastery-undo').waitFor();
+  assert.equal(await page.locator('.kg-mastery-copy').isDisabled(), false);
   await page.click('.kg-mastery-undo');
-  await page.waitForFunction(() => /Unstudied|未学/.test(document.querySelector('.kg-stage-meta').textContent));
-  await page.locator('.kg-mastery-auto').check();
-  await page.locator('.kg-mastery-answer').fill(answer + ' The step length sets how far we move.');
-  await page.locator('.kg-mastery-own').check();
-  await page.click('.kg-mastery-submit');
-  await page.waitForFunction(() => /Learned|已学/.test(document.querySelector('.kg-stage-meta').textContent));
-  assert.equal(requests.length, 2);
-  await page.locator('.kg-mastery-enabled').uncheck();
-  await page.waitForFunction(() => !document.querySelector('.kg-mastery-submit'));
-  assert.equal(requests.length, 2);
+  await page.waitForSelector('.kg-mastery-practice-only', { state: 'detached' });
+  assert.equal(await stage(), 0);
+  await page.locator('.kg-mastery-enabled:enabled').uncheck();
+  await page.waitForSelector('.kg-mastery-copy', { state: 'detached' });
+  assert.equal(await page.evaluate(() => window.copied.length), 0);
+  assert.equal(requests.length, 0);
   assert.deepEqual(errors, []);
   console.log('Standalone mastery acceptance passed');
 } finally {

@@ -12,12 +12,6 @@ export const M1State = {
   traySig: '0:0',
   trayPrompt: '',
   aiConfig: {
-    directAvailable: false,
-    provider: null,
-    recipient: null,
-    model: null,
-    endpointId: null,
-    endpointLabel: null,
     hostAgent: null,
     maxImages: 8,
   },
@@ -72,12 +66,6 @@ export function setTrayPrompt(prompt) {
 export function setAiConfig(cfg) {
   if (!cfg || typeof cfg !== 'object') return;
   M1State.aiConfig = {
-    directAvailable: Boolean(cfg.directAvailable && cfg.recipient),
-    recipient: cfg.recipient || null,
-    provider: cfg.provider || null,
-    model: cfg.model || null,
-    endpointId: cfg.endpoint_id || null,
-    endpointLabel: cfg.endpoint_label || null,
     hostAgent: cfg.hostAgent || null,
     maxImages: Number(cfg.maxImages) || 8,
   };

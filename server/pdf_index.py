@@ -134,10 +134,19 @@ def _summary(conn, scope, *, diagnostics=True):
 
 def _outline(pdf, doc=None):
     # Use only internal destinations and omit duplicate starts.
+    try:
+        entries = pdf.get_toc(simple=True) or []
+    except Exception:
+        # Corrupt optional bookmarks must not prevent indexing a readable PDF.
+        return []
     starts = {}
-    for depth, title, page in pdf.get_toc(simple=True):
-        if 1 <= page <= len(pdf) and depth <= 2:
-            starts.setdefault(page, str(title)[:120])
+    for entry in entries:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            continue
+        depth, title, page = entry
+        if (type(page) is int and 1 <= page <= len(pdf) and type(depth) is int and 1 <= depth <= 2
+                and isinstance(title, str) and title.strip()):
+            starts.setdefault(page, title.strip()[:120])
     offset = pdf_store.get_pdf_offset(doc) if doc else 0
     out = []
     for p in sorted(starts):

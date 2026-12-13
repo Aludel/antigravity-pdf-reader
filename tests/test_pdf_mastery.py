@@ -82,6 +82,69 @@ class TestPdfMastery(unittest.TestCase):
             "fp": self.doc["fp"], "op": "read"})
         return graph["nodes"][0]["stage"]
 
+    def test_manual_stage_rollback_is_scoped_revision_checked_and_persistent(self):
+        doc, node = self.doc, self.node
+        base = {"doc": doc["id"], "fp": doc["fp"], "id": node, "delta": True}
+        rpc = lambda op, **fields: pdf_store._dispatch_rpc("knowledge", {**base, "op": op, **fields})
+        extra = rpc("add", revision=1, page=1, name="Unaffected")["selected"]
+        rpc("learn", revision=2)
+        rpc("review", revision=3)
+        rpc("mention", revision=4)
+        for stage in (True, "2", 0, 3, None):
+            with self.subTest(stage=stage), self.assertRaisesRegex(pdf_store.PdfError, "roll back"):
+                rpc("review_rollback", revision=5, expected_stage=stage)
+        with self.assertRaisesRegex(pdf_store.PdfError, "invalid learning stage"):
+            rpc("review_rollback", revision=5, expected_stage=1)
+        result = rpc("review_rollback", revision=5, expected_stage=2)
+        self.assertEqual((result["revision"], result["selected"]), (6, node))
+        self.assertEqual((result["changed_node"]["stage"], result["changed_node"]["mentions"]), (1, 1))
+        with self.assertRaisesRegex(pdf_store.PdfError, "changed in another window"):
+            rpc("review_rollback", revision=5, expected_stage=2)
+        self.assertEqual(rpc("review_rollback", revision=6, expected_stage=1)["changed_node"]["stage"], 0)
+        reread = rpc("read")  # a fresh SQLite connection after both commits
+        self.assertEqual([(n["id"], n["stage"], n["mentions"]) for n in reread["nodes"]],
+                         [(node, 0, 1), (extra, 0, 0)])
+        with contextlib.closing(pdf_store._open_ro()) as conn:
+            self.assertFalse(pdf_mastery._has_events(conn))
+
+    def test_manual_stage_rollback_retires_affected_ai_proof_without_spending_quota(self):
+        doc, node = self.doc, self.node
+        base = {"doc": doc["id"], "fp": doc["fp"], "id": node}
+        rpc = lambda op, **fields: pdf_store._dispatch_rpc("knowledge", {**base, "op": op, **fields})
+
+        self.req("settings", enabled=True, auto_mark=True)
+        learned = self.question("1")
+        self.req("start", **learned)
+        self.assertTrue(self.req("finish", **learned, response=grade())["changed"])
+        opens = self.clock + pdf_mastery.REVIEW_DELAY_SECONDS
+        self.clock = opens
+        reviewed = self.question("2", REVIEW)
+        self.req("start", **reviewed)
+        self.req("finish", **reviewed, response=grade(REVIEW))
+        self.req("apply", attempt=reviewed["attempt"])
+        pending = self.question("3", REVIEW + " Use a smaller step in a steep valley.")
+        self.req("start", **pending, practice=True)
+        used = self.req("read")["budget"]["used"]
+        revision = rpc("read")["revision"]
+        with patch.object(pdf_mastery, "invalidate_progress", side_effect=pdf_store.PdfError("fixture rollback")):
+            with self.assertRaisesRegex(pdf_store.PdfError, "fixture rollback"):
+                rpc("review_rollback", revision=revision, expected_stage=2)
+        self.assertEqual(self.stage(), 2)
+        self.assertEqual(self.req("read", attempt=pending["attempt"])["assessment"]["status"], "pending")
+        result = rpc("review_rollback", revision=revision, expected_stage=2)
+        self.assertTrue(self.req("read", attempt=reviewed["attempt"])["assessment"]["undone"])
+        self.assertEqual(self.req("finish", **pending, response=grade(REVIEW))["assessment"]["status"], "stale")
+        self.assertEqual(self.req("read")["preview"]["review_window"],
+                         {"not_before": opens, "practice_only": False})
+        rpc("review_rollback", revision=result["revision"], expected_stage=1)
+        self.assertTrue(self.req("read", attempt=learned["attempt"])["assessment"]["undone"])
+        self.assertFalse(self.req("read", attempt=reviewed["attempt"])["assessment"]["can_apply"])
+        self.assertEqual(self.req("read")["budget"]["used"], used)
+        # Marking learned manually later must not inherit a discarded AI review window.
+        rpc("learn", revision=result["revision"] + 1)
+        self.assertEqual(self.req("read")["preview"]["review_window"],
+                         {"not_before": None, "practice_only": True})
+
     def test_off_preview_cache_manual_confirmation_and_undo(self):
         read = self.req("read")
         self.assertFalse(read["settings"]["enabled"])

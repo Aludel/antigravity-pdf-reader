@@ -50,9 +50,9 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
 1. **Ask & Annotate** — Save the explanation right beside the passage or figure inside the reader without mutating the source PDF.
    - Review the selection, pick a quick-prompt chip or type your own question, and confirm.
    - Send directly to the active host chat when supported, or click **Copy annotation instructions** to paste the task reference into any MCP-connected chat (re-copyable while queued).
-   - Configured direct AI providers are available as an explicit opt-in choice inside the dialog, showing the destination provider, model, and potential billing before submission.
+   - Only the connected agent generates the answer. Copying a reference does not send it; paste it into an agent chat with PDF Reader MCP access.
    - Answers render offline with full **KaTeX math** (inline `$...$`, display `$$...$$`, escaped currency, and bare LaTeX environments like `align` / `cases` / `matrix`) alongside Markdown tables (horizontally scrollable), blockquotes, fenced code blocks, and preserved ordered lists. Long notes collapse cleanly and expand on click.
-   - The annotation indicator pulses only while the host or direct provider is actively generating.
+   - The annotation indicator pulses only once the agent reports that it has started generating.
 2. **Add to Chat (`+ Add to chat`)** — Collect text snippets and up to **8 crops across multiple pages** in the capture tray, write one question, review the item count and destination, and **Send to chat** (or **Copy question**).
    - Answers stay in the chat thread—even for a single item—without creating side notes or injecting image thumbnails into an unsent composer.
    - Keep task/handoff references private: anyone with the reference and PDF Reader MCP access can retrieve the frozen snapshot for up to 24 hours. Only an annotation task can write back to the reader.
@@ -74,12 +74,12 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
 Press `K` (or click the Map button) to open the per-edition knowledge workbench ([guide](docs/knowledge-map.md)):
 
 - **Direct View Switch & Compact Top Bar**: Switch instantly between **Star Map** (all relationships) and **Route** (prerequisite-ordered learning path), filter isolated nodes, search inline (`⌘F`), pan with two fingers, and dock or resize the panel.
-- **Card-First Direct Actions**: Select any card to act immediately from its top bar—advance mastery in one click (`✓ Mark Learned` → half-lit star, `★ Mark Reviewed` → full-lit star, `＋ Mention Again` → brighter halo), click **Link** to connect cards via 4 pill relation buttons with line previews and direction flip (explicit save + undo), jump straight back to the source page (`p.X`), edit, or open `⋯` for **Find in book**, **Neighbors** (with a top return bar), opt-in **AI Self-Check**, or delete. Reading a page or viewing an AI answer never auto-advances mastery.
+- **Edit, review, and draw links**: Click a star to edit its card in the same centered window used for new cards. Mark it learned or reviewed, step back a stage, jump to its PDF page (`p.X`), or use `⋯` for **Find evidence in book**, **Show neighbors**, opt-in **Agent self-check**, or deletion. To draw a link, click **Link**, choose a line style, then click the start and end stars. The second click saves; **Undo link** reverses it. Reading a page or viewing an Agent answer never advances mastery.
 - **3-Step Guided PDF Initialization** (`More → Initialize PDF` or **Initialize** inside the map):
   1. **Local Index & Scan Check**: Index the whole book, a bookmark interval, or a custom page range (with quick ranges when no outline exists). Indexing is resumable and reports scanned/low-text pages and indexed ranges.
   2. **Local macOS Vision OCR**: When scanned pages are detected, inspect flagged pages and run single-page or throttled, pausable **serial batch OCR** locally on macOS.
-  3. **AI Map Generation & Candidate Review**: Generate a book map via your host MCP agent or an optional direct provider with live progress, cycle-free prerequisite checking, batch select controls (`Select All` / `None` / `Concepts`), and clickable `p.X` source-page jumps for every proposed item—alongside local rule candidates with one-click **`+ Add to Map`**.
-- **Per-Book Opt-In AI Assistants**: [AI self-check](docs/knowledge-mastery.md) and [AI link suggestions](docs/knowledge-links.md) are off by default and enabled per book, showing what will be sent before any model call.
+  3. **Map generation & candidate review**: Authorize your host MCP Agent to work on the latest range or all indexed pages with live progress, cycle-free prerequisite checking, batch select controls (`Select All` / `None` / `Concepts`), and clickable `p.X` source-page jumps for every proposed item—alongside local rule candidates that open the same **`+ New card`** editor.
+- **Optional Agent assistance**: Enable [self-checks](docs/knowledge-mastery.md) per book or ask for [link suggestions](docs/knowledge-links.md) for one card. Preview the sources before each handoff. Only you can save suggestions or confirm progress. Creating a card or drawing a link stays local.
 
 ### 4. Per-PDF Book Project Workspace & Cross-Session Memory
 
@@ -180,7 +180,7 @@ bash bin/install.sh --target deepseek-harness
 | `pdf_add_note` | Write (Append) | Append a text highlight (`quote`), area capture note (`bbox`), page note, or complete an authorized `source_task_id` annotation (up to 20,000 characters) and stage Markdown drafts. |
 | `pdf_edit_note` | Destructive | Update a plugin note's comment/color or permanently delete it (native `pdf_*` annotations are read-only and protected). |
 | `pdf_export_notes` | Destructive (Overwrite) | Export working Markdown drafts or custom-path Markdown (with automatic relative image-path rewriting), open in Typora/Finder, or create a separate annotated PDF copy (never overwrites the source PDF). |
-| `pdf_graph_batch` | Write (Non-destructive) | Read indexed book batches with a user-authorized token, verify quotes and prerequisite acyclicity, and stage knowledge-map proposals for reader review. |
+| `pdf_graph_batch` | Write (Non-destructive) | Use a reader-issued token for indexed book batches or one card (links or self-check). Stage proposals only; the reader reviews and accepts them. |
 | `pdf_knowledge_read` | Read-Only | Inspect a PDF's saved knowledge map (concepts, supplements, mastery stages, connections, isolated nodes, and pinned evidence) without mutating state. |
 | `pdf_memory_read` | Read-Only | Inspect a PDF's persistent book-project memory (`BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`) and live plugin progress without creating or modifying files. |
 | `pdf_memory_write` | Write (Non-destructive) | Initialize a book project (`init`) or update `BOOK_BRIEF.md`, append `STUDY_LOG.md`, and save `sessions/` cards without overwriting `AGENTS.md` or altering mastery progress (idempotent via `idempotency_key`). |
@@ -220,7 +220,7 @@ skills/ & .agents/skills/ & rules/AGENTS.md  Synced cross-host skills (`pdf-read
 
 ## Privacy, Security & License
 
-- **Local Processing & Explicit AI Calls**: PDF parsing, indexing, macOS Vision OCR, and offline KaTeX math rendering all run locally. Host annotations queue tasks via local MCP; if you configure a direct API provider, submissions occur only on explicit confirmation with the recipient, model, and selected image count clearly shown. Manual update checks contact GitHub. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
+- **Local processing and agent handoff**: PDF parsing, indexing, macOS Vision OCR and KaTeX rendering run locally. The reader does not use model API keys or send material directly to a model provider. Your connected agent handles AI requests under its own privacy and usage policies. Manual update checks contact GitHub. See [PRIVACY.md](PRIVACY.md) and [SECURITY.md](SECURITY.md).
 - **License**: Plugin source code is licensed under the [MIT License](LICENSE). Vendored `pdf.js` (`5.4.624`) and KaTeX retain their upstream open-source licenses — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 <!-- mcp-name: io.github.Aludel/antigravity-pdf-reader -->

@@ -380,6 +380,7 @@ doc.close()`,
         PDF_READER_NOTES_DIR: notesDir,
         PDF_READER_RUN_DIR: runDir,
         PDF_READER_PYTHON: py,
+        PDF_READER_HOST_AGENT: 'claude',
         PDF_READER_AI_PROVIDER: 'deepseek',
         OPENAI_API_KEY: 'test-only-openai',
         DEEPSEEK_API_KEY: 'test-only-deepseek',
@@ -589,18 +590,19 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     const aiCfgRes = await httpRequest(port, '/api/ai/config', headers, {});
     assert.equal(aiCfgRes.status, 200, aiCfgRes.body);
     const cfg = JSON.parse(aiCfgRes.body);
-    assert.equal(cfg.directAvailable, true);
-    assert.equal(cfg.recipient, 'api.deepseek.com');
-    assert.equal(cfg.provider, 'deepseek');
+    assert.equal(cfg.directAvailable, false);
+    assert.equal(cfg.hostAgent, 'claude');
+    assert.equal(cfg.maxImages, 8);
+    assert.equal('recipient' in cfg || 'provider' in cfg || 'model' in cfg, false);
     assert.ok(!aiCfgRes.body.includes('test-only'));
 
-    // Even a configured gateway must never infer consent from an API key.
+    // A key in the environment cannot enable a direct provider.
 
     for (const recipient of [undefined, '', 'other.example']) {
       const rejected = await httpRequest(port, '/api/ai/annotate', headers, {
         doc: doc.id, execution_mode: 'direct', recipient,
       });
-      assert.match(rejected.body, /recipient unavailable or changed/);
+      assert.match(rejected.body, /require the host agent/);
     }
     const aiAnnRes = await httpRequest(port, '/api/ai/annotate', headers, {
       doc: doc.id, fp: doc.fp,
@@ -676,10 +678,10 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
   }
 });
 
-test('single annotation HTTP route confirms direct destination and sends only its frozen crop', async t => {
-  const py = findPython('pymupdf, pydantic');
+test('a configured provider stays idle; a frozen crop can only be answered through MCP', async t => {
+  const py = findPython('mcp, pymupdf, pydantic');
   if (!py) {
-    t.skip('Python with pymupdf + pydantic not available in this environment');
+    t.skip('Python with MCP, pymupdf + pydantic not available in this environment');
     return;
   }
   const root = mkdtempSync(join(tmpdir(), 'pdf-reader-single-annot-'));
@@ -692,24 +694,9 @@ test('single annotation HTTP route confirms direct destination and sends only it
   assert.equal(mkPdf.status, 0, mkPdf.stderr);
 
   const sent = [];
-  const paths = [];
-  let sawInFlight;
-  const inFlight = new Promise(resolve => { sawInFlight = resolve; });
-  const provider = http.createServer(async (req, res) => {
-    let json = '';
-    for await (const chunk of req) json += chunk;
-    sent.push(JSON.parse(json));
-    paths.push(req.url);
-    if (sent.length === 1) {
-      res.writeHead(503).end('Fixture temporarily unavailable');
-    } else if (sent.length === 3) {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      res.write('data: {"choices":[{"delta":{"content":"Unfinished"},"finish_reason":null}]}\n\n');
-      sawInFlight(res);
-    } else {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream' }).end(
-        'data: {"choices":[{"delta":{"content":"A complete answer"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-    }
+  const provider = http.createServer((req, res) => {
+    sent.push(req.url);
+    res.writeHead(500).end('Unexpected provider request');
   });
   let child;
   t.after(async () => {
@@ -765,76 +752,62 @@ test('single annotation HTTP route confirms direct destination and sends only it
   const cfg = await post('/api/ai/config', {});
   const endpoint = 'http://' + recipient + '/reviewed/v1/chat/completions';
   const endpoint_id = createHash('sha256').update(endpoint).digest('hex');
-  const staleEndpoint = createHash('sha256').update(endpoint.replace('/reviewed/', '/old/')).digest('hex');
-  assert.equal(cfg.endpoint_label, endpoint);
-  assert.equal(cfg.endpoint_id, endpoint_id);
-  const reader_view_id = 'rv_' + '1'.repeat(32);
-  const request = { ...book, execution_mode: 'direct', idempotency_key: 'direct-crop-key',
-    recipient, provider: 'openai', model: 'fixture-model', endpoint_id, reader_view_id, prompt: 'Explain the formula',
-    single_selection: { kind: 'area', page: 2, bbox: [.1, .2, .3, .4],
+  assert.equal(cfg.directAvailable, false);
+  assert.equal('endpoint_id' in cfg || 'endpoint_label' in cfg, false);
+  const request = { ...book, execution_mode: 'mcp', idempotency_key: 'agent-crop-key',
+    prompt: 'Explain the formula', single_selection: { kind: 'area', page: 2, bbox: [.1, .2, .3, .4],
       image_data_url: 'data:image/png;base64,' + TINY_PNG_B64 } };
-  for (const mixed of [{ model: 'unconfirmed-model' }, { endpoint_id: staleEndpoint }, { endpoint_id: undefined },
-    { tray_ids: [tray.item.id] }, { auto_annotate: false }]) {
+  const direct = { execution_mode: 'direct', recipient, provider: 'openai', model: 'fixture-model',
+    endpoint_id, reader_view_id: 'rv_' + '1'.repeat(32) };
+  // Even a previously valid, fully specified destination is now rejected.
+  for (const stale of [direct, { mode: 'direct', execution_mode: undefined }, { mode: 'direct' },
+    { recipient }, { provider: 'openai' }, { endpoint_id }, { model: 'fixture-model' }]) {
+    const response = await post('/api/ai/annotate', { ...request, ...stale });
+    assert.equal(response.ok, false);
+    assert.match(response.error, /require the host agent/);
+  }
+  for (const mixed of [{ tray_ids: [tray.item.id] }, { auto_annotate: false }, { anchor_page: 1 }]) {
     assert.equal((await post('/api/ai/annotate', { ...request, ...mixed })).ok, false);
   }
-  assert.equal(sent.length, 0);
-  // Simulate a gateway stopped after SQLite commit, before it claimed a provider call.
-  // Seed via the actual worker protocol; the new gateway receives only the same UI key.
-  const queued = spawnSync(py, [join(ROOT, 'server', 'pdf_store.py'), '--stdio-worker'], {
-    input: JSON.stringify({ id: 1, method: 'ai_task_create', params: { ...request,
-      owner_id: 'departed-gateway', single_destination: JSON.stringify([cfg.provider, cfg.recipient, cfg.model, endpoint_id]) } }) + '\n',
-    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: runDir },
-    encoding: 'utf-8', timeout: 8000,
-  });
-  assert.equal(queued.status, 0, queued.stderr);
-  const saved = JSON.parse(queued.stdout).result.task;
-  assert.equal(saved.status, 'queued');
-  assert.equal(saved.owner_id, null);
+  for (const path of ['/api/ai/graph', '/api/ai/knowledge-mastery', '/api/ai/knowledge-links']) {
+    const res = await httpRequest(port, path, { 'x-pdf-reader-token': key, Origin: url }, { ...book, ...direct });
+    assert.equal(res.status, 404, path);
+  }
+  assert.equal((await post('/api/graph/run', { ...book, op: 'start', mode: 'direct' })).ok, false);
+  assert.deepEqual((await post('/api/ai/task-status', { doc: doc.id, active_only: false })).tasks, []);
+  assert.deepEqual(sent, []);
   const [first, same] = await Promise.all([post('/api/ai/annotate', request), post('/api/ai/annotate', request)]);
-  assert.equal(first.task_id, saved.id);
   assert.equal(first.ok, true, first.error);
+  assert.equal(first.execution_mode, 'mcp');
+  assert.equal(first.status, 'queued');
   assert.equal(same.task_id, first.task_id);
   assert.equal(first.task.snapshot.input_mode, 'single_selection');
   assert.equal(first.task.snapshot.tray_items.length, 1);
   assert.equal(first.task.anchor_page, 2);
+  assert.equal('single_destination' in first.task.snapshot, false);
 
-  async function waitForTerminal(id) {
-    const deadline = Date.now() + 4000;
-    while (Date.now() < deadline) {
-      const result = await post('/api/ai/task-status', { doc: doc.id, id });
-      if (['error', 'done', 'cancelled'].includes(result.status)) return result;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-    assert.fail('Direct task did not settle');
-  }
-  assert.equal((await waitForTerminal(first.task_id)).status, 'error');
-  assert.equal(sent.length, 1);
-  const retry = await post('/api/ai/annotate', { ...request, idempotency_key: 'direct-crop-retry', retry_of: first.task_id });
-  assert.equal(retry.ok, true, retry.error);
-  assert.equal((await waitForTerminal(retry.task_id)).status, 'done');
-  assert.equal(sent.length, 2);
-  assert.deepEqual(sent[0], sent[1]);
-  assert.equal(sent[0].model, request.model);
-  const [text, image] = sent[0].messages[0].content;
-  assert.match(text.text, /Explain the formula/);
-  assert.doesNotMatch(text.text, /Draft tray excerpt|Separate draft for chat/);
-  assert.equal(image.image_url.url, request.single_selection.image_data_url);
+  const host = spawnSync(py, ['-c', `
+import base64, json, sys
+sys.path.insert(0, 'server')
+import mcp_server
+tid, expected = sys.argv[1:]
+metadata, image = mcp_server.pdf_current(task_id=tid)
+assert 'Draft tray excerpt' not in metadata and 'Separate draft for chat' not in metadata
+assert json.loads(metadata)['prompt'] == 'Explain the formula'
+assert image.data == base64.b64decode(expected)
+assert mcp_server.pdf_add_note(source_task_id=tid, begin_generation=True)['ok']
+assert mcp_server.pdf_add_note(source_task_id=tid, comment='A complete answer')['ok']
+assert mcp_server.pdf_add_note(source_task_id=tid, comment='Duplicate')['already_done']
+`, first.task_id, TINY_PNG_B64], { cwd: ROOT, encoding: 'utf8', timeout: 20000,
+    env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: runDir } });
+  assert.equal(host.status, 0, host.stderr);
+  assert.equal((await post('/api/ai/task-status', { doc: doc.id, id: first.task_id })).status, 'done');
   assert.deepEqual(await post('/api/tray/list', book), { ok: true, items: [tray.item], sig: tray.sig, tray_prompt: state.tray_prompt });
   const snapshot = await post('/api/doc', { doc: doc.id });
   assert.equal(snapshot.items.length, 1);
   assert.equal(snapshot.items[0].page, 2);
   assert.equal(snapshot.items[0].comment, 'A complete answer');
-
-  const pending = await post('/api/ai/annotate', { ...request, idempotency_key: 'switch-doc-during-request' });
-  assert.equal(pending.ok, true, pending.error);
-  const unfinished = await Promise.race([inFlight, new Promise((_, reject) =>
-    setTimeout(() => reject(new Error('Provider did not start')), 4000).unref())]);
-  assert.equal((await post('/api/ai/revoke-view', { ...book, reader_view_id })).ok, true);
-  unfinished.end('data: {"choices":[{"delta":{"content":"Late"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
-  assert.equal((await waitForTerminal(pending.task_id)).status, 'cancelled');
-  assert.equal((await post('/api/ai/annotate', { ...request, idempotency_key: 'revoked-late-submit' })).ok, false);
-  assert.equal((await post('/api/doc', { doc: doc.id })).items.length, 1);
-  assert.deepEqual(paths, Array(3).fill('/reviewed/v1/chat/completions'));
+  assert.deepEqual(sent, []);
 });
 
 test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) => {
@@ -852,16 +825,17 @@ test('Python end-to-end MCP tool suite passes when PyMuPDF is available', (t) =>
   assert.equal(run.status, 0, `Python unittest failed:\n${run.stdout}\n${run.stderr}`);
 });
 
-test('AI submission keeps its recipient and reuses the key on an ambiguous failure', async (t) => {
+test('agent submission refuses stale direct config and reuses a retry key on ambiguous failure', async (t) => {
   const { M1State, setAiConfig, setDoc } = await import('../sidecars/reader/modules/state.js');
   const { aiApi } = await import('../sidecars/reader/modules/api.js');
   const { startAiAnnotationTask } = await import('../sidecars/reader/modules/ai-annot.js');
   const { on } = await import('../sidecars/reader/modules/bus.js');
   globalThis.window = {};
   t.after(() => { delete globalThis.window; });
-  setDoc({ id: 'book' });
-  setAiConfig({ directAvailable: true, recipient: 'api.example.org' });
-  assert.equal(M1State.aiConfig.recipient, 'api.example.org');
+  setDoc({ id: 'book', fp: 'edition' });
+  setAiConfig({ directAvailable: true, recipient: 'api.example.org', hostAgent: 'claude' });
+  assert.equal(M1State.aiConfig.recipient, undefined);
+  assert.equal(M1State.aiConfig.hostAgent, 'claude');
   const requests = [];
   const busy = [];
   t.after(on('ai:launching', (value) => busy.push(value)));
@@ -869,12 +843,17 @@ test('AI submission keeps its recipient and reuses the key on an ambiguous failu
     requests.push(body);
     throw new Error('response lost');
   });
-  const payload = { docId: 'book', recipient: M1State.aiConfig.recipient, executionMode: 'direct' };
+  const payload = { docId: 'book', fp: 'edition', prompt: 'Explain', taskId: 'tk_original',
+    singleSelection: { kind: 'selection', page: 1, quote: 'A passage' }, delivery: { chat: null } };
+  assert.equal(await startAiAnnotationTask({ ...payload, executionMode: 'direct' }), false);
+  assert.equal(await startAiAnnotationTask({ ...payload, recipient: 'api.example.org' }), false);
+  assert.deepEqual(requests, []);
   await startAiAnnotationTask(payload);
   await startAiAnnotationTask(payload);
-  await startAiAnnotationTask({ ...payload, prompt: 'changed' });
+  await startAiAnnotationTask({ ...payload, taskId: 'tk_other' });
   assert.deepEqual(busy, [true, false, true, false, true, false]);
-  assert.equal(requests[0].recipient, 'api.example.org');
+  assert.equal(requests[0].execution_mode, 'mcp');
+  assert.equal('recipient' in requests[0] || 'endpoint_id' in requests[0], false);
   assert.ok(requests[0].idempotency_key);
   assert.equal(requests[1].idempotency_key, requests[0].idempotency_key);
   assert.notEqual(requests[2].idempotency_key, requests[0].idempotency_key);
@@ -909,7 +888,8 @@ test('a completed MCP replay never copies a stale instruction or restarts pollin
     execution_mode: 'mcp',
     task: { id: 'tk_done', doc_id: 'replayed', execution_mode: 'mcp', status: 'done', result_note_id: 'n1' },
   }));
-  await startAiAnnotationTask({ docId: 'replayed' });
+  await startAiAnnotationTask({ docId: 'replayed', key: 'test-replayed',
+    singleSelection: { kind: 'selection', page: 1, quote: 'A passage' }, delivery: { chat: null } });
   assert.equal(M1State.activeTask, null);
   assert.deepEqual(copies, []);
   assert.deepEqual(focused, ['n1']);
@@ -924,16 +904,15 @@ test('an older reader poll cannot revive a completed or cancelled annotation', a
   setDoc({ id: 'late-poll', fp: 'edition' });
   let terminal;
   t.mock.method(aiApi, 'annotate', async () => ({ task: terminal }));
-  for (const mode of ['direct', 'mcp']) {
-    for (const status of ['done', 'cancelled']) {
-      terminal = { id: mode + status, doc_id: 'late-poll', source_fp: 'edition', status,
-        target_mode: 'pdf_annotation', execution_mode: mode };
-      await startAiAnnotationTask({ docId: 'late-poll', executionMode: mode });
-      assert.equal(M1State.activeTask, null);
-      syncActiveTasksFromPoll([{ ...terminal, status: 'streaming', updated_at: new Date().toISOString(),
-        expires_at: Date.now() / 1000 + 60, lease_expires_at: Date.now() / 1000 + 60 }]);
-      assert.equal(M1State.activeTask, null);
-    }
+  for (const status of ['done', 'cancelled']) {
+    terminal = { id: 'mcp-' + status, doc_id: 'late-poll', source_fp: 'edition', status,
+      target_mode: 'pdf_annotation', execution_mode: 'mcp' };
+    assert.equal(await startAiAnnotationTask({ docId: 'late-poll', key: terminal.id,
+      singleSelection: { kind: 'selection', page: 1, quote: 'A passage' }, delivery: { chat: null } }), true);
+    assert.equal(M1State.activeTask, null);
+    syncActiveTasksFromPoll([{ ...terminal, status: 'streaming', updated_at: new Date().toISOString(),
+      expires_at: Date.now() / 1000 + 60 }]);
+    assert.equal(M1State.activeTask, null);
   }
 });
 
@@ -961,6 +940,23 @@ test('map orders prerequisites and treats examples as weak evidence without chan
   assert.equal(evidence.at(-1).role, 'passing');
   assert.equal(lookup([{ page: 1, text: 'C++' }], { name: 'C++' }).length, 1);
   assert.equal(lookup([{ page: 1, text: 'apple' }], { name: 'app' }).length, 0);
+});
+
+test('page groups are contiguous, bounded and independent of text, OCR or printed labels', async () => {
+  const { pdfPageGroups } = await import('../sidecars/reader/modules/book-index.js');
+  assert.deepEqual(pdfPageGroups(0), []);
+  assert.deepEqual(pdfPageGroups(1), [{ first: 1, last: 1, label: 'PDF 1' }]);
+  for (const total of [2, 10, 11, 20, 21, 40, 41, 100, 1999, 2000, 2001, 900_000]) {
+    const groups = pdfPageGroups(total);
+    assert.ok(groups.length > 0 && groups.length <= 100);
+    let cursor = 1;
+    for (const { first, last } of groups) {
+      assert.equal(first, cursor);
+      assert.ok(first <= last && last <= total);
+      cursor = last + 1;
+    }
+    assert.equal(cursor, total + 1);
+  }
 });
 
 test('index joins native text and fresh OCR without losing evidence or mixing ranges', async () => {

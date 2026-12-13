@@ -1,6 +1,6 @@
 import { apiPost } from './api.js';
 import { graphPanel } from './graph-ai.js';
-import { M1State, tr } from './state.js';
+import { tr } from './state.js';
 import { on } from './bus.js';
 
 function statements(text) {
@@ -74,6 +74,19 @@ export function roleName(role) {
     definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
     application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及'),
   }[role];
+}
+
+// Only for navigation and range selection. These are physical PDF page
+// numbers, never fabricated chapter names or authorization to process text.
+export function pdfPageGroups(total) {
+  if (!Number.isSafeInteger(total) || total < 1) return [];
+  // Keep short handouts useful; cap the drawer at 100 items for large books.
+  const size = total <= 10 ? 1 : total <= 40 ? 5 : 20 * Math.ceil(total / 2000);
+  return Array.from({ length: Math.ceil(total / size) }, (_, i) => {
+    const first = i * size + 1;
+    const last = Math.min(total, first + size - 1);
+    return { first, last, label: 'PDF ' + describeRanges([[first, last]]) };
+  });
 }
 
 const request = (doc, op, fields = {}) => apiPost('/api/book-index', { doc: doc.id, fp: doc.fp, op, ...fields });
@@ -265,16 +278,35 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const range = el('form', 'kg-range');
     const select = el('select', 'kg-chapter');
     select.setAttribute('aria-label', tr('Chapter or range', '章节或页码范围'));
-    select.add(new Option(tr(`Whole PDF (1–${state.total})`, `全书（1–${state.total}）`), 'all'));
+    const presets = new Map();
+    const addRange = (key, label, first, last) => {
+      select.add(new Option(label, key));
+      presets.set(key, [first, last]);
+    };
+    addRange('all', tr(`Whole PDF (1–${state.total})`, `全书（1–${state.total}）`), 1, state.total);
     const chapters = state.chapters || [];
-    for (const [i, c] of chapters.entries()) select.add(new Option('p.' + c.page + '  ' + c.title, String(i)));
-    const curPage = Math.min(state.total, Math.max(1, window.__pdfReaderBridge.page || 1));
-    if (state.total > 20) {
-      const end20 = Math.min(state.total, curPage + 19);
-      select.add(new Option(tr(`20 pages from current (p.${curPage}–${end20})`, `从当前页起 20 页（p.${curPage}–${end20}）`), 'cur20'));
+    const curPage = Math.min(state.total, Math.max(1, Math.trunc(window.__pdfReaderBridge.page) || 1));
+    for (const [i, c] of chapters.entries()) {
+      addRange(String(i), 'p.' + c.page + '  ' + c.title, c.page, chapters[i + 1] ? chapters[i + 1].page - 1 : state.total);
     }
-    if (!chapters.length && state.total > 30) {
-      select.add(new Option(tr('First 30 pages (p.1–30)', '前 30 页（p.1–30）'), 'first30'));
+    const groups = chapters.length ? [] : pdfPageGroups(state.total);
+    const end = Math.min(state.total, curPage + 19);
+    if (state.total > 20 && !groups.some(g => g.first === curPage && g.last === end)) {
+      addRange('cur20', tr(`From current page (${curPage}–${end})`, `从当前页开始（${curPage}–${end}）`), curPage, end);
+    }
+    if (!chapters.length) {
+      actions.append(el('small', 'kg-outline-fallback', tr(
+        'No usable bookmarks. Choose a PDF page range below or enter your own.',
+        '没有可用的内置目录。可选下方 PDF 页段，也可以自行填写起止页码。')));
+      for (const { first, last, label } of groups) {
+        if (first === 1 && last === state.total) continue; // already offered as the whole PDF
+        const key = 'pages-' + first;
+        addRange(key, label, first, last);
+        if (first <= curPage && curPage <= last) {
+          // Avoid implicitly selecting hundreds of pages in very large PDFs.
+          select.value = last - first < 20 ? key : 'cur20';
+        }
+      }
     }
     select.add(new Option(tr('Custom range', '自定义页码'), 'custom'));
     const pageInput = (value, name) => {
@@ -287,13 +319,9 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const first = pageInput(1, 'first'), last = pageInput(state.total, 'last');
     select.onchange = () => {
       if (select.value === 'custom') return first.focus();
-      if (select.value === 'all') { first.value = 1; last.value = state.total; return; }
-      if (select.value === 'cur20') { first.value = curPage; last.value = Math.min(state.total, curPage + 19); return; }
-      if (select.value === 'first30') { first.value = 1; last.value = Math.min(state.total, 30); return; }
-      const i = Number(select.value);
-      first.value = chapters[i]?.page || 1;
-      last.value = chapters[i + 1] ? chapters[i + 1].page - 1 : state.total;
+      [first.value, last.value] = presets.get(select.value);
     };
+    select.onchange();
     const submit = el('button', 'kg-start', state.indexed ? tr('Index range', '索引此范围') : tr('Start', '开始初始化'));
     range.append(select, first, el('span', '', '–'), last, submit);
     range.onsubmit = e => {
@@ -427,14 +455,14 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const turn = ++seq;
     if (!indexed) {
       results.append(el('p', 'kg-draft-help', tr(
-        'Pick a chapter or whole PDF above. Indexing runs locally without sending any text to AI.',
-        '先在上方选择章节或全书完成本地索引；建立索引仅在本机运行，不会外发给模型。')));
+        'Indexing only runs on this device. It does not send text to the Agent.',
+        '索引只在本机运行，不会把文字发给 Agent。')));
       if (state.can_ocr) results.append(manualOcr(() => active() && seq === turn));
       if (!node) {
         const valid = () => active() && details.contains(section);
         results.append(graphPanel({
           doc, state: { ...state, readable: 0, ranges: state.ranges || [] }, data, sync, jump,
-          autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig,
+          autoOpen: autoOpenAi, active: valid, change, el, button,
           refreshIndex: () => refresh({ autoOpenAi: true }),
         }));
       }
@@ -486,10 +514,10 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
       banner.append(
         el('strong', '', tr('Scan-heavy PDF detected', '检测到大量无文字扫描页')),
         el('p', '', state.can_ocr
-          ? tr('Run local Apple Vision OCR below (serially, pausable) before building an AI map so text is readable.',
-            '建议先在下方运行本机 Vision OCR（严格单页串行、可随时暂停），再启动 AI 建图。')
-          : tr('This PDF has little native text. Open pages and attach crops manually.',
-            '本书缺少原生文本层，可逐页查看并手动框选建立卡片。')),
+          ? tr('Run local Apple Vision OCR below (one page at a time, pausable) before asking the Agent to build a map.',
+            '可先在下方运行本机 Vision OCR（逐页识别，可暂停），再交给 Agent 建图。')
+          : tr('These pages have little selectable text. Open a page and attach a crop manually.',
+            '这些页可选的文字较少，可打开原页并手动框选建立卡片。')),
       );
       results.append(banner);
     }
@@ -584,11 +612,11 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
 
     if (state.can_ocr) results.append(manualOcr(valid));
 
-    // Step 2: AI Map Generation (prominent, default-open when initializing!).
+    // Step 2: optional Agent handoff for indexed pages.
     if (!node) {
       results.append(graphPanel({
         doc, state: { ...cached, readable, ranges }, data, sync, jump,
-        autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig,
+        autoOpen: autoOpenAi, active: valid, change, el, button,
         refreshIndex: () => refresh({ autoOpenAi: true }),
       }));
     }
@@ -645,15 +673,14 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     foot.append(summary);
     const counter = el('p', 'kg-review-count');
     let offset = 0;
-    let addedHere = 0;
     const more = button(tr('Show more', '查看更多'), batch);
 
     function drawCounts() {
       const ignored = hits.filter(skipped).length;
-      const remaining = Math.max(0, hits.length - ignored - addedHere);
+      const remaining = Math.max(0, hits.length - ignored);
       if (!node) {
         counter.textContent = tr('Pending ', '待审核 ') + remaining
-          + tr(' · In map ', ' · 已入图 ') + (report.results.length - hits.length + addedHere)
+          + tr(' · In map ', ' · 已入图 ') + (report.results.length - hits.length)
           + tr(' · Skipped ', ' · 已跳过 ') + ignored;
       }
       summary.textContent = node ? tr('Other mentions and examples', '次要提及和举例') : tr('Skipped', '已跳过');
@@ -662,7 +689,8 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
 
     function rowFor(hit) {
       const wrap = el('div', 'kg-result');
-      const row = button('', () => (node ? jump(hit) : edit({}, hit)), 'kg-hit');
+      const openCandidate = () => edit({}, hit);
+      const row = button('', node ? () => jump(hit) : openCandidate, 'kg-hit');
       const label = (hit.name || roleName(hit.role)) + ' · p.' + hit.page + ' · ' + hit.source;
       row.append(el('strong', '', label), el('span', '', hit.quote));
       wrap.append(row);
@@ -674,25 +702,7 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
         }
       } else {
         const skip = skipped(hit);
-        if (!skip) {
-          const quickAdd = button(tr('+ Add', '＋ 直接入图'), async () => {
-            quickAdd.disabled = true;
-            const ok = await change('add', {
-              name: hit.name, origin: hit.origin || 'concept', page: hit.page,
-              quote: hit.quote || '', bbox: hit.bbox || null, candidate: hit.candidate,
-            }, null, { stayInResults: true });
-            if (!valid()) return;
-            if (ok) {
-              state.reviews[hit.candidate] = 'added';
-              addedHere += 1;
-              wrap.remove();
-              drawCounts();
-            } else {
-              quickAdd.disabled = false;
-            }
-          }, 'kg-quick-add');
-          btnRow.append(quickAdd);
-        }
+        if (!skip) btnRow.append(button(tr('+ New card', '＋ 新建卡片'), openCandidate, 'kg-quick-add'));
         btnRow.append(
           button(tr('Source', '原文'), () => jump(hit)),
           button(skip ? tr('Restore', '恢复') : tr('Skip', '跳过'), async () => {

@@ -1,5 +1,5 @@
 /*
- * Gateway API client for Capture Tray, AI Annotation Dual-Channel, and My Notes Sync.
+ * Gateway API client for Capture Tray, Agent Annotation, and My Notes Sync.
  * Uses window.sidecar.fetch when available so Antigravity pane tokens / standalone tokens work seamlessly.
  */
 
@@ -23,7 +23,9 @@ export async function apiPost(path, body = {}) {
     throw new Error(`${path} → HTTP ${res.status}`);
   }
   if (!res.ok || (data && data.ok === false && !data.cancelled && !data.conflict)) {
-    throw new Error((data && data.error) || `${path} → HTTP ${res.status}`);
+    const error = new Error((data && data.error) || `${path} → HTTP ${res.status}`);
+    if (res.ok && data?.transaction_rejected === true) error.transactionRejected = true;
+    throw error;
   }
   return data;
 }
@@ -71,9 +73,6 @@ export const aiApi = {
   annotate: (doc, payload) => apiPost('/api/ai/annotate', { doc, ...payload }),
   taskStatus: (doc, params = {}) => apiPost('/api/ai/task-status', { doc, ...params }),
   taskCancel: (doc, id) => apiPost('/api/ai/task-cancel', { doc, id }),
-  revokeView: (doc, fp, readerViewId) => apiPost('/api/ai/revoke-view', {
-    doc, fp, reader_view_id: readerViewId,
-  }),
 };
 
 export const notesMyApi = {

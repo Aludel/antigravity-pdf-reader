@@ -1,4 +1,4 @@
-// Only the gateway consumes provider SSE. The embedded reader polls task status.
+// Legacy response decoders only. No credentials, network transport or gateway imports.
 export function extractJsonObject(raw) {
   const text = String(raw || '').trim();
   // Fence-like text inside a JSON string is valid response data, not framing.
@@ -115,78 +115,4 @@ export async function readAnswer(response, provider, onProgress, onHeartbeat = n
   }
   if (!answer.trim()) throw new Error('AI provider returned an empty answer');
   return answer.trim();
-}
-
-function isCustomOpenAiEndpoint(cfg) {
-  const url = cfg.baseUrl || cfg.endpoint;
-  if (cfg.provider !== 'openai' || !url) return false;
-  try {
-    return new URL(url).hostname.toLowerCase() !== 'api.openai.com';
-  } catch {
-    return false;
-  }
-}
-
-export async function callDirectAiProvider(cfg, promptText, images, signal, onProgress, opts = {}) {
-  // Other paths may use maxTokens only for Claude, which requires a limit.
-  // Link suggestions opt into the same hard cap on every provider.
-  const outputLimit = opts.assessmentTokens || (opts.applyOutputLimit ? opts.maxTokens : undefined);
-  const onHeartbeat = typeof opts.onHeartbeat === 'function' ? opts.onHeartbeat : null;
-  if (cfg.provider === 'gemini') {
-    const parts = [{ text: promptText }];
-    for (const img of images) {
-      parts.push({ inline_data: { mime_type: 'image/png', data: img.base64 } });
-    }
-    const res = await fetch(cfg.endpoint, {
-      method: 'POST', redirect: 'error',
-      signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.apiKey },
-      body: JSON.stringify({ contents: [{ role: 'user', parts }],
-        ...(outputLimit ? { generationConfig: { maxOutputTokens: outputLimit } } : {}) }),
-    });
-    return readAnswer(res, cfg.provider, onProgress, onHeartbeat);
-  }
-  if (cfg.provider === 'anthropic') {
-    const content = [{ type: 'text', text: promptText }];
-    for (const img of images) {
-      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: img.base64 } });
-    }
-    const res = await fetch(cfg.endpoint, {
-      method: 'POST', redirect: 'error',
-      signal,
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': cfg.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({ model: cfg.model, stream: true, max_tokens: opts.assessmentTokens || opts.maxTokens || 2048, messages: [{ role: 'user', content }] }),
-    });
-    return readAnswer(res, cfg.provider, onProgress, onHeartbeat);
-  }
-  const content = [{ type: 'text', text: promptText }];
-  for (const img of images) {
-    content.push({ type: 'image_url', image_url: { url: `data:image/png;base64,${img.base64}` } });
-  }
-  const sendOpenAi = (limitField) => fetch(cfg.endpoint, {
-    method: 'POST', redirect: 'error',
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey}`,
-    },
-    body: JSON.stringify({ model: cfg.model, stream: true, messages: [{ role: 'user', content }],
-      ...(outputLimit ? { [limitField]: outputLimit } : {}) }),
-  });
-  let res = await sendOpenAi(cfg.provider === 'deepseek' ? 'max_tokens' : 'max_completion_tokens');
-  // Custom OpenAI-compatible gateways (vLLM/Ollama/OpenRouter/etc.) may reject max_completion_tokens with HTTP 400
-  // before generation starts. Retry once with max_tokens only in that specific unbilled 400 case.
-  if (!res.ok && res.status === 400 && outputLimit && isCustomOpenAiEndpoint(cfg)) {
-    const errBody = await res.text().catch(() => '');
-    if (/max_completion_tokens/i.test(errBody)) {
-      res = await sendOpenAi('max_tokens');
-    } else {
-      throw new Error(`${cfg.provider} API HTTP ${res.status}`);
-    }
-  }
-  return readAnswer(res, cfg.provider, onProgress, onHeartbeat);
 }

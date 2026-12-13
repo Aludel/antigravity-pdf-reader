@@ -114,13 +114,16 @@ def _insert(conn, scope, row):
         VALUES (?,?,?,?,?,?,?)""", (*scope, *row))
 
 
-def _walk(conn, scope, src, dst):
+def _walk(conn, scope, src, dst, additional=()):
     """Return a prerequisite path SRC..DST, if one already exists."""
     edges = conn.execute("""SELECT source,target FROM knowledge_links
         WHERE doc_id=? AND fp=? AND relation='requires'""", scope)
     next_ids = {}
     for a, b in edges:
         next_ids.setdefault(a, []).append(b)
+    for a, b, relation in additional:
+        if relation == "requires":
+            next_ids.setdefault(a, []).append(b)
     queue = deque([src])
     parents = {src: None}
     while queue:
@@ -138,8 +141,8 @@ def _walk(conn, scope, src, dst):
     return []
 
 
-def makes_cycle(conn, scope, k):
-    return k[2] == "requires" and bool(_walk(conn, scope, k[1], k[0]))
+def makes_cycle(conn, scope, k, additional=()):
+    return k[2] == "requires" and bool(_walk(conn, scope, k[1], k[0], additional))
 
 
 def _check_cycle(conn, scope, k):

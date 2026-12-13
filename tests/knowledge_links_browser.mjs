@@ -1,4 +1,4 @@
-// Standalone reader, synthetic two-page book, and loopback-only model fixture.
+// Real loopback gateway, reader and MCP tool. The configured provider must never receive a request.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -12,56 +12,27 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 const root = mkdtempSync(join(tmpdir(), 'reader-links-'));
 const pdf = join(root, 'math.pdf');
 const py = process.env.PDF_READER_PYTHON || 'python3';
+const env = { ...process.env, PDF_READER_PYTHON: py, PDF_READER_NOTES_DIR: join(root, 'notes'),
+  PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'claude-desktop' };
 let reader, browser;
 const packets = [];
-let staleResponse;
-const provider = createServer(async (req, res) => {
-  let content = '';
-  for await (const block of req) content += block;
-  const envelope = JSON.parse(content);
-  const parts = envelope.messages[0].content;
-  const message = typeof parts === 'string' ? parts : parts?.[0]?.text;
-  if (!message?.startsWith('PDF_KG_LINKS:')) {
-    res.writeHead(422).end();
-    return;
-  }
-  assert.equal(envelope.max_completion_tokens, 1000);
-  const packet = JSON.parse(message.split('\n').at(-1));
-  packets.push(packet);
-  if (packet.node.name === 'Subtraction') {
-    staleResponse = res;
-    return;
-  }
-  if (packet.node.name === 'Exponentiation') {
-    res.writeHead(503).end();
-    return;
-  }
-  const b = packet.candidates.find(c => c.name === 'Matrix multiplication');
-  const edges = b ? [{
-    candidate: b.id, excerpt: b.evidence[0], direction: 'symmetric', relation: 'contrasts',
-    quote: `Matrix multiplication differs from ${packet.node.name}.`, reason: 'The text distinguishes these operations.',
-  }] : [];
-  res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-  res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ edges }) } }] }) + '\n\n'
-    + 'data: [DONE]\n\n');
+const provider = createServer((req, res) => {
+  packets.push(req.url);
+  res.writeHead(422).end();
 });
-
 try {
   execFileSync(py, ['-c', `
 import pymupdf, sys
 pdf = pymupdf.open()
 page = pdf.new_page()
-for i, operator in enumerate(("Addition", "Division", "Scalar multiplication", "Subtraction", "Exponentiation")):
-    page.insert_text((50, 75 + i * 30), f"Matrix multiplication differs from {operator}.", fontsize=12)
+page.insert_text((50, 75), "Matrix multiplication differs from Addition.")
 pdf.new_page().insert_text((50, 75), "THIS PAGE WAS NOT APPROVED.")
 pdf.save(sys.argv[1])
 `, pdf]);
   provider.listen(0, '127.0.0.1');
   await once(provider, 'listening');
   reader = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
-    env: { ...process.env, PDF_READER_PYTHON: py, PDF_READER_NOTES_DIR: join(root, 'notes'),
-      PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'claude-desktop',
-      PDF_READER_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'local-fixture',
+    env: { ...env, PDF_READER_AI_PROVIDER: 'openai', OPENAI_API_KEY: 'local-fixture',
       OPENAI_BASE_URL: 'http://127.0.0.1:' + provider.address().port },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -69,13 +40,9 @@ pdf.save(sys.argv[1])
   const url = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1240, height: 800 }, reducedMotion: 'reduce' });
-  page.setDefaultTimeout(8_000);
+  page.setDefaultTimeout(10_000);
   const errors = [];
-  let lastRequest;
   page.on('pageerror', e => errors.push(e.message));
-  page.on('request', r => {
-    if (r.url().endsWith('/api/ai/knowledge-links')) lastRequest = r.postDataJSON();
-  });
   await page.goto(url + '/?file=' + encodeURIComponent(pdf));
   await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   const doc = await page.evaluate(() => window.__pdfReaderBridge.doc);
@@ -87,192 +54,142 @@ pdf.save(sys.argv[1])
   }, { path, data: { ...scope, ...data } });
   const read = () => post('/api/knowledge', { op: 'read' });
   const start = await post('/api/book-index', { op: 'start', first: 1, last: 2 });
-  assert.ok(start.job?.token, JSON.stringify(start));
   const response = await post('/api/book-index', { op: 'advance', token: start.job.token, next_page: 1 });
   assert.equal(response.indexed, 2);
-
-  async function openMap() {
-    await page.click('#btn-knowledge');
-    await page.waitForSelector('#knowledge-map[open]');
-    if (await page.locator('#knowledge-map.kg-docked').count()) await page.click('.kg-dock-toggle');
+  for (const path of ['/api/ai/knowledge-links', '/api/ai/knowledge-mastery', '/api/ai/graph']) {
+    assert.equal((await post(path, {})).ok, false, 'retired inference route: ' + path);
   }
-  await openMap();
-  const node = name => page.locator('.kg-node').filter({ hasText: new RegExp('^' + name + '$') });
-  const add = async name => {
-    await page.click('.kg-add');
-    await page.fill('.kg-edit-form [name=name]', name);
-    await page.click('.kg-edit-options summary');
-    await page.fill('.kg-edit-form [name=summary]', 'Private synthetic summary, do not send');
-    await page.click('.kg-save');
-    await page.locator('.kg-card-title-group h2').filter({ hasText: new RegExp('^' + name + '$') }).waitFor();
+  assert.equal((await post('/api/graph/run', { op: 'start', mode: 'direct', index_token: start.job.token })).ok, false);
+  assert.equal((await post('/api/knowledge/links', { op: 'arm', mode: 'auto' })).ok, false);
+  const add = (name, revision) => post('/api/knowledge', { op: 'add', revision, name, page: 1,
+    summary: 'PRIVATE SYNTHETIC SUMMARY', origin: 'concept', link_grant: 'retired-grant' });
+  const a = await add('Addition', 0);
+  const b = await add('Matrix multiplication', 1);
+  assert.ok(a.ok && b.ok && !a.link_ai_request && !b.link_ai_request);
+  await page.evaluate(() => {
+    window.agentCalls = [];
+    window.sidecar = { ...window.sidecar, conversationId: 'reviewed-target',
+      agent: { sendMessage: async (text, id) => window.agentCalls.push({ text, id }) } };
+  });
+  await page.click('#btn-knowledge');
+  await page.waitForSelector('.kg-node');
+  const preview = async () => {
+    await page.selectOption('.kg-link-ai-dialog [name=node]', b.selected);
+    await page.click('.kg-ai-links-preview');
+    await page.waitForSelector('.kg-ai-links-send');
+    assert.match(await page.innerText('.kg-ai-link-budget'), /reviewed-target/);
+    const evidence = await page.locator('.kg-link-ai-evidence').textContent();
+    assert.match(evidence, /differs from Addition/);
+    assert.doesNotMatch(evidence, /PRIVATE SYNTHETIC SUMMARY|THIS PAGE WAS NOT APPROVED/);
   };
-  await add('Addition');
-  await add('Matrix multiplication');
-  assert.equal(packets.length, 0, 'default-off must never call a model');
-
-  // Button-centric link flow from selected card; no hidden drag ports on nodes.
-  assert.equal(await page.locator('.kg-link-port').count(), 0, 'hidden drag ports removed in favor of explicit buttons');
-  await page.click('.kg-card-link');
-  await page.waitForSelector('.kg-link-preview');
-  await node('Addition').press('Enter');
-  await page.click('.kg-relation-pick[data-relation=requires]');
-  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'requires');
-  await page.click('.kg-link-reverse');
-  assert.match(await page.innerText('.kg-link-direction'), /Addition.*(?:prerequisite|先修)/);
-  assert.equal((await read()).edges.length, 0, 'preview alone must never write');
-  await page.click('.kg-link-preview .kg-link');
-  await page.waitForSelector('.kg-edge-requires[marker-mid]');
-  const graph = await read();
-  assert.equal(graph.edges[0].source, graph.nodes.find(n => n.name === 'Addition').id);
-  await page.click('.kg-link-undo');
-  await page.waitForSelector('.kg-edge-requires', { state: 'detached' });
-  assert.equal((await read()).edges.length, 0);
-
-  // Explicit relation pill selection + Save + Undo, plus Escape cancellation.
-  await node('Matrix multiplication').click();
-  await page.click('.kg-card-link');
-  await page.waitForSelector('.kg-link-preview');
-  await node('Addition').click();
-  await page.click('.kg-relation-pick[data-relation=applies]');
-  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'applies');
-  assert.equal((await read()).edges.length, 0, 'choosing endpoints and type alone must never write');
-  await page.click('.kg-link-preview .kg-link');
-  await page.waitForSelector('.kg-edge-applies[marker-mid]');
-  await page.click('.kg-link-undo');
-  await page.waitForSelector('.kg-edge-applies', { state: 'detached' });
-
-  await page.click('.kg-action-link');
-  await page.waitForSelector('.kg-link-preview');
-  await node('Addition').click();
-  await page.click('.kg-relation-pick[data-relation=contrasts]');
-  assert.equal(await page.inputValue('.kg-link-preview [name=relation]'), 'contrasts');
-  await page.keyboard.press('Escape');
-  await page.waitForSelector('.kg-link-preview', { state: 'detached' });
-  assert.equal((await read()).edges.length, 0, 'Escape cancellation must not write');
-
-  const enable = async mode => {
+  const open = async () => {
     await page.click('.kg-ai-tools > summary');
     await page.click('.kg-ai-links-settings');
-    await page.selectOption('.kg-link-ai-dialog [name=mode]', mode);
-    await page.click('.kg-ai-links-enable');
-    await page.waitForSelector('.kg-ai-links-settings[aria-pressed=true]', { state: 'attached' });
-    await page.waitForSelector('.kg-ai-on');
-    assert.equal(await page.locator('.kg-ai-tools').getAttribute('open'), null);
+    await preview();
   };
-  await enable('suggest');
-  await add('Scalar multiplication');
-  await page.waitForSelector('.kg-ai-link-suggestion');
-  const allowance = page.locator('.kg-link-ai-review .kg-ai-link-budget');
-  await allowance.filter({ hasText: /4\/5/ }).waitFor();
-  assert.match(await page.innerText('.kg-ai-link-suggestion'), /Matrix multiplication differs from Scalar multiplication\./);
-  assert.equal((await read()).edges.length, 0, 'suggestion without confirmation must not write');
-  const replay = await post('/api/ai/knowledge-links', lastRequest);
-  assert.equal(packets.length, 1, 'a lost response retry must not charge another attempt');
-  const prohibited = await post('/api/knowledge/links', { ...lastRequest, op: 'accept_auto', ids: [replay.edges[0].id] });
-  assert.equal(prohibited.ok, false);
-  assert.equal((await read()).edges.length, 0);
-  await page.check('.kg-ai-link-suggestion input[type=checkbox]');
-  await page.click('.kg-ai-links-accept');
-  await page.waitForSelector('.kg-edge-contrasts');
-  assert.equal(await page.getAttribute('.kg-edge-contrasts', 'marker-mid'), null);
-  assert.match(await page.innerText('.kg-follow'), /—/);
-  // The other knowledge mode consumes from the same SQLite allowance.
+  const chatCalls = () => page.evaluate(() => window.agentCalls);
+  await open();
+  assert.deepEqual(await chatCalls(), []);
+  assert.match(await page.innerText('.kg-ai-link-budget'), /5\/5/);
+  // Failure after a local reservation must force a fresh allowance preview.
+  const dropStart = async route => {
+    if (route.request().postDataJSON().op !== 'start') return route.continue();
+    assert.ok((await (await route.fetch()).json()).token);
+    await route.abort();
+  };
+  await page.route('**/api/knowledge/links', dropStart);
+  await page.click('.kg-ai-links-send');
+  await page.waitForSelector('.kg-ai-links-preview');
+  assert.equal(await page.locator('.kg-ai-link-budget').count(), 0);
+  await page.unroute('**/api/knowledge/links', dropStart);
+  await preview();
+  assert.match(await page.innerText('.kg-ai-link-budget'), /4\/5/);
+  // A changed host while minting a token must not receive a handoff. The old
+  // capability is explicitly revoked rather than silently retargeted or copied.
+  const switched = async route => {
+    if (route.request().postDataJSON().op !== 'start') return route.continue();
+    const res = await route.fetch();
+    await page.evaluate(() => { window.sidecar.conversationId = 'another-target'; });
+    await route.fulfill({ response: res });
+  };
+  await page.route('**/api/knowledge/links', switched);
+  const revoked = page.waitForResponse(r => r.url().endsWith('/api/knowledge/links')
+    && r.request().postDataJSON().op === 'revoke');
+  await page.click('.kg-ai-links-send');
+  assert.equal((await (await revoked).json()).ok, true);
+  assert.deepEqual(await chatCalls(), []);
+  await page.unroute('**/api/knowledge/links', switched);
+  await page.evaluate(() => { window.sidecar.conversationId = 'reviewed-target'; });
+  await preview();
+  assert.match(await page.innerText('.kg-ai-link-budget'), /3\/5/);
+  await page.click('.kg-ai-links-send');
+  await page.waitForSelector('.kg-ai-links-refresh');
+  const [handoff] = await chatCalls();
+  assert.equal(handoff.id, 'reviewed-target');
+  assert.doesNotMatch(handoff.text, /Matrix multiplication|PRIVATE SYNTHETIC SUMMARY|THIS PAGE WAS NOT APPROVED/);
+  const token = handoff.text.match(/ka_[0-9a-f]{64}/)[0];
   execFileSync(py, ['-c', `
 import sys
-sys.path.insert(0, "server")
-import pdf_learning_budget, pdf_store
-with pdf_store._open_rw() as conn:
-    conn.execute("BEGIN IMMEDIATE")
-    pdf_learning_budget.reserve(conn)
-`], { env: { ...process.env, PDF_READER_NOTES_DIR: join(root, 'notes'), PDF_READER_RUN_DIR: join(root, 'run') } });
-  await page.click('.kg-ai-tools > summary');
-  await page.click('.kg-ai-links-settings');
-  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /3\/5/ }).waitFor();
-  let failedStop;
-  const dropFirstStop = route => {
+sys.path.insert(0, 'server')
+from mcp_server import pdf_graph_batch
+token = sys.stdin.read()
+task = pdf_graph_batch(token)
+assert task['phase'] == 'links' and len(task['candidates']) == 1
+assert 'PRIVATE SYNTHETIC SUMMARY' not in str(task) and 'THIS PAGE WAS NOT APPROVED' not in str(task)
+candidate = task['candidates'][0]
+edge = dict(candidate=candidate['id'], excerpt=candidate['evidence'][0], direction='symmetric', relation='contrasts',
+            quote='Matrix multiplication differs from Addition.', reason='The comparison is explicit.')
+assert pdf_graph_batch(token, 0, {'edges': [edge]})['phase'] == 'done'
+`], { input: token, env });
+  await page.waitForSelector('.kg-ai-link-suggestion');
+  assert.match(await page.innerText('.kg-ai-link-suggestion'), /Matrix multiplication differs from Addition\./);
+  assert.equal((await read()).edges.length, 0);
+  assert.equal(await page.isDisabled('.kg-ai-links-accept'), true);
+  await page.check('.kg-ai-link-suggestion input');
+  // A validated rollback is different from a disconnected response: here the
+  // gateway explicitly refuses an outdated checkbox choice and changes nothing.
+  const rejectChoice = async route => {
     const body = route.request().postDataJSON();
-    if (body.op !== 'revoke' || failedStop) return route.continue();
-    failedStop = body;
-    return route.abort();
+    if (body.op !== 'accept') return route.continue();
+    const response = await route.fetch({ postData: JSON.stringify({ ...body, ids: ['outdated-choice'] }) });
+    assert.equal((await response.json()).transaction_rejected, true);
+    await route.fulfill({ response });
   };
-  await page.route('**/api/knowledge/links', dropFirstStop);
-  await page.click('.kg-ai-links-off');
-  await page.locator('.kg-link-ai-dialog .kg-ai-link-status')
-    .filter({ hasText: /server did not confirm|未收到服务端确认/ }).waitFor();
-  await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
-  const retriedStop = page.waitForResponse(r => r.url().endsWith('/api/knowledge/links')
-    && r.request().postDataJSON().op === 'revoke');
-  await page.locator('.kg-ai-links-off').filter({ hasText: /Retry stop|重试停止/ }).click();
-  const stopResponse = await retriedStop;
-  assert.deepEqual(stopResponse.request().postDataJSON(), failedStop);
-  assert.equal((await stopResponse.json()).ok, true);
-  await page.unroute('**/api/knowledge/links', dropFirstStop);
-  await page.waitForSelector('.kg-link-ai-dialog', { state: 'detached' });
-  await page.waitForSelector('.kg-ai-links-settings[aria-pressed=false]', { state: 'attached' });
-  await page.waitForSelector('.kg-ai-on', { state: 'hidden' });
-
-  await enable('auto');
-  let dropped = 0;
-  let autoRequest;
+  await page.route('**/api/knowledge/links', rejectChoice);
+  await page.click('.kg-ai-links-accept');
+  await page.locator('.kg-ai-link-status').filter({ hasText: 'Unknown connection suggestion' }).waitFor();
+  assert.equal(await page.locator('.kg-ai-link-suggestion input').isEnabled(), true);
+  await page.locator('.kg-ai-link-suggestion input').uncheck();
+  assert.equal(await page.isDisabled('.kg-ai-links-accept'), true);
+  assert.equal((await read()).edges.length, 0);
+  await page.unroute('**/api/knowledge/links', rejectChoice);
+  await page.locator('.kg-ai-link-suggestion input').check();
+  let lost;
   await page.route('**/api/knowledge/links', async route => {
     const body = route.request().postDataJSON();
-    if (body.op !== 'accept_auto' || dropped >= 2) return route.continue();
-    // Let the real gateway and worker finish, but lose both HTTP acknowledgments.
-    autoRequest = body;
-    dropped++;
-    const response = await route.fetch();
-    assert.equal((await response.json()).ok, true);
+    if (body.op !== 'accept') return route.continue();
+    if (lost) {
+      assert.deepEqual(body, lost);
+      return route.continue();
+    }
+    lost = body;
+    assert.equal((await (await route.fetch()).json()).ok, true);
     await route.abort();
   });
-  await add('Division');
-  await page.waitForSelector('.kg-ai-links-retry:enabled');
-  assert.equal(dropped, 2);
-  assert.equal((await read()).edges.length, 2);
-  await page.click('.kg-ai-links-retry');
-  await page.locator('.kg-link-ai-review .kg-ai-link-status').filter({ hasText: /Saved 1|已自动保存 1/ }).waitFor();
-  assert.equal(packets.length, 2, 'recovering an automatic commit must not regenerate');
-  await page.click('.kg-link-undo');
+  await page.click('.kg-ai-links-accept');
+  await page.locator('.kg-ai-links-accept').filter({ hasText: /Retry|重试/ }).click();
+  await page.waitForSelector('.kg-link-ai-dialog', { state: 'detached' });
+  await page.waitForSelector('.kg-edge-contrasts');
   assert.equal((await read()).edges.length, 1);
-  await add('Exponentiation');
-  await allowance.filter({ hasText: /1\/5/ }).waitFor();
-  await page.click('.kg-ai-tools > summary');
-  await page.click('.kg-ai-links-settings');
-  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
-  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
-  const interruptBudget = route => route.request().postDataJSON().op === 'budget'
-    ? route.fulfill({ json: { ok: false, error: 'Temporary budget read failure' } }) : route.continue();
-  await page.route('**/api/knowledge/links', interruptBudget);
-  await page.click('.kg-ai-tools > summary');
-  await page.click('.kg-ai-links-settings');
-  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /unavailable|暂时无法/ }).waitFor();
-  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
-  await page.unroute('**/api/knowledge/links', interruptBudget);
-  await page.click('.kg-ai-tools > summary');
-  await page.click('.kg-ai-links-settings');
-  await page.locator('.kg-link-ai-dialog .kg-ai-link-budget').filter({ hasText: /1\/5/ }).waitFor();
-  await page.locator('.kg-link-ai-dialog .kg-ghost-btn').click();
-  await add('Subtraction');
-  await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => { clearInterval(poll); reject(new Error('Expected deferred model answer')); }, 8000);
-    const poll = setInterval(() => {
-      if (staleResponse) { clearTimeout(timeout); clearInterval(poll); resolve(); }
-    }, 50);
-  });
-  const providerClosed = once(staleResponse, 'close', { signal: AbortSignal.timeout(8000) });
-  const revoked = page.waitForResponse(r => r.url().endsWith('/api/knowledge/links') && r.request().postDataJSON().op === 'revoke');
-  await page.click('.kg-close');
-  assert.equal((await (await revoked).json()).ok, true);
-  await providerClosed;
-  assert.equal((await post('/api/knowledge/links', autoRequest)).ok, false, 'revocation must block receipt recovery');
+  assert.equal((await chatCalls()).length, 1);
+  await page.click('.kg-link-undo');
+  await page.waitForSelector('.kg-edge-contrasts', { state: 'detached' });
   const final = await read();
-  assert.equal(final.edges.length, 1);
-  assert.ok(final.nodes.some(n => n.name === 'Subtraction'), 'no lost manual card');
-  assert.ok(final.nodes.every(n => n.stage === 0), 'connections must not change any learning state');
-  assert.equal(packets.length, 4);
-  assert.ok(packets.every(p => p.candidates.length <= 8 && p.excerpts.every(e => e.page === 1)));
-  assert.doesNotMatch(JSON.stringify(packets), /Private synthetic summary|THIS PAGE WAS NOT APPROVED/);
+  assert.deepEqual(final.edges, []);
+  assert.ok(final.nodes.every(n => n.stage === 0));
+  assert.deepEqual(packets, []);
   assert.deepEqual(errors, []);
-  console.log('Knowledge connection browser acceptance passed');
+  console.log('Agent-only connection browser acceptance passed');
 } finally {
   await browser?.close();
   provider.closeAllConnections();

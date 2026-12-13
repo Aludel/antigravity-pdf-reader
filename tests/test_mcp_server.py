@@ -3269,6 +3269,11 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
 
         initial = rpc("status")
         self.assertEqual(initial["chapters"][1], {"page": 10, "title": "Last"})
+        with patch.object(pymupdf.Document, "get_toc", side_effect=RuntimeError("bad bookmarks")):
+            self.assertEqual(rpc("status")["chapters"], [])
+        with patch.object(pymupdf.Document, "get_toc", return_value=[
+                [1, "External", -1], [1, "Missing", None], [1, "   ", 1], [1, "Valid", 4]]):
+            self.assertEqual(rpc("status")["chapters"], [{"page": 4, "title": "Valid"}])
         self.assertEqual(initial["indexed"], 0)
         for invalid in [0, False, 20]:
             with self.assertRaises(self.db.PdfError):

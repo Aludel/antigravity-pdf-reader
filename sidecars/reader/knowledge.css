@@ -98,11 +98,34 @@ body.kg-resizing .kg-resizer::after {
 
 /* ---- Compact 2-row Button-Centric Controls ---- */
 .kg-controls {
+  /* Neutral chrome in both themes, including focus and pressed states. The
+     four line swatches live in the popover, not in the toolbar. */
+  --ag-fg: #222;
+  --ag-fg-2: #414141;
+  --ag-fg-muted: #676767;
+  --ag-bg: #fafafa;
+  --ag-card: #fff;
+  --ag-muted: #f4f4f4;
+  --ag-border: #0002;
+  --ag-hover: #0001;
+  --ag-accent: var(--ag-fg);
+  --ag-accent-fg: var(--ag-card);
+  color: var(--ag-fg);
   position: relative;
   z-index: 9;
   flex: none;
   background: var(--ag-card);
   border-bottom: 1px solid var(--ag-border);
+}
+:root[data-theme="dark"] .kg-controls {
+  --ag-fg: #f4f4f4;
+  --ag-fg-2: #d8d8d8;
+  --ag-fg-muted: #b0b0b0;
+  --ag-bg: #141414;
+  --ag-card: #1b1b1b;
+  --ag-muted: #282828;
+  --ag-border: #fff2;
+  --ag-hover: #fff1;
 }
 .kg-bar {
   position: relative;
@@ -295,13 +318,6 @@ body.kg-resizing .kg-resizer::after {
   color: var(--ag-accent);
 }
 
-.kg-ai-on { display: none; color: var(--ag-accent); }
-.kg-ai-tools:has(.kg-ai-links-settings[aria-pressed=true]) .kg-ai-on {
-  display: inline;
-  font-size: 10px;
-  font-weight: 700;
-}
-
 .kg-dialog button.kg-init-btn {
   height: 28px;
   padding: 0 9px;
@@ -331,15 +347,9 @@ body.kg-resizing .kg-resizer::after {
   font-weight: 600;
   flex: none;
 }
-.kg-dialog button.kg-add {
-  background: color-mix(in srgb, var(--ag-accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--ag-accent) 30%, transparent);
-  color: var(--ag-accent);
-}
-.kg-dialog button.kg-add:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--ag-accent) 22%, transparent);
-  border-color: color-mix(in srgb, var(--ag-accent) 50%, transparent);
-}
+.kg-dialog .kg-action-bar > button:not(:disabled):hover { background: var(--ag-hover); }
+.kg-dialog .kg-action-bar > .kg-star-names-toggle[hidden] { display: none; }
+.kg-dialog .kg-action-bar > .kg-star-names-toggle { font-weight: 500; }
 .kg-dialog .kg-action-bar > button[aria-pressed=true] {
   background: var(--ag-accent);
   color: var(--ag-accent-fg);
@@ -450,6 +460,7 @@ body.kg-resizing .kg-resizer::after {
   border-color: transparent;
 }
 
+.kg-editor-error:not(:empty),
 .kg-error:not(:empty) {
   padding: 8px 14px;
   font-size: 12.5px;
@@ -457,7 +468,7 @@ body.kg-resizing .kg-resizer::after {
   background: color-mix(in srgb, #f43f5e 11%, var(--ag-bg));
   border-bottom: 1px solid color-mix(in srgb, #f43f5e 25%, transparent);
 }
-:root[data-theme="dark"] .kg-error:not(:empty) { color: #fda4af; }
+:root[data-theme="dark"] :is(.kg-error, .kg-editor-error):not(:empty) { color: #fda4af; }
 
 /* ---- Main Split Layout (Side-by-side on wide, stacked sheet on narrow) ---- */
 .kg-body {
@@ -642,26 +653,44 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
 .kg-graph { position: relative; flex: none; }
 .kg-frame:has(.kg-empty-wrap) .kg-graph { margin: auto; }
 .kg-graph > svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.kg-graph .kg-edge,
-.kg-graph .kg-edge-glow,
-.kg-graph .kg-edge-flow { transition: opacity 0.2s ease, stroke-width 0.2s ease; }
-.kg-graph .kg-edge-flow { animation: kg-star-flow 2.6s linear infinite; }
-@keyframes kg-star-flow {
-  from { stroke-dashoffset: 36; }
-  to { stroke-dashoffset: 0; }
-}
+.kg-graph .kg-edge { transition: opacity .14s ease, stroke-width .14s ease; }
+.kg-graph .kg-drawing-line { opacity: .95; pointer-events: none; }
 
-/* Hover neighborhood illumination */
-.kg-graph.kg-has-hover .kg-node { opacity: 0.24; }
-.kg-graph.kg-has-hover .kg-edge,
-.kg-graph.kg-has-hover .kg-edge-glow,
-.kg-graph.kg-has-hover .kg-edge-flow { opacity: 0.06 !important; }
-.kg-graph.kg-has-hover .kg-node.is-lit { opacity: 1; }
-.kg-stars .kg-graph.kg-has-hover .kg-node.is-lit .kg-star-svg { filter: brightness(1.28); }
+/* Show the immediate neighborhood without a second full-size glow path.
+   While drawing, unrelated targets must remain easy to see and select. */
+.kg-graph.kg-has-hover:not(.kg-action-selecting) .kg-node:not(.is-lit) { opacity: .2; }
+.kg-graph.kg-has-hover .kg-edge:not(.is-lit) { opacity: .08; }
+.kg-stars .kg-graph.kg-has-hover .kg-node.is-lit .kg-star-svg { filter: brightness(1.32); }
 .kg-stars .kg-node.is-peeked { z-index: 5; }
-.kg-graph.kg-has-hover .kg-edge.is-lit { opacity: 0.96 !important; stroke-width: 2.5px; }
-.kg-graph.kg-has-hover .kg-edge-glow.is-lit { opacity: 0.34 !important; }
-.kg-graph.kg-has-hover .kg-edge-flow.is-lit { opacity: 0.92 !important; }
+.kg-graph.kg-has-hover .kg-edge.is-lit { opacity: 1; stroke-width: 1.8px; }
+.kg-star-peek {
+  position: absolute;
+  z-index: 7;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(265px, calc(100% - 12px));
+  max-height: calc(100% - 12px);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #f4f8ff;
+  background: rgba(15, 23, 39, .96);
+  border: 1px solid #fff3;
+  box-shadow: 0 8px 24px #0003;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.kg-star-peek strong, .kg-star-peek small { display: block; }
+.kg-star-peek small { color: #becbdf; margin-top: 2px; font-size: 11.5px; }
+.kg-star-peek p {
+  margin: 6px 0 0;
+  color: #dee6f5;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
 
 /* Empty state with direct CTAs */
 .kg-empty-wrap {
@@ -891,12 +920,11 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
 
 /* Link target selection highlight */
 .kg-graph.kg-action-selecting .kg-node { opacity: .34; cursor: not-allowed; }
-.kg-graph.kg-action-selecting .kg-node[aria-pressed=true] { opacity: .68; }
-.kg-graph.kg-action-selecting .kg-node[data-action-target] { opacity: 1; cursor: pointer; }
-.kg-action-selecting .kg-node[data-action-target] .kg-node-label {
-  text-decoration: underline;
-  text-underline-offset: .22em;
+.kg-graph.kg-action-selecting .kg-node[data-link-source] { opacity: 1; }
+.kg-graph.kg-action-selecting .kg-node[data-link-source] .kg-star-svg {
+  filter: drop-shadow(0 0 10px #7dd3fc) brightness(1.6);
 }
+.kg-graph.kg-action-selecting .kg-node[data-action-target] { opacity: 1; cursor: crosshair; }
 .kg-graph.kg-action-selecting .kg-node[data-action-target]:focus-visible {
   outline: 2px solid #7dd3fc;
   outline-offset: 2px;
@@ -987,7 +1015,7 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
 :root[data-theme="dark"] .kg-origin-pill[data-origin="author"] { color: #c4b5fd; }
 :root[data-theme="dark"] .kg-origin-pill[data-origin="supplement"] { color: #fbbf24; }
 
-.kg-details h2 {
+.kg-details h2, .kg-editor h2 {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -1032,6 +1060,8 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
   padding-bottom: 10px;
   border-bottom: 1px solid var(--ag-border);
 }
+.kg-stage-actions { display: flex; gap: 8px; }
+.kg-dialog button.kg-stage-rollback { flex: none; font-weight: 550; white-space: nowrap; }
 .kg-dialog button.kg-stage-advance {
   width: 100%;
   height: 31px;
@@ -1248,7 +1278,6 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
 }
 .kg-field { display: grid; gap: 3px; }
 .kg-field-label { font-size: 11px; font-weight: 550; color: var(--ag-fg-muted); }
-.kg-link-target-box { display: grid; gap: 6px; }
 .kg-link-form :is(input, select),
 .kg-edit-form :is(input, select) {
   height: 28px;
@@ -1270,7 +1299,24 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
   gap: 6px;
 }
 
-/* 4-pill relationship selector inside Link form */
+/* A compact palette anchored just below the toolbar. */
+.kg-link-palette {
+  position: absolute;
+  top: calc(100% + 5px);
+  inset-inline-start: 8px;
+  z-index: 15;
+  width: min(340px, calc(100% - 16px));
+  max-height: min(65dvh, 260px);
+  overflow: auto;
+  padding: 7px;
+  border: 1px solid var(--ag-border);
+  border-radius: 12px;
+  background: var(--ag-card);
+  box-shadow: var(--shadow-pop);
+}
+.kg-link-palette[hidden] { display: none; }
+.kg-dialog .kg-link-palette button:hover:not(:disabled) { background: var(--ag-muted); }
+
 .kg-relation-picker {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1295,10 +1341,10 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
   font-size: 12px;
 }
 .kg-relation-pick svg {
-  width: 30px;
-  height: 10px;
+  width: 42px;
+  height: 12px;
   flex: none;
-  color: color-mix(in srgb, var(--ag-fg) 42%, var(--kg-line));
+  color: color-mix(in srgb, var(--ag-fg) 28%, var(--kg-line));
 }
 .kg-relation-pick[data-relation=requires] { --kg-line: #64d2ff; }
 .kg-relation-pick[data-relation=applies] { --kg-line: #34d399; }
@@ -1321,10 +1367,6 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
   background: var(--ag-muted);
   border: 1px dashed var(--ag-border);
 }
-.kg-link-preview-card.is-ready {
-  border-style: solid;
-  border-color: color-mix(in srgb, var(--ag-accent) 40%, var(--ag-border));
-}
 .kg-link-direction {
   margin: 0;
   font-size: 12px;
@@ -1342,16 +1384,68 @@ body.kg-sheet-resizing .kg-sheet-resizer::before {
   white-space: nowrap;
 }
 
-:is(.kg-edit-form, .kg-link-preview) .kg-form-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 4;
-  margin: 2px -13px 0;
-  padding: 9px 13px 12px;
-  border-top: 1px solid var(--ag-border);
+/* One centered window for all card entry points and explicit edge edits.
+   Keep controls outside the scroller, including on a short viewport. */
+.kg-editor {
+  position: fixed;
+  inset: 0;
+  width: min(460px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  margin: auto;
+  color: var(--ag-fg);
   background: var(--ag-card);
-  box-shadow: 0 -4px 12px color-mix(in srgb, var(--ag-bg) 35%, transparent);
+  border: 1px solid var(--ag-card-border);
+  border-radius: 16px;
+  box-shadow: 0 18px 60px #0004;
+  overflow: hidden;
+  font: inherit;
+  overflow-wrap: anywhere;
 }
+.kg-editor[open] { display: flex; flex-direction: column; }
+.kg-editor::backdrop { background: rgb(0 0 0 / .45); }
+.kg-editor-content {
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 20px;
+  overscroll-behavior: contain;
+}
+.kg-editor-status:not(:empty), .kg-editor-error:not(:empty) {
+  flex: none;
+  max-height: 25dvh;
+  overflow: auto;
+  padding: 8px 20px;
+  font-size: 12px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--ag-border);
+}
+.kg-editor-status:not(:empty) { background: var(--ag-muted); }
+.kg-editor-content > [inert] { opacity: .55; }
+.kg-editor .kg-form { gap: 12px; }
+.kg-editor .kg-form-title { margin: 0 0 2px; font-size: 16px; }
+.kg-editor .kg-field { gap: 5px; }
+.kg-editor .kg-field-label { font-size: 12px; }
+.kg-editor .kg-field :is(input, select, textarea) {
+  min-height: 33px;
+  padding-inline: 9px;
+  font-size: 13px;
+  font-weight: 400;
+  background: var(--ag-bg);
+}
+.kg-editor .kg-field textarea { min-height: 70px; }
+.kg-editor .kg-field :is(input, select, textarea):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ag-fg) 55%, transparent);
+  outline-offset: 0;
+}
+.kg-editor .kg-card-actions { margin-bottom: 12px; }
+.kg-editor .kg-disclosure > :not(summary) { margin-block-start: 9px; }
+.kg-editor .kg-summary:not(:empty) { margin-top: 12px; }
+.kg-editor .kg-remove-confirm { padding-bottom: 0; }
+.kg-editor-footer { flex: none; padding: 11px 20px; border-top: 1px solid var(--ag-border); }
+.kg-editor-footer .kg-form-actions { margin-top: 0; }
+.kg-dialog .kg-editor-footer button { min-height: 32px; }
+
 .kg-form-actions {
   display: flex;
   justify-content: flex-end;
@@ -1709,7 +1803,7 @@ details[open] > .kg-step-summary::after { content: '▴'; }
 /* ---- Responsive: Stacked Sheet on Narrow Dock / Phone (Zero Horizontal Overflow) ---- */
 @container kg-panel (max-width: 740px) {
   .kg-body,
-  .kg-dialog:has(.kg-results, .kg-edit-form, .kg-link-preview, .kg-remove-confirm) .kg-body {
+  .kg-dialog:has(.kg-results) .kg-body {
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -1728,11 +1822,7 @@ details[open] > .kg-step-summary::after { content: '▴'; }
     height: var(--kg-sheet-height, auto);
     max-height: var(--kg-sheet-height, min(50%, 380px));
   }
-  :is(.kg-edit-form, .kg-link-preview) .kg-form-actions {
-    margin-inline: -12px;
-    padding-inline: 12px;
-  }
-  .kg-dialog:has(.kg-results, .kg-edit-form, .kg-link-preview, .kg-remove-confirm) .kg-details {
+  .kg-dialog:has(.kg-results) .kg-details {
     max-height: var(--kg-sheet-height, min(70%, 560px));
   }
 }
@@ -1745,14 +1835,25 @@ details[open] > .kg-step-summary::after { content: '▴'; }
   .kg-dialog button.kg-init-btn { padding: 0 7px; font-size: 11px; }
   .kg-hud { right: 8px; bottom: 8px; }
 }
+@container kg-panel (max-width: 390px) {
+  .kg-action-bar { gap: 4px; }
+  .kg-dialog .kg-action-bar > button { padding-inline: 7px; font-size: 11.5px; }
+  .kg-search-wrap { order: 3; flex-basis: 100%; }
+  .kg-ai-tools { margin-inline-start: auto; }
+  .kg-bar-actions { flex-wrap: wrap; max-width: 100%; }
+  .kg-dialog .kg-view-tools { position: static; }
+  .kg-dialog .kg-view-tools > .kg-tools-menu { inset-inline-end: 8px; }
+}
 @media (pointer: coarse) {
   .kg-dialog .kg-action-bar > button,
+  .kg-dialog .kg-editor-footer button,
+  .kg-dialog .kg-stage-rollback,
   .kg-tools > summary,
   .kg-dialog button.kg-stage-advance { min-height: 36px; }
 }
 @media (max-width: 780px) {
   .kg-body,
-  .kg-dialog:has(.kg-results, .kg-edit-form, .kg-link-preview, .kg-remove-confirm) .kg-body {
+  .kg-dialog:has(.kg-results) .kg-body {
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -1771,17 +1872,13 @@ details[open] > .kg-step-summary::after { content: '▴'; }
     height: var(--kg-sheet-height, auto);
     max-height: var(--kg-sheet-height, min(50%, 380px));
   }
-  :is(.kg-edit-form, .kg-link-preview) .kg-form-actions {
-    margin-inline: -12px;
-    padding-inline: 12px;
-  }
-  .kg-dialog:has(.kg-results, .kg-edit-form, .kg-link-preview, .kg-remove-confirm) .kg-details {
+  .kg-dialog:has(.kg-results) .kg-details {
     max-height: var(--kg-sheet-height, min(70%, 560px));
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .kg-node, .kg-edge, .kg-stars .kg-node .kg-star-svg { transition: none !important; }
-  .kg-frame.kg-stars::before, .kg-star-corona, .kg-star-rays, .kg-star-flare, .kg-sparkle, .kg-edge-flow { animation: none !important; }
+  .kg-frame.kg-stars::before, .kg-star-corona, .kg-star-rays, .kg-star-flare, .kg-sparkle { animation: none !important; }
   .kg-star-flare { opacity: 0.24; transform: scale(1.18); }
   .kg-flare-2 { transform: rotate(45deg) scale(1.12); }
 }
