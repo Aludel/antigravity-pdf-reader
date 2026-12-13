@@ -2,8 +2,8 @@
  * PDF Reader v2 front-end — Pure Context Supply Mode.
  *
  * Features:
- * - Zero built-in chat composer (all questions flow through the host's native Ask input).
- * - Focus-safe automatic selection + explicit pinned context chip (text or high-res area crop).
+ * - Selection questions save one annotation or share selected materials with the host chat.
+ * - Focus-safe passive live selection for ordinary reading questions.
  * - 1-step Area Marquee (A or Option/Alt + drag) with 2.5x-3x pdf.js crop & `kind:"area"` notes.
  * - Slimmed selection toolbar with 2.5s inline follow-up (Add Note / Undo).
  * - Academic navigation: Back/Forward stack (⌘[/⌘]), 350ms internal link hover peek,
@@ -56,7 +56,7 @@ const I18N = {
     openNotesFolder: '打开笔记目录',
     noRecent: '暂无最近打开的 PDF',
     emptyTitle: '边读 PDF，边无感同步上下文',
-    emptyDesc: '选词高亮，按住 Option 框选公式或图表，在主对话框提问。笔记保存在本地，已有 Markdown 文件默认等待合并。',
+    emptyDesc: '选中文字或按住 Option 拖拽框选图片。可以就地提问并批注，也可以收集材料后在对话中提问。',
     emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
     dropLabel: '松开鼠标打开 PDF',
     opening: (n) => `正在打开 ${n}…`,
@@ -76,18 +76,19 @@ const I18N = {
     nativeChip: 'PDF 原生',
     addNoteChip: '＋ 页笔记',
     noteBtn: '批注',
-    pinBtn: '快捷提问',
-    pinTitle: '单条快捷提问：暂存当前内容，直接切到对话框提问',
-    areaPinBtn: '快捷提问',
-    areaPinTitle: '单条快捷提问：暂存此截图，直接切到对话框提问',
-    addTrayBtn: '＋ 多选/批注',
-    addTrayTitle: '加入多选收集栏：支持跨页攒多条文字或截图一起提问，或生成 AI 批注写回 PDF',
+    annotateBtn: '提问并批注',
+    annotateTitle: '回答写在这处选区旁，不修改源 PDF',
+    addTrayBtn: '＋ 加入对话',
+    addTrayTitle: '收集这处材料，与其他文字或截图一起在对话中提问',
+    askCrossPage: '批注需锚定同一页。跨页材料可用「加入对话」。',
+    captureUnavailable: '无法读取这张截图，请重新框选。',
+    legacyAnnotationPending: '旧版自动批注尚未确认关闭。正在重试，不会继续续期。',
     copyBtn: '复制',
     copyImgBtn: '复制图片',
     copied: '已复制',
     copyFailed: '无法自动复制，请手动复制。',
     copiedImg: '已复制截图到剪贴板',
-    copyImgFail: '复制图片失败，请尝试「快捷提问」',
+    copyImgFail: '复制图片失败。可在阅读器内提问，或加入对话。',
     highlighted: '✓ 已标注',
     addComment: '写批注',
     undo: '撤销',
@@ -103,13 +104,6 @@ const I18N = {
     areaOff: '框选模式已关闭',
     areaSaved: '已保存区域截图笔记',
     areaOutside: '框选区域不在页面内',
-    ctxPinnedSel: (p) => `快捷提问 · ${p} 选区`,
-    ctxPinnedArea: (p) => `快捷提问 · ${p} 截图`,
-    ctxPinnedToast: '已设为快捷提问，直接去对话框提问即可',
-    ctxPinnedStandalone: '已设为快捷提问并复制引用提示，切回对话提问即可',
-    ctxCleared: '已清除快捷提问内容',
-    ctxPreview: '预览',
-    ctxTip: '单条快捷提问：直接在主对话框打字提问，Agent 会自动带入这条内容。',
     darkPages: '深色护眼页面',
     autoHideBar: '自动隐藏顶栏',
     showNativeAnnots: '显示 PDF 原生批注',
@@ -148,7 +142,6 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp} (PDF p.${p})` : `第 ${p} 页`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp}` : `p.${p}`),
     jump: '跳转',
-    pinCtx: '快捷提问',
     copy: '复制',
     copyAns: '复制回答',
     del: '删除',
@@ -195,7 +188,7 @@ const I18N = {
     openNotesFolder: 'Open Notes Folder',
     noRecent: 'No recent PDFs yet',
     emptyTitle: 'Read PDFs with Live Context',
-    emptyDesc: 'Highlight text, Option+drag to crop equations or figures, and ask naturally in the main chat. Review drafts before updating existing Markdown files.',
+    emptyDesc: 'Select text or Option-drag a figure. Ask for an annotation beside it, or collect items to ask in chat.',
     emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
     dropLabel: 'Drop PDF to Open',
     opening: (n) => `Opening ${n}…`,
@@ -215,18 +208,19 @@ const I18N = {
     nativeChip: 'PDF Native',
     addNoteChip: '＋ Note',
     noteBtn: 'Note',
-    pinBtn: 'Quick Ask',
-    pinTitle: 'Single quick ask: pin this selection and ask directly in chat',
-    areaPinBtn: 'Quick Ask',
-    areaPinTitle: 'Single quick ask: pin this crop and ask directly in chat',
-    addTrayBtn: '＋ Multi / AI Note',
-    addTrayTitle: 'Add to multi-item collector: combine selections/crops across pages or generate an AI PDF annotation',
+    annotateBtn: 'Ask & annotate',
+    annotateTitle: 'Save the answer beside this selection without changing the PDF',
+    addTrayBtn: '＋ Add to chat',
+    addTrayTitle: 'Collect this material to ask in chat with other text or crops',
+    askCrossPage: 'An annotation needs one page. Use Add to chat for cross-page selections.',
+    captureUnavailable: 'Could not read this image. Select the area again.',
+    legacyAnnotationPending: 'Legacy automatic annotations have not been confirmed off. Retrying without renewing access.',
     copyBtn: 'Copy',
     copyImgBtn: 'Copy Image',
     copied: 'Copied',
     copyFailed: 'Could not copy automatically. Copy the text manually.',
     copiedImg: 'Image copied to clipboard',
-    copyImgFail: 'Could not copy image; use Quick Ask instead',
+    copyImgFail: 'Could not copy the image. You can still ask about it here or add it to chat.',
     highlighted: '✓ Highlighted',
     addComment: 'Add Note',
     undo: 'Undo',
@@ -242,13 +236,6 @@ const I18N = {
     areaOff: 'Area marquee OFF',
     areaSaved: 'Saved area capture note',
     areaOutside: 'Selected area is outside the page',
-    ctxPinnedSel: (p) => `Quick Ask · ${p} selection`,
-    ctxPinnedArea: (p) => `Quick Ask · ${p} crop`,
-    ctxPinnedToast: 'Pinned for Quick Ask — ask directly in the main chat',
-    ctxPinnedStandalone: 'Pinned for Quick Ask & ref copied — ask in your chat',
-    ctxCleared: 'Cleared Quick Ask context',
-    ctxPreview: 'Preview',
-    ctxTip: 'Single Quick Ask: type naturally in the main chat — the agent reads this item automatically.',
     darkPages: 'Dark Pages',
     autoHideBar: 'Auto-hide Top Bar',
     showNativeAnnots: 'Show Native PDF Annotations',
@@ -287,7 +274,6 @@ const I18N = {
     pageLabel: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp} (PDF p.${p})` : `Page ${p}`),
     shortPage: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp}` : `p.${p}`),
     jump: 'Jump',
-    pinCtx: 'Quick Ask',
     copy: 'Copy',
     copyAns: 'Copy Answer',
     del: 'Delete',
@@ -352,7 +338,6 @@ const S = {
   pen: false,
   areaMode: false,
   color: 'yellow',
-  activeContext: null, // { kind:'selection'|'area', doc_id, page, book_page, quote, bbox, dataUrl?, image?, updated_at }
   drawerTab: 'notes',
   filter: 'all',
   activeId: null,
@@ -367,10 +352,6 @@ const S = {
   unanchorable: new Set(),
   ocrChecked: new Set(),
   night: false,
-  autoAnnotate: false,
-  annotationMode: '',
-  annotationSession: '',
-  annotationRevision: '',
   autoHideBar: false, // Fixed top bar by default (opt-in Auto-hide in More menu)
   backStack: [],
   forwardStack: [],
@@ -600,33 +581,26 @@ function applyI18n() {
   $('fchip-native').textContent = t.nativeChip;
   $('drawer-add-note').textContent = t.addNoteChip;
   $('sel-comment').textContent = t.noteBtn;
-  setIconLabel($('sel-pin'), 'ask', t.pinBtn);
-  $('sel-pin').title = t.pinTitle;
-  if ($('sel-tray')) {
-    $('sel-tray').textContent = t.addTrayBtn;
-    $('sel-tray').title = t.addTrayTitle;
+  for (const id of ['sel-annotate', 'area-annotate', 'pop-annotate']) {
+    setIconLabel($(id), 'ask', t.annotateBtn);
+    $(id).title = t.annotateTitle;
+  }
+  for (const id of ['sel-tray', 'area-tray', 'pop-tray']) {
+    $(id).textContent = t.addTrayBtn;
+    $(id).title = t.addTrayTitle;
   }
   $('sel-copy').textContent = t.copyBtn;
   $('sel-followup-label').textContent = t.highlighted;
   $('sel-followup-comment').textContent = t.addComment;
   $('sel-followup-undo').textContent = t.undo;
-  setIconLabel($('area-pin'), 'ask', t.areaPinBtn);
-  $('area-pin').title = t.areaPinTitle;
-  if ($('area-tray')) {
-    $('area-tray').textContent = t.addTrayBtn;
-    $('area-tray').title = t.addTrayTitle;
-  }
   $('area-copy').textContent = t.copyImgBtn;
-  setIconLabel($('pop-pin'), 'ask', t.pinCtx);
-  $('pop-pin').title = t.pinTitle;
   $('pop-copy').textContent = t.copyBtn;
+  $('legacy-annotation-status').textContent = t.legacyAnnotationPending;
   $('pn-text').placeholder = t.pageNotePlaceholder;
   $('pn-cancel').textContent = t.cancel;
   $('pn-save').textContent = t.save;
   $('modal-cancel').textContent = t.cancel;
   $('modal-ok').textContent = t.ok;
-  $('ctx-preview-btn').textContent = t.ctxPreview;
-  $('ctx-preview-tip').textContent = t.ctxTip;
   $('offset-title').textContent = t.offsetTitle;
   $('offset-reset').textContent = t.resetZero;
   $('offset-save').textContent = t.apply;
@@ -652,7 +626,6 @@ function applyI18n() {
     $('btn-knowledge').setAttribute('aria-label', kLabel);
   }
   $('mi-night').textContent = t.darkPages;
-  renderAutoAnnotate();
   $('mi-autohide').textContent = t.autoHideBar;
   $('mi-native').textContent = t.showNativeAnnots;
   $('mi-lang').textContent = t.langToggle;
@@ -671,7 +644,6 @@ function applyI18n() {
   updateDocUI();
   updateZoomLabel();
   updateNavHistoryUI();
-  renderContextChip();
   if (drawerOpen()) renderDrawer();
   window.__pdfReaderM1?.onLangChanged?.(S.lang);
 }
@@ -1428,11 +1400,6 @@ async function openDoc(doc, { page = 0 } = {}) {
   S.ocrChecked.clear();
   undoStack.length = 0;
   redoStack.length = 0;
-  // Clear pinned context from previous document
-  if (S.activeContext && S.activeContext.doc_id !== doc.id) {
-    S.activeContext = null;
-    renderContextChip();
-  }
   pdfViewer.setDocument(pdf);
   linkService.setDocument(pdf, null);
   if (old) old.destroy();
@@ -1462,7 +1429,7 @@ async function openDoc(doc, { page = 0 } = {}) {
       S.pageLabels = labels;
       api('/api/doc/meta', { doc: doc.id, fp: doc.fp, page_labels: labels }).catch(() => {});
       updatePageUI();
-      if (drawerOpen()) renderDrawer();
+    if (drawerOpen()) renderDrawer();
       reportState();
     }
   }).catch(() => {});
@@ -1476,7 +1443,7 @@ async function openDoc(doc, { page = 0 } = {}) {
   });
 
   if (S.showNativeAnnots) loadNativeAnnots();
-  reportState({ immediate: true, sendActiveContext: true });
+  reportState({ immediate: true });
   loadLibrary().catch(() => {});
 }
 
@@ -1569,7 +1536,6 @@ async function savePageOffset(newOffset) {
     else S.doc.pdf_offset = off;
     $('offset-popover').classList.add('hidden');
     updatePageUI();
-    renderContextChip();
     if (drawerOpen()) renderDrawer();
     reportState({ immediate: true });
     toast(T().offsetSaved(off));
@@ -1597,220 +1563,51 @@ $('offset-input').addEventListener('keydown', (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// Pinned Context Chip (Pure Context Supply Mode)
+// Retire legacy live writeback; the new reader never creates or renews a grant.
 // ---------------------------------------------------------------------------
 
-let contextPreviewRequest = null;
-
-function hideContextPreview() {
-  contextPreviewRequest = null;
-  $('ctx-preview').classList.add('hidden');
-  revokeThumbUrl($('ctx-preview-img'));
-}
-
-function renderContextChip() {
-  const chip = $('ctx-chip');
-  const ac = S.activeContext;
-  if (!ac || !S.doc || (ac.doc_id && ac.doc_id !== S.doc.id)) {
-    chip.classList.add('hidden');
-    hideContextPreview();
-    return;
-  }
-  const pageText = T().shortPage(ac.page, bookPageFor(ac.page));
-  $('ctx-chip-text').textContent = ac.kind === 'area' ? T().ctxPinnedArea(pageText) : T().ctxPinnedSel(pageText);
-  chip.classList.remove('hidden');
-}
-
-function toggleContextPreview() {
-  const box = $('ctx-preview');
-  const ac = S.activeContext;
-  if (!ac || !box.classList.contains('hidden')) {
-    hideContextPreview();
-    return;
-  }
-  const pageText = T().pageLabel(ac.page, bookPageFor(ac.page));
-  setIconLabel($('ctx-preview-title'), ac.kind === 'area' ? 'area' : 'ask', pageText);
-  const img = $('ctx-preview-img');
-  const qEl = $('ctx-preview-quote');
-  if (ac.kind === 'area') {
-    qEl.classList.add('hidden');
-    img.classList.remove('hidden');
-    if (ac.dataUrl) {
-      img.src = ac.dataUrl;
-    } else {
-      const request = {};
-      contextPreviewRequest = request;
-      loadCaptureThumb(img, ac.image || '__context__', {
-        noCache: !ac.image,
-        isCurrent: () => contextPreviewRequest === request && S.activeContext === ac,
-      });
-    }
-  } else {
-    img.classList.add('hidden');
-    qEl.classList.remove('hidden');
-    qEl.textContent = ac.quote || '';
-  }
-  box.classList.remove('hidden');
-}
-
-const MODE_KEY = 'pdf-reader-annotation-mode';
-let modeSaving = false;
-let revoking = false;
-let lastStateSent = 0;
-let leaseTimer = 0;
-let leaseFailed = false;
+const LEGACY_MODE_KEY = 'pdf-reader-annotation-mode';
+let legacyModeRetired = false;
+let legacyModeRequest = false;
 
 function currentConversation() {
   return String(window.sidecar?.conversationId ?? params.get('conversationId') ?? '').trim();
 }
 
-function renderAutoAnnotate() {
-  const btn = $('btn-auto-annotate');
-  const zh = S.lang === 'zh';
-  const label = zh ? 'AI 回答自动写入批注' : 'Always annotate AI answers';
-  const warning = revoking
-    ? (zh ? '尚未确认关闭。旧授权最长仍有效 30 秒，正在重试。' : 'Opt-out pending. Prior access can last up to 30 seconds. Retrying.')
-    : leaseFailed ? (zh ? '未能续期。旧授权最长仍有效 30 秒，正在重试。' : 'Renewal failed. Prior access can last up to 30 seconds. Retrying.') : '';
-  $('auto-annotate-label').textContent = revoking ? (zh ? '关闭中' : 'Disabling…')
-    : leaseFailed ? (zh ? '同步失败' : 'Sync failed') : (zh ? '自动批注' : 'Auto-note');
-  btn.classList.toggle('active', S.autoAnnotate);
-  btn.setAttribute('aria-pressed', String(S.autoAnnotate));
-  btn.setAttribute('aria-label', warning || label);
-  btn.setAttribute('aria-busy', String(modeSaving || revoking));
-  btn.disabled = modeSaving;
-  btn.title = warning || label + (S.autoAnnotate ? (zh ? ' · 已开启' : ' · On') : (zh ? ' · 已关闭' : ' · Off'));
-  window.__pdfReaderM1?.renderTray();
-}
-
-function annotationRenewalFailed() {
-  if (revoking || !S.autoAnnotate || !S.doc || leaseFailed) return;
-  leaseFailed = true;
-  S.annotationSession = '';
-  renderAutoAnnotate();
-  toast($('btn-auto-annotate').title);
-}
-
-function setAnnotationMode(mode, enabled) {
-  clearTimeout(leaseTimer);
-  leaseFailed = false;
-  S.annotationMode = mode.revision;
-  S.autoAnnotate = enabled;
-  S.annotationSession = '';
-  S.annotationRevision = '';
-  renderAutoAnnotate();
-}
-
-async function readAnnotationMode() {
+async function retireLegacyAnnotationMode() {
+  if (legacyModeRetired || legacyModeRequest) return;
+  legacyModeRequest = true;
   try {
-    // A new or reloaded tab may itself be offline. Preserve a pending opt-out
-    // until the server confirms it, even if this first lookup fails.
-    if (!modeSaving && !revoking && localStorage.getItem(MODE_KEY) === 'revoking') {
-      revoking = true;
-      setAnnotationMode({ revision: S.annotationMode }, true);
-    }
+    if (localStorage.getItem(LEGACY_MODE_KEY)) $('legacy-annotation-status').hidden = false;
+  } catch {}
+  try {
     const mode = await api('/api/annotation-mode', {});
-    if (modeSaving) return;
-    const saved = localStorage.getItem(MODE_KEY);
-    revoking = saved === 'revoking' && mode.enabled;
-    setAnnotationMode(mode, mode.enabled && (revoking || saved === mode.revision));
-  } catch {
-    // Never infer consent just from a browser preference, or report a pending revoke as successful.
-    if (!modeSaving && !revoking) setAnnotationMode({ revision: '' }, false);
-  }
-}
-
-async function changeAnnotationMode(enabled) {
-  if (modeSaving) return;
-  modeSaving = true;
-  if (!enabled) {
-    revoking = true;
-    clearTimeout(leaseTimer);
-    try { localStorage.setItem(MODE_KEY, 'revoking'); } catch {}
-  }
-  renderAutoAnnotate();
-  try {
-    // Revocation bypasses queued state uploads and takes effect before the UI says "off".
-    const mode = await api('/api/annotation-mode', { enabled, expected: S.annotationMode });
-    if (mode.enabled !== enabled) throw new Error('Setting not confirmed');
-    revoking = false;
-    try { localStorage.setItem(MODE_KEY, enabled ? mode.revision : ''); } catch {}
-    setAnnotationMode(mode, enabled);
-    void reportState({ immediate: true });
-    toast(enabled
-      ? (S.lang === 'zh' ? '已开启自动批注。宿主对话需支持 MCP 写回。' : 'Auto-annotation on. Host chat requires MCP writeback.')
-      : (S.lang === 'zh' ? '已关闭自动批注' : 'Auto-annotation off'));
-  } catch {
-    if (enabled) {
-      toast(S.lang === 'zh' ? '未确认开启，请检查连接后重试。' : 'Enable not confirmed. Check the connection and retry.');
-      void readAnnotationMode();
-    } else {
-      // A normal state write is an additional fail-closed path if just this endpoint failed.
-      void reportState({ immediate: true });
-      toast($('btn-auto-annotate').title);
+    if (mode.enabled === true) {
+      $('legacy-annotation-status').hidden = false;
+      // Also tell an old tab on the same origin to stop its renewals.
+      try { localStorage.setItem(LEGACY_MODE_KEY, 'revoking'); } catch {}
+      const revoked = await api('/api/annotation-mode', { enabled: false });
+      if (revoked.enabled !== false) return;
+    } else if (mode.enabled !== false) {
+      return;
     }
+    legacyModeRetired = true;
+    try { localStorage.removeItem(LEGACY_MODE_KEY); } catch {}
+    $('legacy-annotation-status').hidden = true;
+  } catch {
+    // Keep the warning if a previous grant or an unconfirmed revoke was known.
+    // No message claims successful revocation until the gateway confirms it.
   } finally {
-    modeSaving = false;
-    renderAutoAnnotate();
+    legacyModeRequest = false;
   }
 }
 
-$('btn-auto-annotate').addEventListener('click', () => changeAnnotationMode(!S.autoAnnotate && !revoking));
-window.addEventListener('storage', e => {
-  if (e.key !== MODE_KEY) return;
-  if (e.newValue === 'revoking') {
-    revoking = true;
-    clearTimeout(leaseTimer);
-    renderAutoAnnotate();
+window.addEventListener('storage', event => {
+  if (event.key === LEGACY_MODE_KEY && event.newValue && !legacyModeRequest) {
+    legacyModeRetired = false;
+    void retireLegacyAnnotationMode();
   }
-  void readAnnotationMode();
 });
-
-async function prepareAutoAnnotation() {
-  if (!S.autoAnnotate || revoking || !await reportState({ immediate: true })) return null;
-  if (!S.autoAnnotate || revoking || !S.annotationSession || S.cid !== currentConversation()) return null;
-  return { auto_annotate: true, annotation_session: S.annotationSession, cid: S.cid };
-}
-
-async function setActiveContext(ctx) {
-  if (!ctx || !S.doc) {
-    S.activeContext = null;
-    renderContextChip();
-    await reportState({ immediate: true, sendActiveContext: true });
-    toast(T().ctxCleared);
-    return;
-  }
-  const page = ctx.page || S.page || 1;
-  const bp = bookPageFor(page);
-  S.activeContext = {
-    kind: ctx.kind === 'area' ? 'area' : 'selection',
-    doc_id: S.doc.id,
-    page,
-    book_page: bp,
-    quote: String(ctx.quote || '').slice(0, 4000),
-    bbox: ctx.bbox || null,
-    dataUrl: ctx.dataUrl || '',
-    image: ctx.image || '',
-    updated_at: new Date().toISOString(),
-  };
-  renderContextChip();
-  const published = await reportState({ immediate: true, sendActiveContext: true, includeImageUpload: Boolean(ctx.dataUrl) });
-  // In standalone mode, also put a concise hint on clipboard so user can paste or just ask
-  if (window.__PDF_READER_STANDALONE__) {
-    const ref = `[PDF: ${cleanTitle(S.doc.name)}, ${T().shortPage(page, bp)}]${ctx.quote ? ` "${ctx.quote.slice(0, 140)}"` : ' [Area capture pinned]'}`;
-    const canAnnotate = published && S.autoAnnotate && !revoking && S.annotationSession && S.cid === currentConversation();
-    const instruction = canAnnotate ? (S.lang === 'zh'
-      ? '请先调用 pdf_current()，按 annotation_request 将本次完整回答写回 PDF 批注。'
-      : 'Call pdf_current() and follow annotation_request to save the full answer as a PDF annotation.') : '';
-    copyText(ref + (instruction ? '\n' + instruction : ''), true).catch(() => {});
-    toast(T().ctxPinnedStandalone, 3200);
-  } else {
-    toast(T().ctxPinnedToast, 2600);
-  }
-}
-
-$('ctx-preview-btn').addEventListener('click', toggleContextPreview);
-$('ctx-preview-close').addEventListener('click', hideContextPreview);
-$('ctx-clear-btn').addEventListener('click', () => setActiveContext(null));
 
 // ---------------------------------------------------------------------------
 // annotations: local state
@@ -2489,24 +2286,30 @@ for (const b of document.querySelectorAll('.palette .swatch')) {
 
 let areaDrag = null;
 let areaDraft = null; // { page, bbox: [x,y,w,h], dataUrl, anchor }
+let pendingAreaCrop = null;
 
 function cancelAreaDraft() {
+  areaDrag = null;
+  pendingAreaCrop = null;
   areaDraft = null;
+  $('crop-overlay').classList.add('hidden');
+  $('crop-box').classList.add('hidden');
+  $('crop-hint').classList.remove('hidden');
   $('area-draft-box').classList.add('hidden');
   $('area-toolbar').classList.add('hidden');
 }
 
-/** High-res 2.5x-3x crop of a normalized bbox [x,y,w,h] on `pageNumber` using pdf.js page render (with HiDPI canvas fallback). */
-async function renderHighResCrop(pageNumber, pageDiv, bbox) {
+/** High-res crop of a normalized bbox on one page; keep both render paths within the snapshot image limit. */
+async function renderHighResCrop(pdf, pageNumber, pageDiv, bbox) {
   const [nx, ny, nw, nh] = bbox;
   try {
-    const page = await S.pdf.getPage(pageNumber);
+    const page = await pdf.getPage(pageNumber);
     const rotation = (page.rotate + (pdfViewer.pagesRotation || 0)) % 360;
     const baseVp = page.getViewport({ scale: 1, rotation });
     const rawW = Math.max(1, baseVp.width * nw);
     const rawH = Math.max(1, baseVp.height * nh);
     const maxScaleForCap = 2200 / Math.max(rawW, rawH);
-    const targetScale = clamp(Math.min(2.8, maxScaleForCap), 1.5, 3.0);
+    const targetScale = Math.min(2.8, maxScaleForCap);
     const vp = page.getViewport({ scale: targetScale, rotation });
 
     const out = document.createElement('canvas');
@@ -2533,8 +2336,9 @@ async function renderHighResCrop(pageNumber, pageDiv, bbox) {
     const sw = Math.max(2, nw * canvas.width);
     const sh = Math.max(2, nh * canvas.height);
     const out = document.createElement('canvas');
-    out.width = Math.round(sw);
-    out.height = Math.round(sh);
+    const scale = Math.min(1, 2200 / Math.max(sw, sh));
+    out.width = Math.max(2, Math.round(sw * scale));
+    out.height = Math.max(2, Math.round(sh * scale));
     const ctx = out.getContext('2d');
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, out.width, out.height);
@@ -2554,7 +2358,7 @@ container.addEventListener('pointerdown', (e) => {
   closePopover(true);
   cancelAreaDraft();
   const sh = viewerShell.getBoundingClientRect();
-  areaDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sh };
+  areaDrag = { x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, sh, pdf: S.pdf, load: S.loadToken };
   const box = $('crop-box');
   box.style.cssText = `left:${e.clientX - sh.left}px;top:${e.clientY - sh.top}px;width:0;height:0`;
   box.classList.remove('hidden');
@@ -2609,13 +2413,19 @@ window.addEventListener('pointerup', async (e) => {
     return;
   }
 
-  const bbox = [
-    Math.round(clamp((best.ix0 - best.pr.left) / best.pr.width, 0, 1) * 10000) / 10000,
-    Math.round(clamp((best.iy0 - best.pr.top) / best.pr.height, 0, 1) * 10000) / 10000,
-    Math.round(clamp((best.ix1 - best.ix0) / best.pr.width, 0, 1) * 10000) / 10000,
-    Math.round(clamp((best.iy1 - best.iy0) / best.pr.height, 0, 1) * 10000) / 10000,
-  ];
-  const dataUrl = await renderHighResCrop(best.page, best.pageDiv, bbox);
+  const normalize = (value) => Math.round(clamp(value, 0, 1) * 10000) / 10000;
+  const x = normalize((best.ix0 - best.pr.left) / best.pr.width);
+  const y = normalize((best.iy0 - best.pr.top) / best.pr.height);
+  const right = normalize((best.ix1 - best.pr.left) / best.pr.width);
+  const bottom = normalize((best.iy1 - best.pr.top) / best.pr.height);
+  const bbox = [x, y, right - x, bottom - y];
+  if (bbox[2] <= 0 || bbox[3] <= 0 || S.pdf !== drag.pdf || S.loadToken !== drag.load) return;
+  pendingAreaCrop = drag;
+  const dataUrl = await renderHighResCrop(drag.pdf, best.page, best.pageDiv, bbox);
+  // Resolving pdf.js work can take long enough for another gesture or book
+  // to cancel this preview. Do not offer old pixels as the new selection.
+  if (pendingAreaCrop !== drag || S.pdf !== drag.pdf || S.loadToken !== drag.load) return;
+  pendingAreaCrop = null;
   if (!dataUrl) {
     toast(T().areaOutside);
     return;
@@ -2659,24 +2469,14 @@ $('area-toolbar').addEventListener('click', async (e) => {
     }
     return;
   }
-  if (act === 'pin') {
+  if (act === 'annotate' || act === 'tray') {
+    const selection = { kind: 'area', page: draft.page, bbox: draft.bbox, image_data_url: draft.dataUrl };
+    if (act === 'annotate' && !window.__pdfReaderM1?.openAnnotationQuestion(selection, e.target.closest('button'))) return;
     cancelAreaDraft();
-    await setActiveContext({
-      kind: 'area',
-      page: draft.page,
-      bbox: draft.bbox,
-      dataUrl: draft.dataUrl,
-    });
-    return;
-  }
-  if (act === 'tray') {
-    cancelAreaDraft();
-    window.__pdfReaderM1?.requestAddToTray?.({
-      page: draft.page,
-      kind: 'area',
-      bbox: draft.bbox,
-      image_data_url: draft.dataUrl,
-    });
+    if (act === 'tray') {
+      container.focus({ preventScroll: true });
+      await window.__pdfReaderM1?.addToTray(selection);
+    }
     return;
   }
   if (act === 'copy') {
@@ -2859,6 +2659,7 @@ function openPopover(it, { focus = false, anchor = null, pinned = true } = {}) {
   const swatchesEl = pop.querySelector('.swatches');
   if (swatchesEl) swatchesEl.classList.toggle('hidden', !isEditable);
   $('pop-delete').classList.toggle('hidden', !isEditable);
+  for (const id of ['pop-annotate', 'pop-tray']) $(id).classList.toggle('hidden', !itemCanBecomeQuestion(it));
   for (const b of pop.querySelectorAll('.swatch')) b.classList.toggle('active', b.dataset.color === it.color);
 
   const badge = $('pop-badge');
@@ -2966,12 +2767,13 @@ for (const b of $('hl-popover').querySelectorAll('.swatch')) {
     for (const x of $('hl-popover').querySelectorAll('.swatch')) x.classList.toggle('active', x.dataset.color === b.dataset.color);
   });
 }
-$('pop-pin').addEventListener('click', async () => {
-  const it = itemById(S.popId) || S.popItem;
-  closePopover(true);
-  if (!it) return;
-  await pinItemAsContext(it);
-});
+for (const [id, annotate] of [['pop-annotate', true], ['pop-tray', false]]) {
+  $(id).addEventListener('click', async () => {
+    const it = itemById(S.popId) || S.popItem;
+    closePopover(true);
+    await useItemForQuestion(it, annotate, $(id));
+  });
+}
 $('pop-copy').addEventListener('click', async () => {
   const it = itemById(S.popId) || S.popItem;
   if (!it) return;
@@ -2996,23 +2798,49 @@ $('pop-delete').addEventListener('click', () => {
   if (id) deleteItems([id]);
 });
 
-async function pinItemAsContext(it) {
-  if (!it) return;
-  if (isAreaAnchor(it) && it.image) {
-    await setActiveContext({
-      kind: 'area',
-      page: it.page,
-      bbox: it.rects?.[0] || null,
-      image: it.image,
-      quote: it.comment || '',
-    });
+function questionBbox(rect) {
+  if (!rect) return null;
+  const [x, y, w, h] = rect;
+  const width = Math.min(w, 1 - x);
+  const height = Math.min(h, 1 - y);
+  return width > 0 && height > 0 ? [x, y, width, height] : null;
+}
+
+function itemCanBecomeQuestion(it) {
+  return Boolean(it && isEditableAnchor(it) && (it.quote?.trim() || (it.image && questionBbox(it.rects?.[0]))));
+}
+
+async function useItemForQuestion(it, annotate, origin) {
+  if (!itemCanBecomeQuestion(it) || !S.doc) return;
+  const load = S.loadToken;
+  const view = S.pdf;
+  const bbox = questionBbox(it.rects?.[0]);
+  let selection;
+  if (it.image && bbox) {
+    try {
+      const bytes = await apiBytes('/api/capture', { image: it.image });
+      const imageDataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(new Blob([bytes], { type: 'image/png' }));
+      });
+      selection = { kind: 'area', page: it.page, bbox, image_data_url: imageDataUrl };
+    } catch {
+      if (S.loadToken === load && S.pdf === view) toast(T().captureUnavailable);
+      return;
+    }
   } else {
-    await setActiveContext({
-      kind: 'selection',
-      page: it.page,
-      quote: it.quote || it.comment || it.question || '',
-    });
+    selection = { kind: 'selection', page: it.page, quote: it.quote.slice(0, 4000), ...(bbox ? { bbox } : {}) };
   }
+  if (S.loadToken !== load || S.pdf !== view) return;
+  if (annotate) window.__pdfReaderM1?.openAnnotationQuestion(selection, origin);
+  else await window.__pdfReaderM1?.addToTray(selection);
+}
+
+function textQuestionSelection(part) {
+  const bbox = questionBbox(part.rects?.[0]);
+  return { kind: 'selection', page: part.page, quote: part.quote.slice(0, 4000), ...(bbox ? { bbox } : {}) };
 }
 
 // selection toolbar (slimmed + 2.5s inline follow-up)
@@ -3044,20 +2872,20 @@ $('sel-toolbar').addEventListener('click', async (e) => {
     hideSelToolbar();
     return;
   }
-  if (act === 'pin') {
+  if (act === 'annotate' || act === 'tray') {
+    if (act === 'annotate') {
+      if (parts.length !== 1) return toast(T().askCrossPage);
+      if (!window.__pdfReaderM1?.openAnnotationQuestion(textQuestionSelection(q), e.target.closest('button'))) return;
+    }
     window.getSelection()?.removeAllRanges();
     hideSelToolbar();
-    await setActiveContext({ kind: 'selection', page: q.page, quote: q.quote });
-  }
-  if (act === 'tray') {
-    window.getSelection()?.removeAllRanges();
-    hideSelToolbar();
-    window.__pdfReaderM1?.requestAddToTray?.({
-      page: q.page,
-      kind: 'selection',
-      quote: q.quote,
-      bbox: q.rects?.[0] || null,
-    });
+    if (act === 'tray') {
+      const load = S.loadToken;
+      container.focus({ preventScroll: true });
+      for (const part of parts) {
+        if (S.loadToken !== load || !await window.__pdfReaderM1?.addToTray(textQuestionSelection(part))) break;
+      }
+    }
   }
 });
 
@@ -3194,7 +3022,6 @@ function closeFloating() {
   $('library-menu').classList.add('hidden');
   $('more-menu').classList.add('hidden');
   $('offset-popover').classList.add('hidden');
-  hideContextPreview();
 }
 
 $('btn-library').addEventListener('click', toggleLibraryMenu);
@@ -3263,10 +3090,9 @@ document.addEventListener('pointerdown', (e) => {
   if (!t.closest?.('#library-menu, #btn-library')) $('library-menu').classList.add('hidden');
   if (!t.closest?.('#more-menu, #btn-more')) $('more-menu').classList.add('hidden');
   if (!t.closest?.('#offset-popover, #btn-page-offset')) $('offset-popover').classList.add('hidden');
-  if (!t.closest?.('#ctx-preview, #ctx-preview-btn')) $('ctx-preview').classList.add('hidden');
   if (!t.closest?.('#hl-popover') && !$('hl-popover').classList.contains('hidden') && !t.closest?.('.pdfViewer')) closePopover(true);
   if (!t.closest?.('#sel-toolbar') && t.closest?.('.pdfViewer')) hideSelToolbar();
-  if (areaDraft && !t.closest?.('#area-toolbar')) cancelAreaDraft();
+  if ((areaDraft || pendingAreaCrop) && !t.closest?.('#area-toolbar')) cancelAreaDraft();
 }, true);
 
 // pointer interaction with the pages
@@ -3761,7 +3587,12 @@ function noteCard(it) {
 
   const actions = el('div', 'card-actions');
   actions.append(actionBtn(T().jump, () => goToItem(it)));
-  actions.append(actionBtn(T().pinCtx, () => pinItemAsContext(it), T().pinTitle, 'ask'));
+  if (itemCanBecomeQuestion(it)) {
+    const ask = actionBtn(T().annotateBtn, () => useItemForQuestion(it, true, ask), T().annotateTitle, 'ask');
+    ask.classList.add('strong');
+    const add = actionBtn(T().addTrayBtn, () => useItemForQuestion(it, false, add), T().addTrayTitle);
+    actions.append(ask, add);
+  }
   if (it.kind === 'qa' && it.answer) actions.append(actionBtn(T().copyAns, () => copyText(it.answer)));
   else actions.append(actionBtn(T().copy, () => copyText(it.quote || it.comment || it.question || '')));
   if (!isNative) actions.append(actionBtn(T().del, () => deleteItems([it.id])));
@@ -4118,18 +3949,8 @@ function closeTopmost() {
     return true;
   }
   if (!$('modal').classList.contains('hidden')) return false;
-  if (areaDrag) {
-    areaDrag = null;
-    $('crop-overlay').classList.add('hidden');
-    $('crop-box').classList.add('hidden');
-    return true;
-  }
-  if (areaDraft) {
+  if (areaDrag || areaDraft || pendingAreaCrop) {
     cancelAreaDraft();
-    return true;
-  }
-  if (!$('ctx-preview').classList.contains('hidden')) {
-    hideContextPreview();
     return true;
   }
   if (!$('offset-popover').classList.contains('hidden')) {
@@ -4389,14 +4210,14 @@ stage.addEventListener('drop', async (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// state reporting (focus-protected selection + active_context) & polling
+// Passive reader state & polling. Frozen question material uses explicit APIs.
 // ---------------------------------------------------------------------------
 
 let stateTimer = 0;
 let stateWrite = Promise.resolve();
 let lastSelection = null;
 
-async function sendStateNow({ sendActiveContext = false, includeImageUpload = false, renewal = false } = {}) {
+async function sendStateNow() {
   const sel = window.getSelection();
   if (sel && !sel.isCollapsed && selectionInViewer()) {
     const node = sel.getRangeAt(0).startContainer;
@@ -4415,14 +4236,10 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
   }
 
   S.cid = currentConversation();
-  lastStateSent = Date.now();
   const payload = {
     cid: S.cid,
-    auto_annotate: S.autoAnnotate && !revoking,
-    annotation_mode: S.annotationMode,
-    annotation_sent: lastStateSent,
-    ...(renewal ? { renew_revision: S.annotationRevision } : {}),
-    annotation_fp: S.loadedFp,
+    question_flows: 2,
+    active_context: null,
     doc: S.doc?.id || '',
     page: S.page,
     book_page: bookPageFor(S.page),
@@ -4432,59 +4249,14 @@ async function sendStateNow({ sendActiveContext = false, includeImageUpload = fa
     ...(window.__pdfReaderM1?.getStateParams?.() || {}),
   };
 
-  if (sendActiveContext) {
-    if (!S.activeContext) {
-      payload.active_context = null;
-    } else {
-      const ac = S.activeContext;
-      payload.active_context = {
-        kind: ac.kind,
-        doc_id: ac.doc_id || S.doc?.id || '',
-        page: ac.page,
-        book_page: bookPageFor(ac.page),
-        quote: ac.quote || '',
-        ...(ac.bbox ? { bbox: ac.bbox } : {}),
-        ...(ac.image ? { image: ac.image } : {}),
-        ...(includeImageUpload && ac.dataUrl ? { image_data_url: ac.dataUrl } : {}),
-        updated_at: ac.updated_at,
-      };
-    }
-  }
-  // A slow upload must not arrive after a later opt-out and turn writeback on again.
-  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(result => {
-    if (payload.annotation_mode !== S.annotationMode || result.superseded) return false;
-    if (result.revoked) {
-      void readAnnotationMode();
-      return false;
-    }
-    S.annotationSession = result.annotation_session || '';
-    S.annotationRevision = result.annotation_revision || '';
-    if (payload.auto_annotate && !revoking && S.doc) {
-      if (!S.annotationSession || !(result.annotation_until > Date.now())) {
-        annotationRenewalFailed();
-        return false;
-      }
-      clearTimeout(leaseTimer);
-      leaseTimer = setTimeout(annotationRenewalFailed, result.annotation_until - Date.now());
-      if (leaseFailed) {
-        leaseFailed = false;
-        renderAutoAnnotate();
-      }
-    }
-    return true;
-  }, () => {
-    if (payload.auto_annotate && payload.annotation_mode === S.annotationMode) annotationRenewalFailed();
-    return false;
-  });
+  stateWrite = stateWrite.then(() => api('/api/state', payload)).then(() => true, () => false);
   return stateWrite;
 }
 
-function reportState({ immediate = false, sendActiveContext = false, includeImageUpload = false } = {}) {
+function reportState({ immediate = false } = {}) {
   clearTimeout(stateTimer);
-  if (immediate) return sendStateNow({ sendActiveContext, includeImageUpload });
-  stateTimer = setTimeout(() => {
-    sendStateNow({ sendActiveContext, includeImageUpload });
-  }, 250);
+  if (immediate) return sendStateNow();
+  stateTimer = setTimeout(sendStateNow, 250);
   return undefined;
 }
 
@@ -4547,19 +4319,17 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    if (revoking) void changeAnnotationMode(false);
-    else if (S.cid !== currentConversation()) void reportState({ immediate: true });
-    else if (S.doc && S.autoAnnotate && Date.now() - lastStateSent >= 10000) {
-      // A passive tab may renew only the context it last published, not replace another tab's.
-      void sendStateNow({ renewal: true });
-    }
+    void retireLegacyAnnotationMode();
+    if (S.cid !== currentConversation()) void reportState({ immediate: true });
+    window.__pdfReaderM1?.refreshQuestionDestinations?.();
     const { pdf, sig, libSig } = S;
     const epoch = mirrorEpoch;
     const docId = S.doc?.id || '';
     const r = await api('/api/poll', { doc: docId, sig, libSig, ...(window.__pdfReaderM1?.getPollParams?.() || {}) });
     if (r.uiVersion) {
       if (!bootUi) bootUi = r.uiVersion;
-      else if (r.uiVersion !== bootUi && !S.popId && !areaDraft && !commentDrafts.size
+      else if (r.uiVersion !== bootUi && !S.popId && !areaDraft && !pendingAreaCrop && !areaDrag && !commentDrafts.size
+          && !document.querySelector('dialog:modal')
           && !window.__pdfReaderM1?.isKnowledgeOpen?.() && !window.__pdfReaderM1?.isNotesSplitOpen?.()) {
         if (await window.__pdfReaderM1?.flushNotes?.() === false || S.pdf !== pdf || S.popId
             || document.querySelector('dialog[open], textarea:focus, input:focus')) return;
@@ -4591,7 +4361,6 @@ async function poll() {
       S.doc = { ...S.doc, ...r.doc };
       if (offsetChanged) {
         updatePageUI();
-        renderContextChip();
         if (drawerOpen()) renderDrawer();
       }
     }
@@ -4619,14 +4388,6 @@ async function boot() {
     get doc() { return S.doc; },
     get page() { return S.page; },
     get lang() { return S.lang; },
-    get autoAnnotate() { return S.autoAnnotate && !revoking; },
-    get annotationMode() { return S.annotationMode; },
-    prepareAutoAnnotation,
-    annotationCurrent(binding) {
-      return S.autoAnnotate && !revoking && binding.session === S.annotationSession
-        && binding.conversation === currentConversation()
-        && (!binding.revision || binding.revision === S.annotationRevision);
-    },
     get items() { return S.items; },
     set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
@@ -4665,11 +4426,11 @@ async function boot() {
     },
   };
   loadPrefs();
-  await readAnnotationMode();
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);
   syncResponsiveLayout();
   applyI18n();
+  void retireLegacyAnnotationMode();
   try {
     await loadLibrary();
   } catch {}

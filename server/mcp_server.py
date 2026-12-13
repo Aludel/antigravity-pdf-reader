@@ -16,6 +16,7 @@ On-demand macOS Vision OCR lives in `server/pdf_ocr_mac.py`.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import http.client
 import json
 import os
@@ -463,7 +464,7 @@ def parse_pages(spec: str, total: int, current: int, offset: int = 0) -> list[in
 
 
 def _annotation_anchor(st: dict, doc: dict | None) -> dict | None:
-    if not doc or not pdf_store.annotation_consent_active(st, doc["id"], doc.get("fp", "")):
+    if st.get("question_flows") == 2 or not doc or not pdf_store.annotation_consent_active(st, doc["id"], doc.get("fp", "")):
         return None
     pinned = st.get("active_context") or st.get("selection") or {}
     if not isinstance(pinned, dict) or pinned.get("doc_id", doc["id"]) != doc["id"]:
@@ -629,10 +630,12 @@ def _read_tray_capture_png(image_rel: str) -> bytes | None:
         captures_dir = CAPTURES_DIR.resolve()
         if captures_dir not in p.parents:
             return None
-        if not p.is_file() or p.stat().st_size > 12 * 1024 * 1024:
+        limit = 12 * 1024 * 1024
+        if not p.is_file() or p.stat().st_size > limit:
             return None
-        data = p.read_bytes()
-        return data if len(data) >= 24 and data.startswith(PNG_SIG) else None
+        with p.open("rb") as source:
+            data = source.read(limit + 1)
+        return data if 24 <= len(data) <= limit and data.startswith(PNG_SIG) else None
     except (OSError, RuntimeError):
         return None
 
@@ -650,6 +653,9 @@ def _collect_tray_images(tray_items: list[dict[str, Any]], *, frozen: bool = Fal
         if not rel:
             continue
         png = _read_tray_capture_png(rel)
+        digest = it.get("image_sha256")
+        if frozen and digest and png and hashlib.sha256(png).hexdigest() != digest:
+            png = None
         if not png and frozen:
             # Dropping one image would silently shift all following page associations.
             raise PdfError("A submitted capture is unavailable. Re-select the material or request metadata only.")
@@ -745,9 +751,10 @@ def pdf_current(
     handoff_id: Annotated[str, Field(description="Optional user-confirmed chat handoff token to fetch its frozen multi-capture snapshot (mutually exclusive with task_id)")] = "",
 ):
     """Read-only inspection of what the user is currently viewing in PDF Reader: active document, current physical & printed book page,
-    `pdf_offset`, live text selection, pinned `active_context`, selected multi-capture tray (`capture_tray` + `tray_prompt`),
-    optional annotation_request (for live PDF questions call pdf_add_note with begin_args, then save the
-    full answer with source_task_id set to the returned task_id), cross-document `pending_ai_tasks`, or a specific frozen `task_id` / `handoff_id` snapshot (with up to 8 inline PNGs when `include_capture=True`)."""
+    `pdf_offset`, and live text selection. Use the explicit `task_id` (one annotation) or `handoff_id` (chat only)
+    to retrieve a confirmed frozen snapshot, with up to 8 inline PNGs. Current readers do not expose unsent chat
+    drafts or single-selection task IDs in live context. Legacy readers may return pinned context, selected tray,
+    consent-bound annotation_request and pending legacy tasks."""
     check_rate_limit()
     try:
         tid = str(task_id or "").strip()
@@ -760,9 +767,9 @@ def pdf_current(
         if tid:
             task = ai_task_get(tid)
             if not task:
-                raise PdfError(f"AI task not found: {tid}")
+                raise PdfError("AI task not found. Request new instructions in the reader.")
             if task.get("execution_mode") != "mcp" or task.get("target_mode") != "pdf_annotation":
-                raise PdfError(f"ID '{tid}' is not an MCP pdf_annotation task")
+                raise PdfError("ID is not an MCP annotation task.")
             if task.get("expires_at") is not None and int(time.time()) >= task["expires_at"]:
                 raise PdfError(f"AI task '{tid}' has expired")
             if task.get("status") in ("done", "error", "cancelled"):
@@ -833,7 +840,8 @@ def pdf_current(
         if sel:
             sel = {**sel, "seconds_ago": seconds_since(sel.get("at", ""))}
 
-        active_context = st.get("active_context") if isinstance(st.get("active_context"), dict) else None
+        explicit_flows = st.get("question_flows") == 2
+        active_context = st.get("active_context") if not explicit_flows and isinstance(st.get("active_context"), dict) else None
         if active_context:
             active_context = {
                 **active_context,
@@ -849,7 +857,7 @@ def pdf_current(
                     pending_qa = None
 
         selected_tray: list[dict[str, Any]] = []
-        if doc:
+        if doc and not explicit_flows:
             raw_tray = tray_list(doc["id"], selected_only=True).get("items") or []
             for tr in raw_tray:
                 selected_tray.append(
@@ -863,11 +871,14 @@ def pdf_current(
                         "image_rel": tr["image_rel"],
                     }
                 )
-        tray_prompt = str(st.get("tray_prompt") or "")
+        tray_prompt = "" if explicit_flows else str(st.get("tray_prompt") or "")
 
         pending_ai_tasks = []
         for t in list_pending_mcp_tasks():
             snap = t.get("snapshot") if isinstance(t.get("snapshot"), dict) else {}
+            if snap.get("input_mode") == "single_selection":
+                # Explicit tasks are bearer references intended for one reviewed destination.
+                continue
             try:
                 pdf_store.check_annotation_binding(snap.get("annotation_binding"), t["doc_id"], t["source_fp"], state=st)
             except PdfError:

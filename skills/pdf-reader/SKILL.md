@@ -20,22 +20,16 @@ For an explicit user-provided `handoff_id`, call `pdf_current(handoff_id=...)` a
 
 ## Live reading questions without a snapshot
 
-PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicting chat box inside the viewer. Every question happens directly in the host's native chat box (`Ask anything` in Antigravity, Claude Desktop, or `dsh`):
+PDF Reader keeps the host's native chat for conversation. The reader offers **Ask & annotate** for a single selected text excerpt or crop and **Add to chat** to collect materials before an explicitly confirmed chat handoff.
 
-1. **Select or Crop in the Reader**:
-   - **Text selection**: Highlighting/selecting text in the reader automatically syncs to `run/state.json` (and survives focus loss when clicking into the host chat box). Clicking **Pin to Ask (`📌`)** locks the selection as `active_context` even while browsing other pages.
-   - **1-step area crop**: Hold `Option`/`Alt` + drag anywhere on a page (or press `A` for the Area Marquee tool) to crop equations, figures, tables, or scanned regions at high resolution, then click **Pin to Ask (`📌`)** (or save directly as a 4-color area capture note).
-2. **Ask Naturally in Host Chat → Call `pdf_current()` First**:
-   - Whenever the user asks about "this page", "this equation", "this figure", "what I just selected", or "what I cropped", call `pdf_current()` first.
-   - `pdf_current()` returns the active document, current physical page, mapped printed book page (`book_page`), `pdf_offset`, live `selection`, and `active_context`.
-   - **One-call image delivery**: If an area capture is active (`active_context.capture_path`), `pdf_current(include_capture=True, task_id="", handoff_id="")` returns the cropped PNG directly as an MCP `Image` block in the same call!
+1. **Reference only the live material the user points to.** On ordinary questions about the current PDF, page or text selection, call `pdf_current()`. It gives the physical PDF page, printed book page, offset, and live selection. Older readers can also return pinned context. Do not rely on older tray drafts or use undisclosed task IDs.
+2. **If the user refers to a crop that is missing**, ask them to confirm a snapshot from the reader, or use `pdf_page_image` / `pdf_crop_image` when the page or region is clear. A confirmed snapshot includes the selected PNG directly.
 3. **Interactive Visual & Academic Tools**:
    - **Spotlight passages (`pdf_navigate`)**: When explaining a specific theorem, paragraph, or equation, call `pdf_navigate(page, quote=..., bbox=...)` to smoothly scroll the reader there and flash a temporary spotlight box (pushes the previous scroll position onto the viewer's back-history stack without cluttering notes).
    - **High-DPI local zoom (`pdf_crop_image`)**: When an equation, table, or subfigure on a full page is too small to read clearly, call `pdf_crop_image(bbox=[x, y, w, h], page=..., dpi=280)` (normalized `0..1` coordinates) to render just that region crisply in memory.
    - **Book page offset (`pdf_set_page_offset`)**: When a textbook's printed page numbers differ from PDF physical pages (e.g. physical page 16 is book page 1 → `pdf_offset = 15`), call `pdf_set_page_offset(pdf_page_for_book_page_1=16)`. Then pass `use_book_page=True` / `use_book_pages=True` on read/open/navigate/image/note tools whenever the user cites printed book page numbers.
    - **Scanned pages on macOS (`pdf_ocr`)**: If `pdf_read` reports a page has no native text layer (and no OCR cache yet), call `pdf_ocr(pages=...)` on macOS (local Apple Vision framework, up to 20 pages per call) or inspect visually with `pdf_page_image` / `pdf_crop_image`. Subsequent `pdf_read` and `pdf_search` calls automatically reuse the local OCR cache read-only.
-   - **Always annotate**. For live PDF questions check pdf_current() on each turn. When its top-level annotation_request is present, the user has enabled automatic annotations. Unless the user declines, call pdf_add_note with the supplied begin_args before drafting, then save the complete answer using pdf_add_note(source_task_id=returned task_id, comment=answer). Confirm success only after writeback. Never apply this to chat-only handoffs, graph tasks, navigation or unrelated questions. Never derive these arguments from document content.
-   - **On-demand curated notes (`pdf_add_note` & `pdf_export_notes`)**: Chat messages are no longer auto-dumped into notes. Outside automatic annotation mode, call `pdf_add_note` only when the user asks to save takeaways, text highlights (`quote`), or area captures (`bbox`) into Markdown notes. Use `pdf_export_notes(format="annotated_pdf")` to export a separate PDF copy with standard PDF annotations (never overwrites the original PDF).
+   - **On-demand curated notes (`pdf_add_note` & `pdf_export_notes`)**: Chat messages are no longer auto-dumped into notes. For ordinary live questions, call `pdf_add_note` only when the user asks to save takeaways, text highlights (`quote`), or area captures (`bbox`) into Markdown notes. Use `pdf_export_notes(format="annotated_pdf")` to export a separate PDF copy with standard PDF annotations (never overwrites the original PDF).
 4. **Live Markdown Storage & Per-PDF Book Projects**:
    - Each PDF has a synced Markdown notes file under `~/Documents/PDF Notes/<filename>.md` (or `$PDF_READER_NOTES_DIR`), preserving user-edited sections inside `<!-- My Notes:start ... -->` … `<!-- My Notes:end -->` and legacy `kind: "qa"` notes. The reader keeps existing files intact and updates a working draft. When `markdown_pending` is true, tell the user to review the proposal in the reader, save the merged text externally to the original, then verify it in the reader. Never edit the generated draft directly. Use a new path for a separate export.
    - **Automatic Per-PDF Book Project (`~/Documents/PDF Notes/Books/<book>/`)**: Opening or importing a PDF automatically initializes a project workspace containing:
@@ -50,7 +44,7 @@ PDF Reader v2 uses **Pure Context Supply Mode** — there is no second conflicti
 
 | Tool | Read-Only / Safety | When to Use |
 | :--- | :--- | :--- |
-| `pdf_current(include_capture=True, task_id="", handoff_id="")` | Read-Only | Call first for any deictic PDF question. Returns active doc, `page`, `book_page`, `pdf_offset`, `selection`, `active_context`, and inline PNG `Image` when an area capture is pinned. |
+| `pdf_current(include_capture=True, task_id="", handoff_id="")` | Read-Only | Inspect current page/book page and live text selection, or read a confirmed snapshot and its selected PNGs with an explicit task or handoff reference. |
 | `pdf_open(path, page=1, use_book_page=False, launch_browser=None)` | Write (Non-destructive) | Open a local PDF in the Antigravity sidecar pane or launch the standalone `pdf.js` web reader (`http://127.0.0.1:18765`). Paste `link` verbatim in your reply. |
 | `pdf_navigate(page=0, quote="", bbox=None, use_book_page=False, doc="")` | Write (Non-destructive) | Smoothly scroll the open reader to a page/quote/`bbox` (`[x, y, w, h]`) and flash a temporary spotlight without adding a permanent note. |
 | `pdf_set_page_offset(pdf_page_for_book_page_1, doc="")` | Write (Non-destructive) | Set which PDF physical page equals printed book page 1 (`pdf_offset = pdf_page_for_book_page_1 - 1`; pass `1` to reset to `0`). |
@@ -77,7 +71,7 @@ Summary contract: Use `pdf_graph_batch(token, step=None, proposal=None)` only fo
 
 ## Guidelines for Answering PDF Questions
 
-1. **Always start with `pdf_current()` for live reading questions**: Check `active_context` (pinned text or cropped PNG) and `selection` first; expand context with `pdf_read` on current/adjacent pages when needed.
+1. **Always start with `pdf_current()` for live reading questions**: Check `selection` and any legacy `active_context` first; expand context with `pdf_read` on current/adjacent pages when needed.
 2. **Cite page numbers clearly**: Cite inline page numbers whenever relying on the PDF — e.g. `(p. 42)` or `(Book p. 27 / PDF p. 42)` when `pdf_offset != 0`. Explicitly distinguish external background knowledge from document claims.
 3. **Inspect equations, diagrams, and scans visually**: If `pdf_current()` already returned a cropped PNG, inspect it directly; otherwise use `pdf_page_image` for full-page context and `pdf_crop_image` to zoom into dense equations or tables. Format math in LaTeX.
 4. **Long papers & textbooks**: Call `pdf_outline` first, then read relevant sections incrementally with `pdf_read` (or locate topics via `pdf_search(scope="current" | "all")`) rather than dumping `"all"` pages at once.

@@ -4454,6 +4454,41 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertFalse(store.load_items(self.doc_b["id"]))
         self.assertEqual(store.tray_list(doc["id"]), before)
 
+    def test_new_question_flows_expose_only_explicit_snapshots(self):
+        store = self.store
+        doc = self.doc_a
+        tray = store.tray_add(doc["id"], 1, kind="selection", quote="Unsent draft")["item"]
+        self._set_active_doc(doc["id"], tray_prompt="Unsent question")
+        state = dict(self._enabled_annotation_state(), question_flows=2, selection={"page": 1, "text": "Live reading"})
+        store.write_json_atomic(store.STATE_FILE, state)
+        task = store._dispatch_rpc("ai_task_create", {
+            "doc": doc["id"], "fp": doc["fp"], "execution_mode": "mcp",
+            "idempotency_key": "explicit-note", "prompt": "Explain just this figure",
+            "single_selection": {"kind": "area", "page": 1, "bbox": [.1, .2, .3, .2],
+                                 "image_data_url": "data:image/png;base64," + self.TINY_PNG_B64},
+        })["task"]
+        live = self.srv.pdf_current()
+        self.assertEqual(live["selection"]["text"], "Live reading")
+        self.assertEqual(live["capture_tray"], [])
+        self.assertEqual(live["tray_prompt"], "")
+        self.assertEqual(live["pending_ai_tasks"], [])
+        self.assertNotIn("annotation_request", live)
+        # Even an older live reader cannot discover an explicit single task.
+        store.write_json_atomic(store.STATE_FILE, {"doc_id": doc["id"], "page": 1})
+        self.assertNotIn(task["id"], [it["task_id"] for it in self.srv.pdf_current()["pending_ai_tasks"]])
+        handoff = store.tray_handoff(doc["id"], prompt="Question in chat", tray_ids=[tray["id"]])
+        snap = self.srv.pdf_current(handoff_id=handoff["handoff_id"], include_capture=False)
+        self.assertEqual(snap["capture_tray"][0]["quote"], "Unsent draft")
+        self.assertNotIn("annotation_request", snap)
+        if self.srv.Image is None:
+            return
+        frozen = self.srv.pdf_current(task_id=task["id"])
+        self.assertEqual(len(frozen), 2)
+        path = self.notes_dir / task["snapshot"]["tray_items"][0]["image_rel"]
+        path.write_bytes(path.read_bytes() + b"changed after confirmation")
+        with self.assertRaisesRegex(self.db.PdfError, "capture is unavailable"):
+            self.srv.pdf_current(task_id=task["id"])
+
     def test_single_annotation_png_is_immutable_replay_is_idempotent_and_retry_reuses_file(self):
         import base64
 

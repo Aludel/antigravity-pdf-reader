@@ -28,8 +28,9 @@ export const M1State = {
 export function setDoc(doc) {
   const prevId = M1State.doc ? M1State.doc.id : '';
   const nextId = doc ? doc.id : '';
+  const changed = prevId !== nextId || M1State.doc?.fp !== doc?.fp;
   M1State.doc = doc || null;
-  if (prevId !== nextId) {
+  if (changed) {
     M1State.mdSig = '0:0';
     M1State.draftSig = '0:0';
     M1State.trayItems = [];
@@ -38,7 +39,7 @@ export function setDoc(doc) {
     M1State.activeTask = null;
     M1State.activeTasks = [];
   }
-  emit('state:doc', { doc: M1State.doc, changed: prevId !== nextId });
+  emit('state:doc', { doc: M1State.doc, changed });
 }
 
 export function setPage(page) {
