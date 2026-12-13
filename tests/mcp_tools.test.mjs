@@ -539,6 +539,15 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     });
     assert.equal(JSON.parse(verified.body).ok, true);
     assert.equal(existsSync(myWrite.draft_path), false);
+    const bytes = readFileSync(pdfPath);
+    const sendPart = async data => JSON.parse((await httpRequest(port, '/api/upload', headers, data)).body);
+    const part = await sendPart({ name: 'import.pdf', offset: 0, data: bytes.subarray(0, 64).toString('base64') });
+    assert.equal(part.offset, 64);
+    const tail = { uploadId: part.uploadId, final: true, data: bytes.subarray(64).toString('base64') };
+    assert.equal((await sendPart({ ...tail, offset: 63 })).ok, false);
+    const imported = await sendPart({ ...tail, offset: 64 });
+    assert.ok(imported.ok, imported.error);
+    assert.deepEqual(readFileSync(imported.savedAs), bytes);
   } finally {
     if (child && !child.killed) {
       child.kill('SIGTERM');

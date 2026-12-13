@@ -39,3 +39,8 @@ test('rejects interrupted, truncated, malformed or failed streams before committ
   const json = Response.json({ choices: [{ message: { content: 'complete' } }] });
   assert.equal(await readAnswer(json, 'openai', () => {}), 'complete');
 });
+
+test('bounds non-streaming JSON including metadata before parsing', async () => {
+  const body = new Response(new Uint8Array(4194305), { headers: { 'Content-Type': 'application/json' } });
+  await assert.rejects(readAnswer(body, 'openai', () => {}), /too large/);
+});

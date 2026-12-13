@@ -4181,13 +4181,19 @@ stage.addEventListener('drop', async (e) => {
     if (!f) return toast('Only PDF files are supported');
     if (f.size > 300 * 1024 * 1024) return toast('File too large (over 300 MB)');
     showLoading(T().importing(f.name));
-    const data = await new Promise((resolve, reject) => {
-      const fr = new FileReader();
-      fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
-      fr.onerror = () => reject(fr.error);
-      fr.readAsDataURL(f);
-    });
-    const r = await api('/api/upload', { name: f.name, data });
+    if (!f.size) throw new Error('Empty PDF');
+    const chunkSize = 2 * 1024 * 1024;
+    let r;
+    for (let offset = 0; offset < f.size; offset += chunkSize) {
+      const data = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => resolve(String(fr.result).replace(/^data:[^,]*,/, ''));
+        fr.onerror = () => reject(fr.error);
+        fr.readAsDataURL(f.slice(offset, offset + chunkSize));
+      });
+      r = await api('/api/upload', { name: f.name, uploadId: r?.uploadId, offset, data,
+        final: offset + chunkSize >= f.size });
+    }
     hideLoading();
     await openDoc(r.doc);
   } catch (err) {

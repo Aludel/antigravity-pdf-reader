@@ -1,11 +1,17 @@
 // Only the gateway consumes provider SSE. The embedded reader polls task status.
-async function* events(body) {
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let pending = '';
+async function* boundedBytes(body) {
   let bytes = 0;
   for await (const chunk of body) {
     bytes += chunk.byteLength;
     if (bytes > 4 * 1024 * 1024) throw new Error('AI response too large');
+    yield chunk;
+  }
+}
+
+async function* events(body) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let pending = '';
+  for await (const chunk of boundedBytes(body)) {
     pending += decoder.decode(chunk, { stream: true });
     let end;
     while ((end = /\r?\n\r?\n/.exec(pending))) {
@@ -56,7 +62,10 @@ export async function readAnswer(response, provider, onProgress) {
   };
   if (response.headers.get('content-type')?.includes('application/json')) {
     // Some compatible endpoints ignore stream=true and return one message.
-    append(await response.json(), false);
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let text = '';
+    for await (const chunk of boundedBytes(response.body)) text += decoder.decode(chunk, { stream: true });
+    append(JSON.parse(text + decoder.decode()), false);
   } else {
     let finished = false;
     for await (const payload of events(response.body)) {

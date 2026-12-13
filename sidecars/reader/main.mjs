@@ -9,7 +9,7 @@
  *
  * Storage architecture:
  * - Zero-IPC fast paths in Node: static files, /preload.js, /vendor/*,
- *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture, /api/poll (fs.statSync),
+ *   /api/pdf + /api/pdf/info + /api/pdf/range, /api/capture,
  *   and /api/state (atomic state.json + context_capture.png).
  * - Storage mutations & bundle reads delegate to ONE lazily-spawned persistent
  *   `python3 -u pdf_store.py --stdio-worker` child process (JSON Lines RPC).
@@ -22,7 +22,7 @@ import {
   closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { appendFile, readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -984,24 +984,46 @@ api('/api/pick', async () => {
   return { ok: true, doc: publicDoc(cacheDoc(reg?.doc)) };
 });
 
-api('/api/upload', async (d) => {
-  const b64 = String(d.data || '').replace(/^data:[^,]*,/, '');
-  const head = Buffer.from(b64.slice(0, 2048), 'base64');
-  if (head.length < 16 || !head.subarray(0, 1024).includes('%PDF-')) {
-    throw new Error('Dropped file is not a valid PDF');
-  }
-  const buf = Buffer.from(b64, 'base64');
-  const tempPath = join(RUN_DIR, `upload_${process.pid}_${randomBytes(6).toString('hex')}.pdf`);
-  writeBufferAtomic(tempPath, buf);
+// At most one bounded import per reader. Never accept a client-supplied filesystem path.
+let upload;
+function discardUpload(job) {
+  if (upload !== job) return;
+  clearTimeout(job.timer);
+  upload = null;
+  safeUnlink(job.path);
+}
+api('/api/upload', async d => {
+  const data = String(d.data || '');
+  if (!data || data.length > 3 * 1024 * 1024) throw new Error('Invalid upload chunk');
+  const buf = Buffer.from(data, 'base64');
+  if (!buf.length) throw new Error('Empty upload chunk');
+  if (!d.uploadId) {
+    if (upload) throw new Error('Another PDF is being imported');
+    if (d.offset !== 0 || !buf.subarray(0, 1024).includes('%PDF-')) throw new Error('Invalid PDF');
+    upload = {
+      id: randomBytes(24).toString('hex'), name: String(d.name || 'document.pdf'), size: 0,
+      path: join(RUN_DIR, 'upload_' + process.pid + '_' + randomBytes(12).toString('hex') + '.pdf'),
+    };
+  } else if (!upload || upload.id !== d.uploadId) throw new Error('Upload expired');
+  const job = upload;
+  if (job.busy || d.offset !== job.size) throw new Error('Unexpected upload offset');
+  clearTimeout(job.timer);
+  job.busy = true;
   try {
-    const res = await worker.call('save_upload', {
-      name: String(d.name || 'document.pdf'),
-      temp_path: tempPath,
-    }, 120000);
+    if (job.size + buf.length > 300 * 1024 * 1024) throw new Error('PDF exceeds 300 MiB');
+    await appendFile(job.path, buf, { flag: job.size ? 'a' : 'wx', mode: 0o600 });
+    job.size += buf.length;
+    if (!d.final) {
+      job.busy = false;
+      job.timer = setTimeout(() => discardUpload(job), 60000);
+      job.timer.unref?.();
+      return { ok: true, uploadId: job.id, offset: job.size };
+    }
+    const res = await worker.call('save_upload', { name: job.name, temp_path: job.path }, 120000);
     const doc = cacheDoc(res?.doc);
     return { ok: true, doc: publicDoc(doc), savedAs: res?.savedAs || doc?.path || '', name: res?.name || doc?.name || '' };
   } finally {
-    safeUnlink(tempPath);
+    if (job.busy) discardUpload(job);
   }
 });
 
@@ -1309,7 +1331,8 @@ function detectDirectAiProvider() {
   return cfg;
 }
 
-function loadTaskImagesBase64(task) {
+async function loadTaskImagesBase64(task) {
+  let total = 0;
   const snap = task?.snapshot && typeof task.snapshot === 'object' ? task.snapshot : {};
   const items = Array.isArray(snap.tray_items) ? snap.tray_items : [];
   const images = [];
@@ -1319,7 +1342,14 @@ function loadTaskImagesBase64(task) {
     if (!rel) continue;
     const abs = resolveCapturePath(rel);
     if (!abs || !existsSync(abs)) throw new Error('Selected capture unavailable');
-    images.push({ page: it.page, book_page: it.book_page, base64: readFileSync(abs).toString('base64') });
+    const size = statSync(abs).size;
+    total += size;
+    if (size > 12 * 1024 * 1024 || total > 32 * 1024 * 1024) {
+      throw new Error('Direct AI images exceed 32 MiB total or 12 MiB per image. Select fewer or smaller crops.');
+    }
+    const bytes = await readFile(abs);
+    if (bytes.length !== size) throw new Error('Selected capture changed');
+    images.push({ page: it.page, book_page: it.book_page, base64: bytes.toString('base64') });
   }
   return images;
 }
@@ -1428,7 +1458,7 @@ function runDirectAiJob(task, cfg) {
       });
       currentStage = 'streaming';
       const promptText = buildDirectAiPrompt(task);
-      const images = loadTaskImagesBase64(task);
+      const images = await loadTaskImagesBase64(task);
       const answer = await callDirectAiProvider(cfg, promptText, images, controller.signal, partial => {
         job.preview = partial;
         timeoutTimer.refresh();
@@ -1719,7 +1749,8 @@ function startStandaloneServer() {
         let total = 0;
         for await (const ch of req) {
           total += ch.length;
-          if (total > 450 * 1024 * 1024) {
+          const limitMiB = u.pathname === '/api/upload' ? 4 : 20;
+          if (total > limitMiB * 1024 * 1024) {
             res.writeHead(413, { 'Content-Type': MIME['.json'] });
             res.end(JSON.stringify({ ok: false, error: 'Payload too large' }));
             return;
