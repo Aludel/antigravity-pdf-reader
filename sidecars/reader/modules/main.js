@@ -101,6 +101,9 @@ export function initM1() {
     onLangChanged(lang) {
       setLang(lang);
     },
+    onDocMetaChanged() {
+      emit('doc:meta');
+    },
     onPollUpdate: handlePollUpdate,
     getPollParams() {
       return { traySig: M1State.traySig };

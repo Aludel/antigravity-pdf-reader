@@ -58,19 +58,36 @@ function renderInlineMarkdown(escapedLine, restorePlaceholders) {
     inlineSlots.push(html);
     return `\u0001M1IL${idx}\u0001`;
   };
+  // Protect escaped Markdown punctuation (\*, \_, \~, \[, \], \\) outside code & math
+  s = s.replace(/\\([*_~[\]\\])/g, (_, ch) => stashInline(ch));
   const formatEmphasis = (text) => text
     // Highlight ==text==
     .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
+    // Bold + Italic ***text***
+    .replace(/\*\*\*([^\n]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
     // Bold **text** and __text__ (word-boundary safe for underscores)
     .replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[^\w])__([^\n]+?)__(?=[^\w]|$)/g, '$1<strong>$2</strong>')
-    // Italic *text* and _text_ (word-boundary safe so snake_case is preserved)
-    .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>')
-    .replace(/(^|[^\w])_([^_\n]+)_(?=[^\w]|$)/g, '$1<em>$2</em>')
+    // Italic *text* and _text_ (flanking-space & word-boundary safe so 2 * 3 * 4 and snake_case stay literal)
+    .replace(/(^|[^*])\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/(^|[^\w])_(?!\s)([^_\n]+?)(?<!\s)_(?=[^\w]|$)/g, '$1<em>$2</em>')
     // Strikethrough ~~text~~
     .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
-  // Links [label](url): stash finished <a> tags before emphasis so underscores in href URLs stay intact
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+  // Images ![alt](url): safely handle local capture refs and web links without raw unauthenticated <img src>
+  s = s.replace(/!\[([^\]]*)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (_, alt, url) => {
+    const cleanUrl = url.replace(/&amp;/g, '&').trim();
+    const cap = /^(?:\.\/)?\.pdfnotes\/captures\/([a-zA-Z0-9._-]+\.png)$/.exec(cleanUrl);
+    if (cap) {
+      return stashInline(`<span class="md-img-ref" data-capture="${escapeHtml(cap[1])}">${alt || escapeHtml(cap[1])}</span>`);
+    }
+    const href = safeUrl(cleanUrl);
+    if (href) {
+      return stashInline(`<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${alt || escapeHtml(href)}</a>`);
+    }
+    return alt ? stashInline(`[${alt}]`) : '';
+  });
+  // Links [label](url): allow balanced parentheses in URLs; stash <a> before emphasis so underscores in href stay intact
+  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)/g, (_, label, url) => {
     const href = safeUrl(url.replace(/&amp;/g, '&'));
     const renderedLabel = formatEmphasis(label);
     if (!href) return renderedLabel;
@@ -135,50 +152,178 @@ function formatTaskItem(text) {
   return text;
 }
 
-export function renderMdMath(src) {
+function isPipeTableLine(line) {
+  const t = String(line || '').trim();
+  return t.includes('|') && (t.startsWith('|') || t.endsWith('|') || t.split('|').length >= 3);
+}
+
+function isLinePipeTable(fullStr, offset, matchLen) {
+  const lineStart = fullStr.lastIndexOf('\n', offset) + 1;
+  const rawEnd = fullStr.indexOf('\n', offset + matchLen);
+  const lineEnd = rawEnd === -1 ? fullStr.length : rawEnd;
+  return isPipeTableLine(fullStr.slice(lineStart, lineEnd));
+}
+
+function isCurrencyLikeInlineMath(expr, nextChar) {
+  if (nextChar === '$' || (nextChar && /\d/.test(nextChar))) return true;
+  if (/\s$/.test(expr) && !/\\\s$/.test(expr)) return true;
+  const trimmed = expr.trim();
+  if (!trimmed) return true;
+  if (/^\d+(?:[.,]\d+)?[,.;:!?，。；：！？]?$/.test(trimmed)) return true;
+  if (/^\d+(?:[.,]\d+)?\s*[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/.test(trimmed)) return true;
+  return false;
+}
+
+function replaceInlineDollarMath(text, stash) {
+  let out = '';
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < len) {
+      out += ch + text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch !== '$') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (text[i + 1] === '$') {
+      out += '$$';
+      i += 2;
+      continue;
+    }
+    if (i + 1 >= len || /\s/.test(text[i + 1])) {
+      out += '$';
+      i += 1;
+      continue;
+    }
+    let matchedEnd = -1;
+    let j = i + 1;
+    while (j < len && text[j] !== '\n') {
+      if (text[j] === '\\' && j + 1 < len && text[j + 1] !== '\n') {
+        j += 2;
+        continue;
+      }
+      if (text[j] === '$') {
+        const expr = text.slice(i + 1, j);
+        if (!isCurrencyLikeInlineMath(expr, text[j + 1] || '')) {
+          matchedEnd = j;
+        }
+        break;
+      }
+      j += 1;
+    }
+    if (matchedEnd > i + 1) {
+      const expr = text.slice(i + 1, matchedEnd);
+      out += stash(renderLatex(expr, false));
+      i = matchedEnd + 1;
+    } else {
+      // Rejected currency/unclosed $: advance by 1 so any later math's opening $ is never consumed
+      out += '$';
+      i += 1;
+    }
+  }
+  return out;
+}
+
+function renderMdMathInternal(src, depth = 0) {
   const raw = String(src ?? '').replace(/\r\n?/g, '\n');
   if (!raw.trim()) return '';
 
   const slots = [];
-  const stash = (html) => {
+  const blockSlots = new Set();
+  const stash = (html, isBlock = false) => {
     const idx = slots.length;
     slots.push(html);
+    if (isBlock) blockSlots.add(idx);
     return `${PLACEHOLDER_PREFIX}${idx}\u0000`;
   };
   const restore = (text) => text.replace(/\u0000M1PH(\d+)\u0000/g, (_, n) => slots[Number(n)] ?? '');
 
-  // 1. Protect fenced code blocks (``` or ~~~, any language tag, empty blocks, or unclosed streaming fence)
-  let work = raw.replace(/(^|\n)[ \t]*(```|~~~)([^\n]*)(?:\n([\s\S]*?))?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, (_, lead, _fence, rawLang, code = '') => {
-    const lang = rawLang.trim().split(/\s+/)[0] || '';
-    const safeLang = lang.replace(/[^a-zA-Z0-9_+-]/g, '');
-    const cls = safeLang ? ` class="lang-${escapeHtml(safeLang)}"` : '';
-    return `${lead}\n${stash(`<pre><code${cls}>${escapeHtml(code.replace(/\n$/, ''))}</code></pre>`)}\n`;
-  });
+  // 1. Protect fenced code blocks (``` or ~~~) & recursively parse contiguous blockquotes (> ...)
+  const rawLines = raw.split('\n');
+  const preLines = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const fenceMatch = /^[ \t]*(```|~~~)([^\n]*)$/.exec(line);
+    if (fenceMatch) {
+      const fence = fenceMatch[1];
+      const lang = fenceMatch[2].trim().split(/\s+/)[0] || '';
+      const safeLang = lang.replace(/[^a-zA-Z0-9_+-]/g, '');
+      const cls = safeLang ? ` class="lang-${escapeHtml(safeLang)}"` : '';
+      const codeLines = [];
+      const closeRe = new RegExp(`^[ \\t]*${fence}[ \\t]*$`);
+      i += 1;
+      while (i < rawLines.length && !closeRe.test(rawLines[i])) {
+        codeLines.push(rawLines[i]);
+        i += 1;
+      }
+      preLines.push('');
+      preLines.push(stash(`<pre><code${cls}>${escapeHtml(codeLines.join('\n'))}</code></pre>`, true));
+      preLines.push('');
+      continue;
+    }
+    if (depth < 4 && /^[ \t]*>[ \t]?/.test(line)) {
+      const qLines = [];
+      while (i < rawLines.length && /^[ \t]*>[ \t]?/.test(rawLines[i])) {
+        qLines.push(rawLines[i].replace(/^[ \t]*>[ \t]?/, ''));
+        i += 1;
+      }
+      i -= 1;
+      const innerHtml = renderMdMathInternal(qLines.join('\n'), depth + 1);
+      preLines.push('');
+      preLines.push(stash(innerHtml ? `<blockquote>\n${innerHtml}\n</blockquote>` : '<blockquote></blockquote>', true));
+      preLines.push('');
+      continue;
+    }
+    preLines.push(line);
+  }
+  let work = preLines.join('\n');
 
   // 2. Protect inline code (double-backtick spans first, then single-backtick spans)
   work = work.replace(/``([^\n]+?)``/g, (_, code) => stash(`<code>${escapeHtml(code.trim())}</code>`));
   work = work.replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
 
-  // 3. Protect escaped literal dollar signs (\$ -> $) outside code
-  work = work.replace(/\\\$/g, () => stash('$'));
+  // 2.5 Strip invisible HTML comments (e.g. <!-- My Notes:start --> in book overview) outside code
+  work = work.replace(/^[ \t]*<!--[\s\S]*?-->[ \t]*$/gm, '');
+  work = work.replace(/<!--[\s\S]*?-->/g, '');
 
-  // 4. Explicit LaTeX delimiters \[...\] and \(...\) outside code
-  work = work.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => `\n${stash(renderLatex(expr, true))}\n`);
+  // 3. Explicit LaTeX delimiters \[...\] and \(...\) outside code (before outer \$ unescaping)
+  work = work.replace(/\\\[([\s\S]+?)\\\]/g, (m, expr, offset, full) => {
+    if (!expr.includes('\n') && isLinePipeTable(full, offset, m.length)) {
+      return stash(renderLatex(expr, false));
+    }
+    return `\n${stash(renderLatex(expr, true), true)}\n`;
+  });
   work = work.replace(/\\\(([\s\S]+?)\\\)/g, (m, expr) => {
     if (/\n\s*\n/.test(expr)) return m;
     return stash(renderLatex(expr, false));
   });
 
-  // 5. Display math $$...$$ (wrapped with newlines so block renders cleanly even when inline with text)
-  work = work.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => `\n${stash(renderLatex(expr, true))}\n`);
-
-  // 6. Inline math $...$ (avoid currency like $10 or spaces right after $)
-  work = work.replace(/(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)/g, (m, pre, expr) => {
-    if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return m;
-    return `${pre}${stash(renderLatex(expr, false))}`;
+  // 4. Display math $$...$$ (stay inline inside pipe-table rows so tables never break)
+  work = work.replace(/(^|[^\\])\$\$([\s\S]+?)\$\$/g, (m, pre, expr, offset, full) => {
+    if (!expr.includes('\n') && isLinePipeTable(full, offset + pre.length, m.length - pre.length)) {
+      return `${pre}${stash(renderLatex(expr, false))}`;
+    }
+    return `${pre}\n${stash(renderLatex(expr, true), true)}\n`;
   });
 
-  // 7. Block-level Markdown rendering on escaped text
+  // 5. Inline math $...$ (single-pass scanner: supports \$ inside math; rejected currency never swallows later math's opening $)
+  work = replaceInlineDollarMath(work, stash);
+
+  // 6. Bare LaTeX display environments (\begin{align*}...\end{align*}, \begin{equation}, etc.)
+  work = work.replace(
+    /(^|\n)[ \t]*(\\begin\{(equation|align|aligned|gather|gathered|cases|bmatrix|pmatrix|vmatrix|matrix)(\*?)\}[\s\S]+?\\end\{\3\4\})[ \t]*(?=\n|$)/g,
+    (_, lead, expr) => `${lead}\n${stash(renderLatex(expr, true), true)}\n`,
+  );
+
+  // 7. Protect remaining escaped literal dollar signs (\$ -> $) outside code & math
+  work = work.replace(/\\\$/g, () => stash('$'));
+
+  // 8. Block-level Markdown rendering on escaped text
   const lines = escapeHtml(work).split('\n');
   const out = [];
   const listStack = []; // [{ type: 'ul'|'ol', indent: number, liOpen: boolean }]
@@ -211,8 +356,9 @@ export function renderMdMath(src) {
       closeQuote();
       continue;
     }
-    // Standalone placeholder block (fenced code or display math)
-    if (/^\u0000M1PH\d+\u0000$/.test(trimmed)) {
+    // Standalone block placeholder (fenced code, blockquote, or display math)
+    const phMatch = /^\u0000M1PH(\d+)\u0000$/.exec(trimmed);
+    if (phMatch && blockSlots.has(Number(phMatch[1]))) {
       flushPara();
       closeListsTo(0);
       closeQuote();
@@ -237,7 +383,7 @@ export function renderMdMath(src) {
       out.push(`<h${lvl}>${renderInlineMarkdown(hm[2], restore)}</h${lvl}>`);
       continue;
     }
-    // Blockquote (escaped > is &gt;)
+    // Blockquote fallback (depth >= 4)
     const qm = /^&gt;\s?(.*)$/.exec(trimmed);
     if (qm) {
       flushPara();
@@ -280,29 +426,31 @@ export function renderMdMath(src) {
       }
     }
 
-    // Nested unordered / ordered / task lists (child lists nest inside parent <li>)
-    const lm = /^([ \t]*)(?:([-*+])|(\d+[.)]))\s+(.+)$/.exec(rawLine);
+    // Nested unordered / ordered / task lists (child lists nest inside parent <li>; preserves <ol start="N">)
+    const lm = /^([ \t]*)(?:([-*+])|(\d+)[.)])\s+(.+)$/.exec(rawLine);
     if (lm) {
       flushPara();
       const indent = lm[1].replace(/\t/g, '  ').length;
       const type = lm[2] ? 'ul' : 'ol';
+      const startNum = lm[3] ? parseInt(lm[3], 10) : 1;
+      const openTag = type === 'ol' && startNum > 1 ? `<ol start="${startNum}">` : `<${type}>`;
       const itemContent = formatTaskItem(lm[4].trim());
       while (listStack.length && indent < listStack[listStack.length - 1].indent) {
         closeListsTo(listStack.length - 1);
       }
       if (!listStack.length) {
-        out.push(`<${type}>`);
+        out.push(openTag);
         listStack.push({ type, indent, liOpen: false });
       } else if (indent > listStack[listStack.length - 1].indent) {
         if (!listStack[listStack.length - 1].liOpen) {
           out.push('<li>');
           listStack[listStack.length - 1].liOpen = true;
         }
-        out.push(`<${type}>`);
+        out.push(openTag);
         listStack.push({ type, indent, liOpen: false });
       } else if (listStack[listStack.length - 1].type !== type) {
         closeListsTo(listStack.length - 1);
-        out.push(`<${type}>`);
+        out.push(openTag);
         listStack.push({ type, indent, liOpen: false });
       } else if (listStack[listStack.length - 1].liOpen) {
         out.push('</li>');
@@ -321,6 +469,10 @@ export function renderMdMath(src) {
   closeQuote();
 
   return out.join('\n');
+}
+
+export function renderMdMath(src) {
+  return renderMdMathInternal(src, 0);
 }
 
 const BLOCKED_TAGS = new Set(['SCRIPT', 'IFRAME', 'OBJECT', 'EMBED', 'STYLE', 'LINK', 'META', 'BASE', 'FORM']);
@@ -366,6 +518,13 @@ export function renderMdMathInto(container, src) {
   for (const child of Array.from(parsed.body.childNodes)) {
     const clean = sanitizeDomTree(child, ownerDoc);
     if (clean) frag.appendChild(clean);
+  }
+  for (const table of Array.from(frag.querySelectorAll('table'))) {
+    if (table.parentElement?.classList?.contains('md-table-wrap')) continue;
+    const wrap = ownerDoc.createElement('div');
+    wrap.className = 'md-table-wrap';
+    table.parentNode.insertBefore(wrap, table);
+    wrap.appendChild(table);
   }
   container.replaceChildren(frag);
 }

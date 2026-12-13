@@ -14,8 +14,10 @@ from pdf_db import PdfError
 
 VERSION = 1
 BATCH = 8
+LOW_TEXT_THRESHOLD = 40
 CHANGED = "Document changed. Reopen the PDF."
 STALE = "Index job changed in another window. Refresh the index."
+_RUNNING_TEMPLATES: dict[int, set[tuple[str, str]]] = {}
 
 
 def _signature(path):
@@ -55,26 +57,70 @@ def _range(params, total):
     return first, last
 
 
+def _compress_ranges(pages):
+    ranges = []
+    for page in pages:
+        if ranges and ranges[-1][1] + 1 == page:
+            ranges[-1][1] = page
+        else:
+            ranges.append([page, page])
+    return ranges
+
+
 def _summary(conn, scope):
     job = _job(conn, scope)
     counts = dict(conn.execute("""SELECT status, count(*) FROM index_pages
         WHERE doc_id=? AND fp=? AND version=? GROUP BY status""", (*scope, VERSION)))
-    return {"ok": True, "indexed": sum(counts.values()), "failed": counts.get("failed", 0),
-            "job": {k: job[k] for k in ("token", "first_page", "last_page", "next_page", "status") if k in job}}
+    ocr_pages = {
+        int(r["page"])
+        for r in conn.execute("SELECT page, text FROM ocr_pages WHERE doc_id=? AND fp=?", scope)
+        if str(r["text"] or "").strip()
+    }
+    indexed_pages = []
+    low_text_pages = []
+    for row in conn.execute(
+        "SELECT page, text, status FROM index_pages WHERE doc_id=? AND fp=? AND version=? ORDER BY page",
+        (*scope, VERSION),
+    ):
+        pno = int(row["page"])
+        indexed_pages.append(pno)
+        if row["status"] == "text" and pno not in ocr_pages:
+            compact_len = len("".join(str(row["text"] or "").split()))
+            if compact_len < LOW_TEXT_THRESHOLD:
+                low_text_pages.append(pno)
+    return {
+        "ok": True,
+        "indexed": sum(counts.values()),
+        "failed": counts.get("failed", 0),
+        "empty": counts.get("empty", 0),
+        "low_text": len(low_text_pages),
+        "low_text_pages": low_text_pages[:200],
+        "ocr_done": len(ocr_pages),
+        "ranges": _compress_ranges(indexed_pages),
+        "job": {k: job[k] for k in ("token", "first_page", "last_page", "next_page", "status") if k in job},
+    }
 
 
-def _outline(pdf):
+def _outline(pdf, doc=None):
     # Use only internal destinations and omit duplicate starts.
     starts = {}
     for depth, title, page in pdf.get_toc(simple=True):
         if 1 <= page <= len(pdf) and depth <= 2:
             starts.setdefault(page, str(title)[:120])
-    return [{"page": p, "title": starts[p]} for p in sorted(starts)]
+    offset = pdf_store.get_pdf_offset(doc) if doc else 0
+    out = []
+    for p in sorted(starts):
+        entry = {"page": p, "title": starts[p]}
+        if offset != 0:
+            entry["book_page"] = pdf_store.format_book_page(p, doc)
+        out.append(entry)
+    return out
 
 
 def _read_page(pdf, page):
     try:
-        text = pdf[page - 1].get_text("text", sort=True).strip()
+        templates = _RUNNING_TEMPLATES.get(id(pdf))
+        text = pdf_layout.extract_clean_page(pdf, page, running_templates=templates, clean_layout=True).strip()
     except (RuntimeError, ValueError, IndexError):
         return "", "failed"
     if len(text) > 500_000:
@@ -89,21 +135,26 @@ def _advance(conn, doc, scope, params, signature):
         raise PdfError(STALE)
     start = job["next_page"]
     with pdf_layout.open_fitz(doc["path"]) as pdf:
-        for page in range(start, min(start + BATCH, job["last_page"] + 1)):
-            # PDF work stays outside the write lock. A paused or superseded batch
-            # cannot publish even one stale page or advance another job's cursor.
-            text, status = _read_page(pdf, page)
-            with _transaction(conn, scope, write=True):
-                live = _job(conn, scope)
-                if live != job or _signature(doc["path"]) != signature:
-                    raise PdfError(STALE)
-                conn.execute("""INSERT OR REPLACE INTO index_pages(doc_id,fp,version,page,text,status)
-                    VALUES (?,?,?,?,?,?)""", (*scope, VERSION, page, text, status))
-                job["next_page"] = page + 1
-                if page == job["last_page"]:
-                    job["status"] = "done"
-                conn.execute("UPDATE index_jobs SET next_page=?,status=? WHERE doc_id=? AND fp=?",
-                             (page + 1, job["status"], *scope))
+        pdf_key = id(pdf)
+        _RUNNING_TEMPLATES[pdf_key] = pdf_layout.detect_running_templates(pdf)
+        try:
+            for page in range(start, min(start + BATCH, job["last_page"] + 1)):
+                # PDF work stays outside the write lock. A paused or superseded batch
+                # cannot publish even one stale page or advance another job's cursor.
+                text, status = _read_page(pdf, page)
+                with _transaction(conn, scope, write=True):
+                    live = _job(conn, scope)
+                    if live != job or _signature(doc["path"]) != signature:
+                        raise PdfError(STALE)
+                    conn.execute("""INSERT OR REPLACE INTO index_pages(doc_id,fp,version,page,text,status)
+                        VALUES (?,?,?,?,?,?)""", (*scope, VERSION, page, text, status))
+                    job["next_page"] = page + 1
+                    if page == job["last_page"]:
+                        job["status"] = "done"
+                    conn.execute("UPDATE index_jobs SET next_page=?,status=? WHERE doc_id=? AND fp=?",
+                                 (page + 1, job["status"], *scope))
+        finally:
+            _RUNNING_TEMPLATES.pop(pdf_key, None)
     with _transaction(conn, scope):
         if _job(conn, scope) != job:
             raise PdfError(STALE)
@@ -135,13 +186,36 @@ def request(conn, doc, params):
     if op == "ocr":
         import pdf_ocr_mac
         page = params.get("page")
+        lang = str(params.get("lang") or "zh-Hans,en-US")
+        force = params.get("force") is True
+        if type(page) is not int or page < 1:
+            raise PdfError("Choose a valid PDF page number for OCR.")
+        with pdf_layout.open_fitz(path) as pdf:
+            total = len(pdf)
+            if page > total:
+                raise PdfError(f"Page number out of range: this PDF has {total} pages.")
+        result = pdf_ocr_mac.ocr_pages(doc, [page], lang=lang, force=force)
+        # Ensure the OCR'd page also has an `index_pages` row so graph/init flows can read it immediately.
         with _transaction(conn, scope):
-            if (type(page) is not int or not conn.execute("""SELECT 1 FROM index_pages
-                    WHERE doc_id=? AND fp=? AND page=? AND version=?""",
-                    (*scope, page, VERSION)).fetchone()):
-                raise PdfError("Choose an indexed page for OCR.")
-        result = pdf_ocr_mac.ocr_pages(doc, [page])
-        return {"ok": True, "recognized": bool(result["pages"][page]["text"].strip())}
+            has_row = conn.execute(
+                "SELECT 1 FROM index_pages WHERE doc_id=? AND fp=? AND page=? AND version=?",
+                (*scope, page, VERSION),
+            ).fetchone() is not None
+        if not has_row:
+            with pdf_layout.open_fitz(path) as pdf:
+                text, status = _read_page(pdf, page)
+            with _transaction(conn, scope, write=True):
+                if _signature(path) != signature:
+                    raise PdfError(CHANGED)
+                conn.execute(
+                    "INSERT OR IGNORE INTO index_pages(doc_id,fp,version,page,text,status) VALUES (?,?,?,?,?,?)",
+                    (*scope, VERSION, page, text, status),
+                )
+        return {
+            "ok": True,
+            "recognized": bool(result["pages"][page]["text"].strip()),
+            "cached": page in (result.get("cached_skipped") or ()),
+        }
     if op == "advance":
         return _advance(conn, doc, scope, params, signature)
     if op in ("status", "start", "resume"):
@@ -149,7 +223,7 @@ def request(conn, doc, params):
             raise PdfError(CHANGED)
         with pdf_layout.open_fitz(path) as pdf:
             total = len(pdf)
-            chapters = _outline(pdf) if op == "status" else []
+            chapters = _outline(pdf, doc) if op == "status" else []
         if signature != _signature(path):
             raise PdfError(CHANGED)
     with _transaction(conn, scope, write=op not in ("status", "pages")):

@@ -94,7 +94,7 @@ def pdf_add_note(source_task_id: str, comment: str = "", begin_generation: bool 
             if not started.get("ok"):
                 raise ValueError
             return {"ok": True, "status": started["status"]}
-        if not comment.strip() or len(comment) > 32000:
+        if not comment.strip() or len(comment) > 20000:
             raise ValueError
         result = reader.pdf_add_note(source_task_id=source_task_id, comment=comment)
         return {k: result[k] for k in ("ok", "already_done", "page", "document_changed") if k in result}

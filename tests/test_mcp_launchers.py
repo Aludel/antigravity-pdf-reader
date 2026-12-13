@@ -96,4 +96,7 @@ class TestLaunchers(unittest.TestCase):
                 self.assertEqual(result.returncode, 0 if args else 1, result.stderr)
                 output = result.stdout if args else result.stderr
                 self.assertIn("pip install -r ", output)
-                self.assertEqual(shlex.split(output.split("pip install -r ")[-1]), [str(requirements)])
+                self.assertEqual(
+                    [str(Path(p).resolve()) for p in shlex.split(output.split("pip install -r ")[-1])],
+                    [str(requirements.resolve())],
+                )

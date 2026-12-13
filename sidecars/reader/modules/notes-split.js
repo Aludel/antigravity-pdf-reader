@@ -16,8 +16,16 @@
 
 import { emit, on } from './bus.js';
 import { M1State, setLang, tr } from './state.js';
-import { notesMyApi } from './api.js';
+import { notesMyApi, fetchCaptureObjectUrl } from './api.js';
 import { renderMdMathInto } from './md-math.js';
+
+const overviewThumbCache = new Map();
+function clearOverviewThumbs() {
+  for (const url of overviewThumbCache.values()) {
+    try { URL.revokeObjectURL(url); } catch {}
+  }
+  overviewThumbCache.clear();
+}
 
 const SPLIT_WIDTH_KEY = 'pdf_reader_notes_split_width_pct';
 const DEFAULT_WIDTH_PCT = 44;
@@ -257,6 +265,34 @@ function renderOverview() {
     return;
   }
   renderMdMathInto(overview, NS.bookFullMd);
+  if (typeof overview.querySelectorAll !== 'function') return;
+  const docId = NS.docId;
+  for (const ref of overview.querySelectorAll('.md-img-ref[data-capture]')) {
+    const file = ref.getAttribute('data-capture');
+    if (!file) continue;
+    const rel = `.pdfnotes/captures/${file}`;
+    const mountImg = (url) => {
+      if (!ref.isConnected || NS.docId !== docId) return;
+      const img = document.createElement('img');
+      img.className = 'ns-overview-img';
+      img.alt = ref.textContent || tr('Area capture', '区域截图');
+      img.src = url;
+      ref.replaceWith(img);
+    };
+    const cached = overviewThumbCache.get(rel);
+    if (cached) {
+      mountImg(cached);
+    } else {
+      fetchCaptureObjectUrl(rel).then((url) => {
+        if (NS.docId !== docId) {
+          try { URL.revokeObjectURL(url); } catch {}
+          return;
+        }
+        overviewThumbCache.set(rel, url);
+        mountImg(url);
+      }).catch(() => {});
+    }
+  }
 }
 
 function syncTabsAndModesUi() {
@@ -296,9 +332,13 @@ function syncTabsAndModesUi() {
     modeOverview.classList.toggle('active', NS.mode === 'overview');
   }
   if (typoraBtn) {
-    typoraBtn.title = bridge()?.typora
-      ? tr('Open Notes in Typora', '在 Typora 中打开笔记')
-      : tr('Open Notes Markdown', '打开笔记 Markdown');
+    const pending = NS.hasDraft || Boolean(bridge()?.markdownPending);
+    typoraBtn.classList.toggle('has-pending', pending);
+    typoraBtn.title = pending
+      ? tr('Open Notes file (unmerged draft pending)', '打开笔记原文件（尚有待合并草稿）')
+      : bridge()?.typora
+        ? tr('Open Notes in Typora', '在 Typora 中打开笔记')
+        : tr('Open Notes Markdown', '打开笔记 Markdown');
     typoraBtn.textContent = bridge()?.typora ? 'Typora' : 'MD';
   }
   if (closeBtn) {
@@ -525,6 +565,7 @@ function onTextareaInput() {
 }
 
 function onTextareaKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return;
   const mod = e.metaKey || e.ctrlKey;
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -715,6 +756,36 @@ function bindMergeDialog() {
   let review = null;
   const isCurrent = snapshot => snapshot === review && snapshot.docId === NS.docId && dialog.open;
 
+  function summarizeLineDelta(originalText, proposalText, missing) {
+    if (missing) return '';
+    const origLines = String(originalText || '').replace(/\r\n?/g, '\n').split('\n');
+    const propLines = String(proposalText || '').replace(/\r\n?/g, '\n').split('\n');
+    const origCounts = new Map();
+    for (const l of origLines) origCounts.set(l, (origCounts.get(l) || 0) + 1);
+    let added = 0;
+    for (const l of propLines) {
+      const c = origCounts.get(l) || 0;
+      if (c > 0) origCounts.set(l, c - 1);
+      else added += 1;
+    }
+    let removed = 0;
+    for (const c of origCounts.values()) removed += c;
+    if (!added && !removed) return tr('No line differences', '与原文件无行差异');
+    return tr(`+${added} / -${removed} lines vs original`, `较原文件 +${added} / -${removed} 行`);
+  }
+
+  function renderMergeSteps(missing) {
+    const steps = $('ns-merge-steps');
+    if (!steps) return;
+    const delta = summarizeLineDelta($('ns-original').value, proposal.value, missing);
+    const guide = missing
+      ? tr('1. Copy proposal  →  2. Save at path below  →  3. Verify saved file',
+        '① 复制合并稿  →  ② 保存到下方路径  →  ③ 点「核对并确认」')
+      : tr('1. Copy proposal  →  2. Paste & save in original file  →  3. Verify saved file',
+        '① 复制合并稿  →  ② 粘贴并保存到原文件  →  ③ 点「核对并确认」');
+    steps.textContent = delta ? `${guide} · ${delta}` : guide;
+  }
+
   function showOriginal(res) {
     const missing = res.original_exists === false;
     $('ns-merge-path').textContent = res.path;
@@ -728,6 +799,7 @@ function bindMergeDialog() {
         '请用外部编辑器将合并稿保存到下方路径，再核对并确认。')
       : tr('Compare both versions. Edit the proposal, copy it into the original file and save externally. Verify the saved file to clear the draft.',
         '对照原文件修改合并稿，复制到外部编辑器并保存到原文件。确认时会重新读取原文件，内容一致才清除草稿。');
+    renderMergeSteps(missing);
   }
 
   // Check the content even if an editor preserved file length and mtime.
@@ -779,8 +851,8 @@ function bindMergeDialog() {
       busy(false);
       $('ns-merge-title').textContent = tr('Review Markdown merge', '核对 Markdown 合并稿');
       $('ns-proposal-label').textContent = tr('Merge proposal · temporary edits', '合并稿 · 此处修改为临时内容');
-      showOriginal(res);
       proposal.value = res.proposed_md;
+      showOriginal(res);
       $('ns-merge-close').textContent = tr('Close', '关闭');
       $('ns-merge-open').textContent = tr('Open original', '打开原文件');
       copy.textContent = tr('Copy proposal', '复制合并稿');
@@ -875,6 +947,7 @@ export function initNotesSplit() {
 
   on('state:doc', ({ doc, changed }) => {
     if (!changed) return;
+    clearOverviewThumbs();
     clearSaveTimer();
     ++NS.selectionSeq;
     ++NS.loadSeq;
@@ -918,6 +991,10 @@ export function initNotesSplit() {
 
   on('state:lang', () => {
     syncTabsAndModesUi();
+  });
+
+  on('doc:meta', () => {
+    if (NS.open) syncTabsAndModesUi();
   });
 
   syncTabsAndModesUi();

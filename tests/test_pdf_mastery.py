@@ -298,3 +298,42 @@ class TestPdfMastery(unittest.TestCase):
         with self.assertRaisesRegex(pdf_store.PdfError, "Document changed"):
             pdf_store._dispatch_rpc("knowledge_mastery", {"doc": self.doc["id"], "fp": self.doc["fp"],
                                                          "node_id": self.node, "op": "read"})
+
+    def test_copied_bytearray_mark_and_fenced_json_and_ocr_only_evidence(self):
+        # A single 24+ char phrase inside a much longer original explanation must NOT trigger _copied
+        # (previously b"\\x01" * block.size inflated sum(copied) by 261x and returned True).
+        long_original = (
+            "In optimization we adjust weights iteratively by following the negative gradient "
+            "while choosing a learning schedule that stays well below the curvature bound so the iterates "
+            "converge smoothly toward a stationary basin without oscillating across steep ridges."
+        )
+        self.assertFalse(pdf_mastery._copied(long_original, [{"text": SOURCE}], []))
+
+        # Fenced JSON grading response should parse cleanly.
+        self.req("settings", enabled=True, auto_mark=False)
+        req = self.question("f")
+        self.assertTrue(self.req("start", **req)["send"])
+        fenced = f"Assessment result:\n```json\n{grade()}\n```"
+        res = self.req("finish", **req, response=fenced)
+        self.assertEqual(res["assessment"]["result"]["verdict"], "strong")
+
+        # Evidence on a scan-only page (empty native text, populated ocr_pages) must still verify.
+        import pymupdf
+        scan_pdf = self.root / "scan_only.pdf"
+        with pymupdf.open() as d:
+            d.new_page()
+            d.save(scan_pdf)
+        scan_doc = pdf_store.register_doc(str(scan_pdf))
+        base = {"doc": scan_doc["id"], "fp": scan_doc["fp"]}
+        started = pdf_store._dispatch_rpc("book_index", {**base, "op": "start", "first": 1, "last": 1})
+        pdf_store._dispatch_rpc("book_index", {**base, "op": "advance", "token": started["job"]["token"], "next_page": 1})
+        pdf_store.save_ocr_pages(
+            scan_doc["id"], scan_doc["fp"], "zh-Hans,en-US",
+            {1: {"text": SOURCE, "blocks": [], "lang": "zh-Hans,en-US"}},
+        )
+        graph = pdf_store._dispatch_rpc("knowledge", {**base, "op": "add", "revision": 0, "page": 1,
+            "name": "Gradient descent", "origin": "method", "quote": SOURCE})
+        scan_book = (scan_doc, graph["selected"])
+        self.req("settings", enabled=True, auto_mark=False, book=scan_book)
+        preview = self.req("read", book=scan_book)["preview"]
+        self.assertEqual(preview["sources"], [{"id": "source_1", "page": 1, "text": SOURCE}])

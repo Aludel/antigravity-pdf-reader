@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 const MiB = 1024 * 1024;
 export const MAX_PNG_BYTES = 25 * MiB;
+export const MAX_STORED_PNG_BYTES = 12 * MiB;
 const IMAGE_APIS = new Set(['/api/state', '/api/annot/upsert', '/api/tray/add']);
 export function requestBodyLimit(path) {
   if (path === '/api/upload') return 4 * MiB;

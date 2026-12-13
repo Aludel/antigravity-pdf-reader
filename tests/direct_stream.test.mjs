@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readTaskCapture } from '../sidecars/reader/transfers.mjs';
-import { callDirectAiProvider, readAnswer } from '../sidecars/reader/direct-stream.mjs';
+import { callDirectAiProvider, extractJsonObject, readAnswer } from '../sidecars/reader/direct-stream.mjs';
 import { knowledgeLinkRoutes } from '../sidecars/reader/knowledge-link-routes.mjs';
 
 function sse(...frames) {
@@ -269,4 +269,85 @@ test('expired link authorization is not reusable after delayed preflight, reserv
         0, { prepare: 2, reserve: 3, validate: 5 }[phase]));
     });
   }
+});
+
+test('flushes trailing SSE block at EOF and accepts OpenAI stop without [DONE]', async () => {
+  const noTrailingBlank = new Response(
+    'data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]',
+    { headers: { 'content-type': 'text/event-stream' } },
+  );
+  assert.equal(await readAnswer(noTrailingBlank, 'openai', () => {}), 'hi');
+
+  const stopWithoutDone = sse({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] });
+  assert.equal(await readAnswer(stopWithoutDone, 'openai', () => {}), 'ok');
+
+  const truncatedWithoutDone = sse({ choices: [{ delta: { content: 'cut' }, finish_reason: 'length' }] });
+  await assert.rejects(readAnswer(truncatedWithoutDone, 'openai', () => {}), /incomplete or blocked/);
+});
+
+test('fires onHeartbeat for thinking and thought SSE chunks', async () => {
+  let beats = 0;
+  const gemini = sse(
+    { candidates: [{ content: { parts: [{ thought: true, text: 'pondering' }] } }] },
+    { candidates: [{ content: { parts: [{ text: 'done' }] }, finishReason: 'STOP' }] },
+  );
+  assert.equal(await readAnswer(gemini, 'gemini', () => {}, () => { beats++; }), 'done');
+  assert.equal(beats, 2);
+
+  beats = 0;
+  const claude = sse(
+    { delta: { type: 'thinking_delta', thinking: 'pondering' } },
+    { delta: { type: 'text_delta', text: 'ready' } },
+    { type: 'message_stop' },
+  );
+  assert.equal(await readAnswer(claude, 'anthropic', () => {}, () => { beats++; }), 'ready');
+  assert.equal(beats, 3);
+});
+
+test('custom OpenAI endpoint retries once with max_tokens on HTTP 400 max_completion_tokens error', async t => {
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (_url, opts) => {
+    const body = JSON.parse(opts.body);
+    seen.push(body);
+    if (seen.length === 1) {
+      return new Response(
+        JSON.stringify({ error: { message: 'Unsupported parameter: max_completion_tokens' } }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    return Response.json({ choices: [{ message: { content: 'retried-ok' }, finish_reason: 'stop' }] });
+  });
+  const cfg = { provider: 'openai', endpoint: 'http://127.0.0.1:8000/v1/chat/completions', model: 'm', apiKey: 'k' };
+  const answer = await callDirectAiProvider(cfg, 'prompt', [], new AbortController().signal, () => {}, {
+    maxTokens: 1000, applyOutputLimit: true,
+  });
+  assert.equal(answer, 'retried-ok');
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].max_completion_tokens, 1000);
+  assert.equal(seen[0].max_tokens, undefined);
+  assert.equal(seen[1].max_tokens, 1000);
+  assert.equal(seen[1].max_completion_tokens, undefined);
+
+  // Official api.openai.com host must NOT retry on HTTP 400.
+  let officialCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    officialCalls++;
+    return new Response('max_completion_tokens', { status: 400 });
+  });
+  const officialCfg = { provider: 'openai', endpoint: 'https://api.openai.com/v1/chat/completions', model: 'm', apiKey: 'k' };
+  await assert.rejects(
+    callDirectAiProvider(officialCfg, 'prompt', [], new AbortController().signal, () => {}, {
+      maxTokens: 1000, applyOutputLimit: true,
+    }),
+    /HTTP 400/,
+  );
+  assert.equal(officialCalls, 1);
+});
+
+test('extractJsonObject parses fenced JSON and prose-wrapped objects', () => {
+  assert.deepEqual(extractJsonObject('Here is the result:\n```json\n{"edges":[{"id":1}]}\n```\nThanks!'), {
+    edges: [{ id: 1 }],
+  });
+  assert.deepEqual(extractJsonObject('Prefix {"a": "val {1}", "b": 2} suffix'), { a: 'val {1}', b: 2 });
+  assert.throws(() => extractJsonObject('no json object here'), /Malformed JSON/);
 });

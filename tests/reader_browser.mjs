@@ -914,14 +914,13 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
     await page.waitForSelector('#knowledge-map[open]');
   };
   const mapNode = name => page.locator('.kg-node').filter({ hasText: new RegExp('^' + name + '$') });
-  const mapView = async selector => {
+  const mapFilter = async selector => {
     await page.click('.kg-view-tools > summary');
     await page.click(selector);
   };
-  const mapMore = async (selector, name) => {
-    await page.click('.kg-more-tools > summary');
+  const cardMore = async selector => {
+    await page.click('.kg-card-more > summary');
     await page.click(selector);
-    await mapNode(name).click();
   };
   const showEvidence = async () => {
     const evidence = page.locator('.kg-card-evidence');
@@ -929,20 +928,19 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
     if (await evidence.getAttribute('open') === null) await evidence.locator('summary').click();
   };
   await openMap();
+  // Empty state offers direct PDF initialization & manual card creation.
+  await page.locator('.kg-empty-init').waitFor();
   await page.click('.kg-add');
   await page.fill('.kg-form [name=name]', 'Alpha');
   await page.click('.kg-edit-options summary');
   await page.fill('.kg-form [name=summary]', 'Energy $E=mc^2$');
   await page.click('.kg-save');
-  await showEvidence();
   await page.waitForSelector('.kg-summary .katex');
-  await page.click('.kg-action-learn');
-  await mapNode('Alpha').click();
+  await page.click('.kg-card-learn');
   await page.waitForSelector('.kg-node[data-stage="1"]');
-  await page.click('.kg-action-review');
-  await mapNode('Alpha').click();
+  await page.click('.kg-card-review');
   await page.waitForSelector('.kg-node[data-stage="2"]');
-  await mapMore('.kg-action-mention', 'Alpha');
+  await page.click('.kg-card-mention');
   await page.locator('.kg-details p').filter({ hasText: /Mentions 1|再次提及 1/ }).waitFor();
   await page.click('.kg-add');
   await page.fill('.kg-form [name=name]', 'Prerequisite');
@@ -950,21 +948,19 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.selectOption('.kg-form [name=origin]', 'supplement');
   await page.fill('.kg-form [name=summary]', 'Background from another book');
   await page.click('.kg-save');
-  await page.click('.kg-action-link');
-  await page.click('.kg-relation-pick[data-relation=requires]');
-  await mapNode('Prerequisite').click();
+  await page.click('.kg-card-link');
   await mapNode('Alpha').click();
+  await page.click('.kg-relation-pick[data-relation=requires]');
   await page.click('.kg-link');
   await page.waitForSelector('.kg-connection');
-  await mapView('.kg-focus');
+  await cardMore('.kg-card-focus');
   await page.click('.kg-neighbor');
   assert.equal(await page.innerText('.kg-hub strong'), 'Alpha');
   await page.click('.kg-follow');
   assert.equal(await page.innerText('.kg-hub strong'), 'Prerequisite');
-  await mapView('.kg-focus');
-  // Verify default left-sidebar dock, no PDF-init clutter inside map bar, resizer width adjustment, and Obsidian-style spring dragging.
-  assert.equal(await page.locator('#knowledge-map .kg-scan').count(), 0);
-  assert.equal(await page.locator('#knowledge-map .kg-ai-trigger').count(), 0);
+  await page.click('.kg-focus-exit');
+  // Verify default left-sidebar dock, direct Init button in map bar, resizer width adjustment, and Obsidian-style spring dragging.
+  assert.ok(await page.locator('#knowledge-map .kg-init-btn').isVisible());
   assert.ok(await page.locator('#knowledge-map.kg-docked').isVisible());
   assert.ok(await page.locator('#kg-resizer').isVisible());
   await page.waitForFunction(() => {
@@ -1039,9 +1035,9 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const afterZoomIn = await page.innerText('.kg-hud-scale');
   assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
   await page.locator('.kg-hud-btn').filter({ hasText: '−' }).click();
-  // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle.
-  await page.click('.kg-action-edit');
+  // Verify the Edit Concept sheet keeps Save inside the viewport and can be pulled down via its handle in docked stacked mode.
   await mapNode('Alpha').click();
+  await page.click('.kg-card-edit');
   await page.waitForSelector('.kg-edit-form');
   const editFit = await page.evaluate(() => {
     const dlg = document.getElementById('knowledge-map').getBoundingClientRect();
@@ -1070,9 +1066,9 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.locator('.kg-edit-form .kg-ghost-btn').last().click();
 
   if (process.env.READER_TEST_SCREENSHOT) await page.screenshot({ path: process.env.READER_TEST_SCREENSHOT });
-  await mapView('.kg-mode');
+  await page.click('.kg-mode-route');
   assert.ok(await page.locator('.kg-node').count() === 2);
-  await mapView('.kg-isolated');
+  await mapFilter('.kg-isolated');
   assert.equal(await page.locator('.kg-node').count(), 0);
   await page.keyboard.press('Escape');
   await page.reload();
@@ -1083,18 +1079,13 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await mapNode('Alpha').click();
   assert.equal(await page.locator('.kg-connection').count(), 1);
   // In left-sidebar docked mode, jumping navigates the PDF while keeping the sidebar open.
-  await mapMore('.kg-action-jump', 'Alpha');
+  await page.click('.kg-card-jump');
   assert.equal(await page.isVisible('#knowledge-map'), true);
-  // Expanding to modal mode closes on jump so the PDF is unobstructed.
+  // Expanding to wide modal mode hides the stacked-only sheet resizer and closes on jump so the PDF is unobstructed.
   await page.click('.kg-dock-toggle');
   assert.equal(await page.locator('#knowledge-map.kg-docked').count(), 0);
-  const wideHandle = page.locator('.kg-sheet-resizer');
-  assert.ok(await wideHandle.isVisible());
-  const wideHeight = (await page.locator('.kg-details').boundingBox()).height;
-  await wideHandle.press('ArrowDown');
-  assert.ok((await page.locator('.kg-details').boundingBox()).height < wideHeight - 30);
-  await wideHandle.press('Home');
-  await mapMore('.kg-action-jump', 'Alpha');
+  assert.equal(await page.locator('.kg-sheet-resizer').isVisible(), false, 'wide side-by-side layout hides stacked sheet resizer');
+  await page.click('.kg-card-jump');
   assert.equal(await page.isVisible('#knowledge-map'), false);
   await page.click('#btn-more');
   await page.click('#mi-initialize');
@@ -1134,7 +1125,7 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
     await route.fulfill({ response, json });
   };
   await page.route('**/api/book-index', initialRegion);
-  await mapMore('.kg-lookup', 'Gradient descent');
+  await cardMore('.kg-card-lookup');
   await page.click('.kg-pin');
   await page.unroute('**/api/book-index', initialRegion);
   await showEvidence();
@@ -1149,11 +1140,11 @@ text = "Gradient descent is defined as an optimization method."
 pdf_store.save_ocr_pages(doc["id"], doc["fp"], "en-US", {
     1: {"text": text, "blocks": [{"text": text, "bbox": [0.3, 0.1, 0.4, 0.1]}]}})
 `, docId], { env: { ...process.env, PDF_READER_NOTES_DIR: notes, PDF_READER_RUN_DIR: join(root, 'run') } });
-  await mapMore('.kg-lookup', 'Gradient descent');
+  await cardMore('.kg-card-lookup');
   await page.click('.kg-evidence-review .kg-update-region');
   await showEvidence();
   await page.waitForSelector('.kg-source');
-  await mapMore('.kg-lookup', 'Gradient descent');
+  await cardMore('.kg-card-lookup');
   await page.locator('.kg-hit').filter({ hasText: 'p.1' }).waitFor();
   assert.equal(await page.locator('.kg-evidence-review').count(), 0);
   const changedText = async route => {
@@ -1303,10 +1294,10 @@ with pymupdf.open() as doc:
     if (term !== '学习率') await initialize();
   }
   async function connect(source, target, relation) {
-    await page.click('.kg-action-link');
-    await page.click(`.kg-relation-pick[data-relation="${relation}"]`);
     await mapNode(source).click();
+    await page.click('.kg-card-link');
     await page.selectOption('.kg-link-preview [name=target]', { label: target });
+    await page.click(`.kg-relation-pick[data-relation="${relation}"]`);
     const saved = page.waitForResponse(r => r.url().endsWith('/api/knowledge'));
     await page.click('.kg-link');
     await saved;
@@ -1316,17 +1307,18 @@ with pymupdf.open() as doc:
   await connect('梯度', '梯度下降', 'requires');
   await connect('梯度', '学习率', 'related');
   await mapNode('梯度').click();
-  await mapView('.kg-focus');
+  await cardMore('.kg-card-focus');
   assert.equal(await page.locator('.kg-neighbor').count(), 3);
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '导数' }).innerText(), /先修/);
   assert.match(await page.locator('.kg-neighbor').filter({ hasText: '梯度下降' }).innerText(), /后续/);
   if (process.env.READER_FOCUS_SCREENSHOT) await page.screenshot({ path: process.env.READER_FOCUS_SCREENSHOT });
-  await mapView('.kg-focus');
+  await page.click('.kg-focus-exit');
   await initialize();
   await page.waitForSelector('.kg-hit');
   assert.equal(await page.locator('.kg-hit').count(), 2);
   if (process.env.READER_INDEX_SCREENSHOT) await page.screenshot({ path: process.env.READER_INDEX_SCREENSHOT });
-  await page.click('.kg-ai summary');
+  // Step 2 AI map panel opens automatically on Initialize PDF.
+  if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
   // Pause after a committed model batch, then resume without paying for it twice.
   const batches = [];
   let finalPhase = '';
@@ -1352,6 +1344,11 @@ with pymupdf.open() as doc:
   assert.equal(finalPhase, 'done');
   if (process.env.READER_GRAPH_SCREENSHOT) await page.screenshot({ path: process.env.READER_GRAPH_SCREENSHOT });
   assert.equal(await page.locator('.kg-ai label').count(), 2);
+  // Quick-select toolbar works and preview items expose clickable source page jumps.
+  assert.ok(await page.locator('.kg-preview-jump').count() >= 1);
+  await page.click('.kg-select-none');
+  assert.ok(await page.isDisabled('.kg-accept-graph'));
+  await page.click('.kg-select-all');
   await page.locator('.kg-ai label input').first().uncheck();
   assert.ok(await page.locator('.kg-ai label input').last().isDisabled());
   assert.ok(await page.isDisabled('.kg-accept-graph'));
@@ -1364,7 +1361,7 @@ with pymupdf.open() as doc:
   assert.match(await page.innerText('.kg-connection'), /梯度/);
   // Hand the reader's scoped token to the real Python tool in another process.
   await initialize();
-  await page.click('.kg-ai summary');
+  if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
   await page.click('.kg-host-copy');
   await page.keyboard.press('Escape');
   await page.waitForSelector('.kg-host-copy:enabled');
@@ -1388,7 +1385,7 @@ assert batch["phase"] == "done", batch
   await page.reload();
   await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   await initialize();
-  await page.click('.kg-ai summary');
+  if (await page.locator('.kg-ai').getAttribute('open') === null) await page.click('.kg-ai summary');
   await page.waitForSelector('.kg-accept-graph');
   assert.equal(await page.locator('.kg-node').count(), 5);
   assert.match(await page.innerText('.kg-ai'), /迭代/);

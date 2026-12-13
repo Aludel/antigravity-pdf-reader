@@ -206,7 +206,9 @@ def _ocr_single_png(bin_path: Path, png_bytes: bytes, lang: str) -> dict[str, An
         }
 
 
-def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int = 200) -> dict[str, Any]:
+def ocr_pages(
+    doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int = 200, *, force: bool = False
+) -> dict[str, Any]:
     """Run macOS Vision OCR on `pages` (max 20) and merge results into `CACHE_DIR/ocr_<doc_id>.json`."""
     if sys.platform != "darwin":
         raise PdfError(
@@ -221,7 +223,6 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
             "Split your page range into smaller batches."
         )
 
-    bin_path = ensure_vision_binary()
     path = str(doc.get("path") or "")
     if not path or not os.path.exists(path):
         raise PdfError(f"PDF file not found on disk: {path}")
@@ -232,32 +233,57 @@ def ocr_pages(doc: dict, pages: list[int], lang: str = "zh-Hans,en-US", dpi: int
     clean_lang = ",".join(s.strip() for s in str(lang or "zh-Hans,en-US").split(",") if s.strip()) or "zh-Hans,en-US"
 
     results: dict[int, dict[str, Any]] = {}
-    with pdf_layout.open_fitz(path) as pdf:
-        for pno in pages:
-            if not 1 <= pno <= pdf.page_count:
-                raise PdfError(f"Page number out of range: this PDF has {pdf.page_count} pages")
-            pg = pdf[pno - 1]
-            longest = max(pg.rect.width, pg.rect.height) or 1.0
-            eff_dpi = int(min(dpi, 2400 * 72 / longest))
-            pix = pg.get_pixmap(dpi=max(eff_dpi, 72))
-            png = pix.tobytes("png")
-            ocr_out = _ocr_single_png(bin_path, png, clean_lang)
-            results[pno] = {
-                "text": ocr_out["text"],
-                "blocks": ocr_out["blocks"],
-                "lang": clean_lang,
-                "at": pdf_store.local_iso(),
-            }
+    new_results: dict[int, dict[str, Any]] = {}
+    cached_skipped: list[int] = []
+    todo: list[int] = []
+    for pno in pages:
+        if not force:
+            cached = pdf_store.read_ocr_cache_page_with_lang(doc["id"], pno, fp=fp)
+            if cached.get("cached") and cached.get("lang") == clean_lang:
+                results[pno] = {
+                    "text": cached["text"],
+                    "blocks": cached["blocks"],
+                    "lang": clean_lang,
+                    "at": cached.get("at") or pdf_store.local_iso(),
+                }
+                cached_skipped.append(pno)
+                continue
+        todo.append(pno)
+
+    if todo:
+        bin_path = ensure_vision_binary()
+        with pdf_layout.open_fitz(path) as pdf:
+            for pno in todo:
+                if not 1 <= pno <= pdf.page_count:
+                    raise PdfError(f"Page number out of range: this PDF has {pdf.page_count} pages")
+                pg = pdf[pno - 1]
+                longest = max(pg.rect.width, pg.rect.height) or 1.0
+                eff_dpi = int(min(dpi, 2400 * 72 / longest))
+                pix = pg.get_pixmap(dpi=max(eff_dpi, 72))
+                png = pix.tobytes("png")
+                ocr_out = _ocr_single_png(bin_path, png, clean_lang)
+                entry = {
+                    "text": ocr_out["text"],
+                    "blocks": ocr_out["blocks"],
+                    "lang": clean_lang,
+                    "at": pdf_store.local_iso(),
+                }
+                results[pno] = entry
+                new_results[pno] = entry
 
     after = os.stat(path)
     if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
             or before.st_size != after.st_size or pdf_store.fingerprint(path) != fp):
         raise PdfError("Document changed during OCR. Reopen the PDF.")
-    cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, results)
+    if new_results:
+        cache_path = pdf_store.save_ocr_pages(doc["id"], fp, clean_lang, new_results)
+    else:
+        cache_path = pdf_store.ocr_cache_file(doc["id"])
 
     return {
         "cache_path": str(cache_path),
         "fp": fp,
         "lang": clean_lang,
         "pages": results,
+        "cached_skipped": cached_skipped,
     }

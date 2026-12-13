@@ -379,6 +379,55 @@ test('renderMdMath renders AI-generated tables, fenced code, nested lists, task 
   );
 });
 
+test('renderMdMath handles escaped math dollars, Chinese currency, ordered list continuity, blockquotes, bare LaTeX, tables, and inline escapes', async () => {
+  const { renderMdMath } = await import('../sidecars/reader/modules/md-math.js');
+  // 1. Escaped \$ inside math must stay intact inside TeX, while outer \$ unescapes to $
+  const escapedMath = renderMdMath(String.raw`Price is $\text{\$10}$ and $x + \$5$, outer \$100.`);
+  assert.doesNotMatch(escapedMath, /M1PH/);
+  assert.match(escapedMath, /\\text\{\\\$10\}/);
+  assert.match(escapedMath, /x \+ \\\$5/);
+  assert.match(escapedMath, /outer \$100\./);
+
+  // 2. Chinese currency without spaces stays plain text, while same-line & later inline math still render
+  assert.equal(renderMdMath('成本$10到$20之间'), '<p>成本$10到$20之间</p>');
+  const zhMath = renderMdMath('当$x=1$时，有$y=2$。');
+  assert.match(zhMath, /当<span class="[^"]*m1-math-inline">[\s\S]*x=1[\s\S]*<\/span>时，有<span class="[^"]*m1-math-inline">[\s\S]*y=2[\s\S]*<\/span>。/);
+  const mixedCurrencyAndMath = renderMdMath(String.raw`预算示例：成本$10到$20之间，公式内转义 $\text{\$10}$ 与乘法 $2 * 3 * 4$`);
+  assert.match(mixedCurrencyAndMath, /预算示例：成本\$10到\$20之间，公式内转义 <span class="[^"]*m1-math-inline"><code>\\text\{\\\$10\}<\/code><\/span> 与乘法 <span class="[^"]*m1-math-inline"><code>2 \* 3 \* 4<\/code><\/span>/);
+  const tightCurrencyThenMath = renderMdMath('成本$10到$20，公式$x=1$');
+  assert.match(tightCurrencyThenMath, /成本\$10到\$20，公式<span class="[^"]*m1-math-inline"><code>x=1<\/code><\/span>/);
+
+  // 3. Ordered list preserves numbering after display math or fenced code block
+  const olMath = renderMdMath('1. 第一步：\n$$\nx = 1\n$$\n2. 第二步：\n```py\nx=1\n```\n3. 第三步');
+  assert.match(olMath, /<ol>\n<li>第一步：/);
+  assert.match(olMath, /<ol start="2">\n<li>第二步：/);
+  assert.match(olMath, /<ol start="3">\n<li>第三步/);
+
+  // 4. Blockquote recursively renders display math, lists, and fenced code without leaking '>'
+  const bq = renderMdMath('> 公式如下：\n> $$\n> E = mc^2\n> $$\n> - 条件一\n> - 条件二');
+  assert.match(bq, /^<blockquote>\n<p>公式如下：<\/p>\n<div class="m1-math-fallback m1-math-block"><code>E = mc\^2<\/code><\/div>\n<ul>\n<li>条件一/);
+  assert.doesNotMatch(bq, /&gt;\s*E = mc\^2/);
+
+  // 5. Display math inside a pipe table cell stays inline without splitting the table
+  const tblMath = renderMdMath('| A | B |\n| - | - |\n| $$x^2$$ | text |');
+  assert.match(tblMath, /^<table><thead><tr><th>A<\/th><th>B<\/th><\/tr><\/thead><tbody><tr><td><span class="m1-math-fallback m1-math-inline"><code>x\^2<\/code><\/span><\/td><td>text<\/td><\/tr><\/tbody><\/table>$/);
+
+  // 6. Bare LaTeX display environments render as math blocks instead of being mangled by emphasis
+  const bareAlign = renderMdMath(String.raw`\begin{align*} a_1 &= b_1 \\ a_2 &= b_2 \end{align*}`);
+  assert.match(bareAlign, /m1-math-block/);
+  assert.doesNotMatch(bareAlign, /<em>/);
+
+  // 7. Bold+italic, multiplication spacing, escaped punctuation, balanced-paren URLs, HTML sync comments
+  assert.equal(renderMdMath('***粗斜体*** 和 2 * 3 * 4'), '<p><strong><em>粗斜体</em></strong> 和 2 * 3 * 4</p>');
+  assert.equal(renderMdMath(String.raw`\*literal\* and \_literal\_`), '<p>*literal* and _literal_</p>');
+  assert.match(
+    renderMdMath('[梯度](https://en.wikipedia.org/wiki/Gradient_(mathematics))'),
+    /<a href="https:\/\/en\.wikipedia\.org\/wiki\/Gradient_\(mathematics\)" target="_blank" rel="noopener noreferrer">梯度<\/a>/,
+  );
+  assert.equal(renderMdMath('<!-- My Notes:start -->\n正文\n<!-- My Notes:end -->'), '<p>正文</p>');
+  assert.match(renderMdMath('![图1](.pdfnotes/captures/cap1.png)'), /class="md-img-ref" data-capture="cap1\.png"/);
+});
+
 test('resolveAgentBrand maps direct providers and host agents to branded beacons', async () => {
   const { resolveAgentBrand } = await import('../sidecars/reader/modules/agent-beacon.js');
   assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'anthropic', model: 'custom-model' }, {}).id, 'claude');

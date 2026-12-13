@@ -1354,6 +1354,51 @@ def read_ocr_cache_page(doc_id: str, page: int, fp: str | None = None) -> dict:
     return {"blocks": blocks, "text": text, "cached": True}
 
 
+def read_ocr_cache_page_with_lang(doc_id: str, page: int, fp: str | None = None) -> dict:
+    """Pure read-only lookup of cached macOS Vision OCR data including language tag for one page."""
+    if not DOC_ID_RE.match(str(doc_id or "")):
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    conn = _open_ro()
+    if conn is not None:
+        try:
+            return pdf_db.read_ocr_page_with_lang_ro(conn, doc_id, page, fp=fp)
+        finally:
+            conn.close()
+    raw = read_json(ocr_cache_file(doc_id), None)
+    if not isinstance(raw, dict):
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    if fp and raw.get("fp") != fp:
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    pages = raw.get("pages")
+    entry = pages.get(str(int(page))) if isinstance(pages, dict) else None
+    if not isinstance(entry, dict):
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    blocks = entry.get("blocks") if isinstance(entry.get("blocks"), list) else []
+    return {
+        "blocks": blocks,
+        "text": str(entry.get("text") or ""),
+        "lang": str(entry.get("lang") or raw.get("lang") or ""),
+        "at": str(entry.get("at") or raw.get("updated_at") or ""),
+        "cached": True,
+    }
+
+
+def read_index_status_ro(doc: dict) -> dict[str, int]:
+    """Pure read-only lookup of local index and OCR coverage for a document edition."""
+    empty = {"indexed": 0, "empty": 0, "failed": 0, "ocr_cached": 0}
+    doc_id = str(doc.get("id") or "")
+    fp = str(doc.get("fp") or "")
+    if not DOC_ID_RE.match(doc_id) or not fp:
+        return empty
+    conn = _open_ro()
+    if conn is None:
+        return empty
+    try:
+        return pdf_db.read_index_status_ro(conn, doc_id, fp)
+    finally:
+        conn.close()
+
+
 def rebuild_ocr_mirror(doc_id: str) -> Path:
     """Atomically rebuild `CACHE_DIR/ocr_<doc_id>.json` from SQLite and clear pending marker."""
     cache_path = ocr_cache_file(doc_id)
@@ -1468,14 +1513,25 @@ def render_item(it: dict) -> list[str]:
         out.extend(f"  {l.rstrip()}" if l.strip() else "" for l in rest)
         return out
     if kind == "ai_note":
-        first, *rest = split_lines(it.get("comment"))
-        out.append(f"- 🤖 **AI Note**: {first.strip()}")
-        out.extend(f"  {l.rstrip()}" if l.strip() else "" for l in rest)
+        body_lines = split_lines(it.get("comment"))
+        first, *rest = body_lines
+        first_s = first.strip()
+        block_start = bool(re.match(r"^(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```|\$\$|\|)", first_s))
+        if rest or block_start:
+            out.append("- 🤖 **AI Note**:")
+            out.append("")
+            out.extend(f"  {l.rstrip()}" if l.strip() else "" for l in body_lines)
+        else:
+            out.append(f"- 🤖 **AI Note**: {first_s}")
         image = one_line(it.get("image"))
         if image:
+            if out and out[-1] != "":
+                out.append("")
             out.append(f"  ![AI capture]({image})")
         quote = one_line(it.get("quote"))
         if quote:
+            if out and out[-1] != "":
+                out.append("")
             out.append(f"  > {quote}")
         return out
     if kind == "qa":
@@ -1587,6 +1643,33 @@ def render_markdown(doc: dict, items: list[dict], user_section: str = "", now: d
     return re.sub(r"\s+$", "", "\n".join(lines)) + "\n"
 
 
+def rewrite_markdown_image_paths(md_text: str, dest_dir: Path) -> str:
+    """Rewrite relative `.pdfnotes/captures/*.png` links so Typora resolves them from `dest_dir`."""
+    try:
+        target_dir = dest_dir.resolve()
+        notes_dir = NOTES_ROOT.resolve()
+    except OSError:
+        return md_text
+    if target_dir == notes_dir:
+        return md_text
+
+    def _replace(match: re.Match[str]) -> str:
+        prefix, rel, suffix = match.group(1), match.group(2), match.group(3)
+        abs_img = notes_dir / rel
+        try:
+            rel_out = os.path.relpath(abs_img, target_dir).replace("\\", "/")
+            encoded = urllib.parse.quote(rel_out, safe="/-_.~")
+        except ValueError:
+            encoded = file_url(str(abs_img))
+        return f"{prefix}{encoded}{suffix}"
+
+    return re.sub(
+        r"(!\[[^\]]*\]\()(\.pdfnotes/captures/[a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)(\))",
+        _replace,
+        str(md_text or ""),
+    )
+
+
 def markdown_path(doc: dict) -> Path:
     return NOTES_ROOT / (doc.get("md_name") or f"{sanitize_file_stem(stem_of(doc.get('name', '')))}.md")
 
@@ -1648,11 +1731,13 @@ def _draft_proposal(doc: dict, items: list[dict], row: dict, existing: str | Non
     )
 
 
-def _save_merge_draft(conn, doc: dict, version: int, text: str, base: str, rendered: str) -> dict:
+def _save_merge_draft(
+    conn, doc: dict, version: int, text: str, base: str, rendered: str, *, now_iso: str | None = None
+) -> dict:
     """Called under the document lock, after checking the caller's version."""
     did = doc["id"]
     path = DRAFTS_DIR / f"{did}.md"
-    ok, row = pdf_db.notes_draft_save_rw(conn, did, version, text, base, str(path))
+    ok, row = pdf_db.notes_draft_save_rw(conn, did, version, text, base, str(path), now=now_iso)
     if not ok:
         raise PdfError("The working draft changed. Reload before retrying.")
     _write_working_draft_file(did, rendered)
@@ -1801,8 +1886,9 @@ def _publish_markdown(conn: sqlite3.Connection, doc: dict, now: dt.datetime | No
     user = extract_user_section(existing or "") or ""
     text = row["draft_text"] if row["draft_text"] is not None else user
     base = row["base_my_notes_version"] if row["draft_path"] else my_notes_version(user)
-    rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=now)
-    _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered)
+    draft_dt = now or local_now()
+    rendered = _render_markdown_preserving_marker(doc, items, text, existing_md=existing, now=draft_dt)
+    _save_merge_draft(conn, doc, row["draft_version"], text, base, rendered, now_iso=local_iso(draft_dt))
     return draft
 
 
@@ -2010,8 +2096,9 @@ def notes_my_write(
             extracted = extract_user_section(existing) if existing is not None else ""
             external = extracted or ""
             current_ver = my_notes_version(external)
-            proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing)
-            row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal)
+            draft_dt = local_now()
+            proposal = _render_markdown_preserving_marker(doc, items, new_notes, existing_md=existing, now=draft_dt)
+            row = _save_merge_draft(conn, doc, exp_draft, new_notes, base_ver, proposal, now_iso=local_iso(draft_dt))
             status = _finish_markdown(conn, did, version, draft=True)
             changed = base_ver != current_ver or extracted is None
             return {
@@ -2281,19 +2368,25 @@ def _freeze_tray_snapshot(
             "Please deselect some tray items and retry."
         )
     frozen_items = []
+    captures_root = CAPTURES_DIR.resolve()
     for it in selected_items:
         it_page = _validate_doc_page(doc, int(it["page"]))
-        frozen_items.append(
-            {
-                "id": it["id"],
-                "page": it_page,
-                "book_page": format_book_page(it_page, doc),
-                "kind": it["kind"],
-                "quote": it["quote"],
-                "bbox": it["bbox"],
-                "image_rel": it["image_rel"],
-            }
-        )
+        entry: dict[str, Any] = {
+            "id": it["id"],
+            "page": it_page,
+            "book_page": format_book_page(it_page, doc),
+            "kind": it["kind"],
+            "quote": it["quote"],
+            "bbox": it["bbox"],
+            "image_rel": it["image_rel"],
+        }
+        rel = str(it.get("image_rel") or "").strip()
+        if rel:
+            with contextlib.suppress(OSError, RuntimeError):
+                cap_path = (NOTES_ROOT / rel).resolve()
+                if captures_root in cap_path.parents and cap_path.is_file() and cap_path.stat().st_size <= MAX_CAPTURE_BYTES:
+                    entry["image_sha256"] = hashlib.sha256(cap_path.read_bytes()).hexdigest()
+        frozen_items.append(entry)
     eff_page = int(anchor_page or 0)
     if eff_page < 0:
         raise PdfError("Page number must be >= 1")
@@ -2909,7 +3002,8 @@ def ai_task_complete(
             raise PdfError("Automatic answers must use the original annotation anchor.")
         tray_items = snap.get("tray_items") if isinstance(snap.get("tray_items"), list) else []
         if snap.get("input_mode") == "single_selection":
-            if req_page or quote or bbox is not None:
+            anchor_page = int(task.get("anchor_page") or 0)
+            if (req_page and req_page != anchor_page) or quote or bbox is not None:
                 raise PdfError("Single-selection answers must use the confirmed annotation anchor.")
             _verify_single_capture(tray_items[0])
         eff_page = req_page or int(task.get("anchor_page") or 0)

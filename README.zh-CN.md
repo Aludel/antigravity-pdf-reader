@@ -2,10 +2,10 @@
   <img src="assets/logo.svg" width="92" alt="PDF Reader logo">
 </p>
 
-<h1 align="center">PDF Reader — 跨平台智能体 PDF 阅读与上下文画布插件</h1>
+<h1 align="center">PDF Reader — 跨平台 AI 阅读与知识沉淀插件</h1>
 
 <p align="center">
-  <strong>同时原生支持 <em>Google Antigravity</em>、<em>Claude Desktop</em> 与 <em>DeepSeek Harness (`dsh`)</em> —— 纯上下文供给无冲突提问、一步框选公式图表、书页页码映射、双栏重排、BM25 跨文档检索、PDF 原生批注互通、macOS Vision 本地 OCR 与 Typora 笔记合并。</strong>
+  <strong>支持 <em>Google Antigravity</em>、<em>Claude Desktop</em>、<em>DeepSeek Harness</em> 与 <em>ChatGPT</em> —— 在原生 AI 对话框旁提供无干扰本地阅读、精准上下文挂载、按键优先知识导图与完整本地笔记工作台。</strong>
 </p>
 
 <p align="center">
@@ -28,145 +28,195 @@
 
 ---
 
-## 🌐 阅读器与宿主适配
+## 为什么选择 PDF Reader
 
-| 宿主平台 | 可视化阅读器体验 | MCP 与 Skill 集成方式 | 一键安装方式 |
+许多 PDF AI 插件会在文档上强行叠加第二个聊天框，既遮挡页面、割裂宿主原本的模型切换和上下文能力，又容易把解答散落在临时对话里。**PDF Reader** 走另一条路：
+
+- **纯上下文供给，告别重复聊天框**：完整保留宿主原生提问框（Antigravity `Ask anything`、Claude Desktop、`dsh`）的模型切换、语音、`/` 命令、`@` 引用与中途停止能力；阅读器底部预留 `96px` 安全区，末页内容不被遮挡。
+- **边界清晰的本地优先设计**：选文、框选截图和托盘收集在确认发送前完全留在本地，不会静默上传；所有高亮、批注和导图均存入本地笔记库，源 PDF 文件保持原样。
+- **面向长文与专业书籍的精读闭环**：双栏论文重排与页眉页脚去噪、印刷书页偏移映射、离线 KaTeX 数学公式渲染、macOS 原生 Vision 本地 OCR、按书隔离的知识导图与单书项目工作区，让阅读直接沉淀为可复用的知识。
+- **轻量易部署**：Node.js 端零第三方依赖（无需 `npm install`），Python 端由单一标准库 + PyMuPDF 存储内核统一驱动。
+
+---
+
+## 核心工作流
+
+### 1. 精准挂载上下文与双轨提问
+
+在任意页面选中文字（包含已做 macOS 本地 OCR 叠层的扫描页），或按住 `Option`/`Alt` 拖拽（按 `A` 也可切换）框选公式、图表与表格。多行选区自动计算完整外接框，高清区域截图自动控制在 `12 MiB` 存储上限内。
+
+按回答的去处选择两种提问方式（详见[提问设计说明](docs/question-flows.md)）：
+
+1. **提问并批注** —— 把完整解答直接保存在这处选区旁，不修改源 PDF。
+   - 核对选区内容，可点选快捷提问词片或输入问题后提交。
+   - 支持直发当前宿主对话，也可点击**复制批注指令**粘贴到任意已连接 PDF Reader MCP 的对话（排队期间可随时重新复制）。
+   - 若配置了直连模型，可在弹窗内显式选用，提交前清楚展示服务商、模型名称与可能的计费提示。
+   - 批注内容采用离线 **KaTeX 公式**（支持行内/块级公式、转义金额符以及裸 `align`/`cases`/`matrix` 等 LaTeX 环境）与完整 Markdown（横向滚动表格、引用块内公式、代码块、保留序号的有序列表）渲染，超长批注支持自动折叠与展开。
+   - 仅当宿主或直连模型真正开始生成时才显示呼吸灯状态。
+2. **＋ 加入对话** —— 在底部采集托盘中跨页收集文字与最多 **8 张区域截图**，统一输入问题、核对勾选数量与目标会话后，点击**发送到对话**或**复制提问指令**。
+   - 即使只勾一项，回答也只留在对话里，不会额外生成页边批注，也不会在未发送的宿主输入框中插入缩略图。
+   - 请勿转发指令：持有任务/交接引用且可访问 PDF Reader MCP 的会话最多在 24 小时内读取该次冻结快照；仅批注任务允许回写阅读器。
+
+### 2. 专注阅读、四色批注、分屏写作与完整导出
+
+- **四色语义高亮与一步框选**：选中文本即可标为 🟨 **重点**、🟥 **难点**、🟩 **概念**、🟦 **疑问**并立刻写评论；按 `H` 进入**荧光笔模式**（支持 `⌘Z` / `⌘⇧Z` 撤销重做）；按 `A` 或 `Option`/`Alt` + 拖拽直接保存四色**区域截图笔记**或复制高清 PNG，顶部状态胶囊随时一键退出模式。
+- **学术精读体验**：跳转历史栈（`⌘[` / `⌘]`）、**350ms 文内引用/公式悬停预览**（自动适配页面旋转）、**书页偏移映射**（设定物理页与印刷正文第 1 页的对应关系）、页面 90° 旋转、**夜间护眼模式（`Dark Pages`）**、**智能体聚光灯**（`pdf_navigate` 平滑滚至对应段落并闪烁定位）、中英双语自适应界面，以及只读查看/固定 PDF 原生 `/Annot` 批注（兼容 macOS 预览、iPad、Zotero）。
+- **分屏笔记与 Typora 三步安全合并**：按 `N`（或顶栏**笔记写作**按钮）在 PDF 旁分屏整理整书笔记，总览视图自动加载截图缩略图并实时同步书页偏移。`~/Documents/PDF Notes/` 下已有文件绝不静默覆盖，变更先存入每书独立草稿，通过**查看合并稿**分三步安全合并：
+  1. 对照原文件与合并建议，保留你的外部手改内容。
+  2. 复制合并结果并在 Typora 保存（若期间原文件有外部变动，复制前会自动刷新并暂停确认）。
+  3. 点击**核对并确认**，校验文件内容、标记和草稿版本一致后才清空草稿。
+- **单文件带批注 PDF 副本与自定义目录 Markdown 导出**：
+  - 进入 **更多 → 导出带批注 PDF**，生成独立复习副本（始终保留源 PDF 原有批注与附件，永不覆盖源文件）。提供**复习版**、**含知识卡片**和**自定义**三档，并实时显示本地已有条目计数，可自由勾选原页标记（AI 批注、荧光笔、区域框与高亮批注、页笔记）与文末附录（全书笔记 + 嵌入 Markdown 附件、可点击跳回原页的可打印批注汇总、知识卡片与关系）。详见[导出指南](docs/pdf-export.md)。
+  - 通过 `pdf_export_notes(..., output_path=...)` 导出 Markdown 到自定义目录时，会自动重写截图相对路径，确保图片链接不失效。
+
+### 3. 按键优先的单书知识导图与 3 步 PDF 初始化
+
+按 `K`（或顶栏导图按钮）打开按书本版本独立保存的知识工作台（详见[知识导图指南](docs/knowledge-map.md)）：
+
+- **直达视图切换与精简操作区**：顶栏一键切换 **[ 星图 | 路线图 ]**（星图展示全部关系，路线图按先修关系排布），内嵌搜索框（`⌘F`）、轻量化筛选（未连线节点、星名显示），支持双指平移、缩放与面板停靠。
+- **选中卡片即刻操作**：点开任意卡片，顶部直接给出常用按键——单键推进掌握度（`✓ 标记学完` → 星星半亮、`★ 标记已复习` → 星星全亮、`＋ 再次提及` → 光晕增强）、点击**连线**打开 4 枚带线型预览的关系药丸键（支持方向反转、显式保存与撤销）、点击 `原文 p.X` 跳回对应页、编辑，或从单卡 `⋯` 进入**反查依据**、**仅看关联**（带醒目顶部返回条）、按需**AI 自测**或删除。单纯翻页或查看 AI 回答不会自动推进掌握度。
+- **3 步向导式 PDF 初始化**（`更多 → PDF 初始化` 或导图顶栏**初始化**）：
+  1. **本地索引与扫描体检**：支持全书、书签区间或自定义页码（无目录时提供快捷范围），进度可暂停续做，自动统计已索引区间、空白页与低文本扫描页。
+  2. **串行可控本地 OCR（macOS）**：识别到扫描件时自动展开待检查页，提供单页 OCR 或带节流间隔、随时可暂停的**批量串行 OCR**，避免轻薄本持续高负载发烫。
+  3. **AI 生成全书图谱与候选核对**：可选宿主 MCP Agent 或直连模型分批建图，实时展示节点/连线与复核进度，自动检测并取消勾选会与现有图谱成环的先修边；审核面板支持全选/全不选/仅选知识点，且每条书内条目均可点 `原文 p.X` 跳回原页核对；同时提供本地规则候选，支持 **`＋ 直接入图`**。
+- **按书按需开启 AI 辅助**：[AI 自测](docs/knowledge-mastery.md)与[AI 连线建议](docs/knowledge-links.md)默认关闭、按书独立开启，发送前明确提示传输内容。
+
+### 4. 单书项目工作区与跨会话记忆
+
+导入或打开任意 PDF 时，插件会在 `~/Documents/PDF Notes/Books/<书名>/`（受 `PDF_READER_NOTES_DIR` 控制，按文档版本隔离）自动初始化该书专属项目目录（详见[单书项目说明](docs/book-project.md)）：
+
+- `AGENTS.md` —— 绑定 `doc_id` 的工作区指引（不写入 PDF 原文，永不覆盖用户手改）。
+- `STATUS.md` —— 自动刷新的只读状态面板，同步当前阅读页、批注数、索引诊断与知识导图掌握进度。
+- `BOOK_BRIEF.md`、追加式 `STUDY_LOG.md` 与 `sessions/` —— 跨会话学习记忆，在任意宿主中都可通过 `pdf_current`、`pdf_memory_read`、`pdf_memory_write` 读取与沉淀。
+
+---
+
+## 支持平台与快速安装
+
+| 宿主平台 | 阅读器体验 | 集成方式 | 快速安装 |
 | :--- | :--- | :--- | :--- |
-| **Google Antigravity** | 右侧内嵌原生面板（`sidecar://pdf-reader/reader/`），底部预留 `96px` 安全区 | `plugin.json` + `mcp_config.json` + `SKILL.md` + `AGENTS.md` | `agy plugin install ...` 或解压 `pdf-reader-v2.0.0.zip` |
-| **Claude Desktop** *(及 Claude Code)* | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 原生 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击安装 `pdf-reader-v2.0.0.mcpb` 或运行 `bash bin/install.sh --target claude-desktop` |
-| **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动在本地拉起独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client`（`cordis.patch.yml`）+ `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
-| **ChatGPT** | 本地阅读器，按勾选分享截图和选文 | 私有 Secure MCP Tunnel，支持批注回写和全书建图 | [连接指南](integrations/chatgpt/README.md) |
+| **Google Antigravity** | 右侧内嵌面板（`sidecar://pdf-reader/reader/`），底部预留 `96px` 安全区 | `plugin.json` + `mcp_config.json` + `skills/` + `rules/AGENTS.md` | `agy plugin install ...` 或 `bash bin/install.sh --target antigravity` |
+| **Claude Desktop** *(含 Claude Code)* | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 一键 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击 `pdf-reader-v2.0.0.mcpb` 或 `bash bin/install.sh --target claude-desktop` |
+| **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client` + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
+| **ChatGPT** | 本地阅读器，按勾选分享文字与截图 | 私有 OpenAI Secure MCP Tunnel（支持批注回写与建图复核） | [ChatGPT 连接指南](integrations/chatgpt/README.md) |
 
----
+> **发行包与源码版说明**
+> [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 中的 **v2.0.0** 预打包发行件（`.mcpb` / `.zip`）包含 **14 个 MCP 工具**，尚未包含多图托盘、宿主批注任务、SQLite 存储、离线 KaTeX、分屏笔记与知识导图；本文档介绍的**当前源码版**包含 **18 个 MCP 工具**。请确保阅读器与 MCP 服务来自同一版本；跨 SQLite 数据结构版本（见 [`server/pdf_db.py`](server/pdf_db.py) 中 `TARGET_SCHEMA_VERSION`）切换前，请先关闭阅读器并备份 `~/Documents/PDF Notes`（含隐藏的 `.pdfnotes/` 目录）。
 
-> **发布版与开发版**
-> v2.0.0 下载包提供 14 个 MCP 工具，尚未包含多截图托盘、宿主批注任务、SQLite 迁移、离线公式和半屏笔记。下文介绍的开发版提供 18 个 MCP 工具。请从同一提交安装阅读器和 MCP 服务。
+### 环境准备
 
-[开发进度与验收说明](docs/PROGRESS.md) · [知识图谱使用与实现](docs/knowledge-map.md) · [单书项目工作区与跨会话记忆](docs/book-project.md)
-
-知识图谱支持图上手工连线：[AI 自测](docs/knowledge-mastery.md)与[AI 连线建议](docs/knowledge-links.md)按书分别开启，默认不调用模型；阅读和查看 AI 答案不会自动推进掌握度。
-
-## ✨ 核心亮点
-
-- **纯上下文供给模式（彻底告别双聊天框遮挡）**：
-  - 移除插件内重复自建的底部聊天框，阅读器底部预留 `96px` 安全区，完整保留宿主原生提问框（Antigravity `Ask anything`、Claude Desktop、`dsh`）的切换模型、语音、`/` 命令、`@` 引用与中途停止能力。
-  - 选中文字，或按住 `Option`/`Alt` 拖拽框选公式和图表（或按 `A` 开启框选）。可在原处提问并留下批注，也可收集材料后在宿主对话中提问。
-- **一步式区域框选与四色语义标注**：
-  - 支持 🟨 **重点**、🟥 **难点**、🟩 **概念**、🟦 **疑问** 四色文字高亮（选完即弹出紧凑跟进条支持立刻写批注或撤销）、按 `H` 进入**荧光笔模式**、`⌘Z` / `⌘⇧Z` 撤销重做。
-  - 支持在公式、图表、三线表或无文字层的扫描页上直接拉框，一步存为四色**区域截图笔记（`kind: "area"`）**、提问并批注、加入对话或复制高清截图。
-- **学术精读交互体验**：
-  - **跳转回退/前进栈（`⌘[` / `⌘]`）**、**文内引用悬停预览**（悬停公式或文献引用 `350ms` 浮窗预览目标切片）、**印刷书页偏移映射**（如“物理第 16 页 = 书本第 1 页”）、**页面 90° 旋转**、**智能体聚光灯联动**（`pdf_navigate` 平滑滚至讲解段落并脉冲高亮）、**夜间护眼模式（`Dark Pages`）**、宽屏并排侧栏与中英双语自适应界面。
-- **双栏论文重排、BM25 跨文档检索与 macOS 本地 OCR**：
-  - `pdf_read` 自动重排双栏学术论文阅读顺序并过滤跨页重复页眉页脚；`pdf_search` 采用纯 Python BM25 + 精确短语加分并附带目录章节路径，支持 `scope="all"` 跨已注册文档联合检索。
-  - `pdf_crop_image` 可在内存中对局部公式/子图做 280+ DPI 无损高清重采样；`pdf_ocr` 在 macOS 上调用原生 Apple Vision 框架对扫描页按需本地 OCR 并缓存结果。即使扫描页带有可选中的页眉或页码，`pdf_read` 和 `pdf_search` 也会复用该页 OCR 缓存，搜索结果按页去重。
-- **知识导图与星图**。从“更多”打开，添加本页概念、作者观点、方法或书外补充。可引用托盘中首个勾选的截图区域。先点「学完」「复习」「连线」或「编辑」，再点对应卡片；连线先选关系线，再点起点和终点，最后确认。路线图只按先修关系排序，星图显示全部关系。依次确认学完、完成复习和再次提及，星星会半填、全填、增亮。每个 PDF 版本独立保存。
-  - 在触控板上双指滑动可平移画布，用底部的 − 和 + 按钮缩放。上下拖动详情面板的把手可调整高度。
-- **PDF 初始化与反查**。进入「更多 → PDF 初始化」，选择全书、书签区间或自定页码。关闭图谱后可以继续阅读，刷新后可手动续做。候选经核对才加入图谱，跳过后可恢复。反查时可以保存多处原文依据，再次反查时可按提示复核找不到的摘录和发生变化的 OCR 区域。在「关联视图」中浏览先修、后续和相关知识。macOS 可在待检查页逐页触发本地 OCR。见[操作与存储说明](docs/knowledge-map.md)。
-  - 完成全书索引后，在「AI 生成全书图谱」选择当前 Agent、复制 MCP 指令或直连服务。确认后分批读取全书文字与缓存 OCR，可续做、跨章节复核并在阅读器确认入图。[操作说明](docs/knowledge-map.md)。
-- **两种提问方式**。选中文字或框选图片后，按照回答去向选择：
-  1. **提问并批注**：核对选区，输入问题并提交，完整回答保存在这处选区旁，不修改源 PDF。能发送时会标明当前对话；不能直接发送时，点**复制批注指令**，粘贴到已连接 PDF Reader MCP 的对话。排队期间可从状态栏重新复制同一任务指令。配有直连服务时，也可在此面板选用；提交前会显示服务商、模型和可能计费的提示。
-  2. **＋ 加入对话**：跨页收集文字和截图，最多勾选 8 张图。填好问题并核对所选项和会话后，点**发送到对话**；不支持直接发送时改为**复制提问指令**。即使只勾一项，也只在对话中回答，不会生成批注。图片由 MCP 提供，不在未发送的宿主输入框里预插缩略图。
-  - 请勿转发指令。持有引用且可访问 PDF Reader MCP 的人，最多可在 24 小时内读取所选材料。只有独立的批注任务能写回。收集材料本身不会分享草稿。新版不再恢复或续期原有的实时自动批注授权。见[提问设计](docs/question-flows.md)。
-  - 只有宿主报告开始生成、或直连开始生成时才显示呼吸灯。排队、写入、完成、取消和失败时不闪动。独立模式下可用 `PDF_READER_HOST_AGENT` 指定 `claude`、`deepseek`、`openai`、`gemini` 或 `antigravity` 的生成图标。
-- **PDF 原生批注互通 + Markdown 草稿合并**：
-  - `pdf_notes` 可同时读取插件笔记与 PDF 自带的标准 `/Annot` 原生高亮和批注（如在 macOS 预览、iPad 或 Zotero 中画的批注）。
-  - 手动标注或按需调用 `pdf_add_note` 保存笔记。首次保存时，若文件不存在，会创建 `~/Documents/PDF Notes/<文件名>.md`。已有文件始终保留原文，每本书共用一份工作草稿。合并稿包含 `My Notes` 手写区和历史 `qa` 笔记。
-  - 在分屏笔记中点击**查看合并稿**，对照原文件保留所需的外部修改。弹窗内的编辑只临时保留。点击**复制合并稿**时，若原文件又有改动，阅读器会刷新原文并暂停复制，方便再次核对。将合并稿复制到 Typora，在原文件保存后点击**核对并确认**。文件内容、标记和草稿版本均符合要求时才会清除草稿。
-  - 旧版自动同步设置不再生效。删除最后一条批注也会保留原文件。如果文件系统不支持硬链接，请将首份草稿手动保存到提示路径。阅读时的标记保存在本地笔记库，源 PDF 保持原样。
-  - **整本导出（开发源码）**。进入 **更多 → 导出带批注 PDF**，选择 AI 批注、荧光笔、区域框与高亮评论、逐页笔记和整书笔记。默认「复习版」包含上述五项及可打印的批注汇总。点击附录中的页码可回到原文。点「含知识卡片」得到一个 PDF，保留原生标记和三部分附录，整书笔记另附 Markdown 原文。原 PDF 自带的批注和附件始终保留。MCP 调用使用 `pdf_export_notes(format="annotated_pdf", include_book_notes=True, include_summary=True, include_knowledge=True)`。见[导出开关与笔记来源](docs/pdf-export.md)。
-- **单书项目工作区与跨会话长期记忆（`~/Documents/PDF Notes/Books/<书名>/`）**：
-  - 导入或打开任意 PDF 时，插件自动初始化该书专属项目目录：确定性模板 `AGENTS.md`（绑定 `doc_id`、绝不写入 PDF 原文、永不覆盖用户修改）、自动刷新的只读插件状态面板 `STATUS.md`（同步当前页、批注数、知识导图掌握进度与可学先修队列）、书本导读 `BOOK_BRIEF.md`、追加式学习日志 `STUDY_LOG.md` 及 `sessions/` 会话复盘卡。既可直接将该目录作为 Antigravity 项目打开，也可在任意会话通过 `pdf_current()`、`pdf_memory_read`、`pdf_memory_write` 无缝续读。详见[单书项目说明](docs/book-project.md)。
-- **18 个配套 MCP 工具（`pdf_reader_mcp`）与 Python 单一存储内核**：
-  - 由纯标准库 `server/pdf_store.py` 与 `server/pdf_project.py` 统一驱动 MCP 与轻量 Node 网关，严格满足只读与非破坏性安全注解约束。
-
----
-
-## 🛠️ 18 个 MCP 工具一览（`pdf_reader_mcp`）
-
-| 工具名称 | 安全级别 | 核心用途 |
-| :--- | :--- | :--- |
-| `pdf_current` | 只读 | 查看当前 PDF、书页和实时选文；提供明确的 `task_id` 或 `handoff_id` 时读取已确认的快照和所选 PNG |
-| `pdf_open` | 写入（非破坏性） | 在 Antigravity 面板或本地独立阅读器打开 PDF 并跳转到指定物理页或书页 |
-| `pdf_navigate` | 写入（非破坏性） | 驱动阅读器平滑滚至指定页/句/框并闪烁临时聚光灯（原位置入回退栈，不建永久笔记） |
-| `pdf_set_page_offset` | 写入（非破坏性） | 设定书本正文第 1 页对应的 PDF 物理页码（存储 `pdf_offset` 供书页导航换算） |
-| `pdf_read` | 只读 | 按物理页或书页范围提取双栏重排、去页眉页脚后的干净文本（自动只读复用本地 OCR 缓存） |
-| `pdf_search` | 只读 | BM25 + 精确短语混合检索，返回章节路径与书页，支持 `scope="all"` 跨文档检索 |
-| `pdf_outline` | 只读 | 查看文档元数据、页码偏移、内嵌 `page_labels` 摘要与目录大纲 |
-| `pdf_page_image` | 只读 | 内存渲染整页 PNG 图像，适合查看整页排版、图表与扫描页 |
-| `pdf_crop_image` | 只读 | 按归一化 `[x, y, w, h]` 在内存中高清重采样局部公式、表格或子图（最高 2400px） |
-| `pdf_ocr` | 写入（非破坏性） | macOS 原生 Vision 本地 OCR（单次最多 20 页），缓存文本与词框至 `.pdfnotes/cache/` |
-| `pdf_notes` | 只读 | 列出插件高亮、区域截图笔记、页笔记、历史问答及 PDF 文件自带的原生 `/Annot` 批注 |
-| `pdf_add_note` | 写入（追加） | 按需新增文字高亮（`quote`）、区域截图批注（`bbox`）或页面总结笔记并返回 Markdown 待合并状态 |
-| `pdf_edit_note` | 破坏性 | 修改或删除插件笔记（PDF 原生 `pdf_*` 批注为只读，拒绝误删） |
-| `pdf_export_notes` | 破坏性（覆盖） | 有待合并内容时导出工作草稿（`markdown_pending` 为真，`original_path` 指向原文件），可在 Typora/Finder 打开原文件或新导出的副本，或另存带标准原生批注的 PDF 副本（严禁覆盖源 PDF） |
-| `pdf_graph_batch` | 写入候选 | 通过用户确认的单书令牌读取已索引范围或全书批次，实时校验原句与先修无环并暂存概念、书外补充与关系，正式入图需读者确认。 |
-| `pdf_knowledge_read` | 只读 | 只读查询当前或指定 PDF 已保存的知识图谱（概念、书外补充、掌握度、关系、孤立点与已存依据），方便问答联动。 |
-| `pdf_memory_read` | 只读 | 只读读取单书项目记忆（`BOOK_BRIEF.md`、`STUDY_LOG.md`、`sessions/`）及实时插件状态快照，不写入任何文件。 |
-| `pdf_memory_write` | 写入（非破坏性） | 初始化单书项目骨架（`init`）、更新书本导读小节（`brief`）、追加学习日志（`log`）或保存会话复盘卡（`session`）；永不覆盖 `AGENTS.md`，不改动掌握度。中断的写入可能随后完成，重试必须沿用首次提交的 `idempotency_key` 和相同内容。 |
-
----
-
-## 🚀 安装指南
-
-### 切换开发版本前
-
-请先关闭阅读器和所有 MCP 进程，再备份整个笔记目录，包括隐藏的 `.pdfnotes` 文件夹。查看 [`server/pdf_db.py`](server/pdf_db.py) 中的 `TARGET_SCHEMA_VERSION`。如果目标版本是 3.3，该版本既不能将数据库升级到 3.4，也不能打开已升级到 3.4 的数据库。
-
-本次文档更新不包含按 PDF 版本过滤的功能，也不新增直连 AI 图片总量上限。在相应代码发布前，不要依赖此版本自动隐藏过期托盘条目，也不要假定导出会排除其他版本的所有批注。分享前请从当前 PDF 重新选取旧截图。实现进度见[版本校验（#43）](https://github.com/Aludel/antigravity-pdf-reader/pull/43)和[传输限制（#44）](https://github.com/Aludel/antigravity-pdf-reader/pull/44)。
-
-### 通用前置依赖
-
-- **Node.js** >= 18（零第三方 npm 依赖，无需 `npm install`）
+- **Node.js >= 18**（零第三方 npm 依赖，无需 `npm install`）
 - **Python 3.10+**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
   ```bash
   pip install -r requirements.txt
   ```
 
----
+### 一键脚本安装（源码版推荐）
 
-### 方式一：统一脚本一键安装（自动备份原配置）
+克隆仓库后运行统一安装脚本（修改配置前自动备份原文件，可加 `--dry-run` 预演）：
 
 ```bash
 git clone https://github.com/Aludel/antigravity-pdf-reader
 cd antigravity-pdf-reader
 pip install -r requirements.txt
 
-# 一次性同时配置三大平台：
+# 一次性配置三大宿主平台：
 bash bin/install.sh --target all
 
-# 或单独安装到指定宿主：
+# 或仅安装指定宿主：
 bash bin/install.sh --target antigravity
 bash bin/install.sh --target claude-desktop
 bash bin/install.sh --target deepseek-harness
 ```
 
+### 各宿主补充说明
+
+- **Google Antigravity**：支持 `agy plugin install https://github.com/Aludel/antigravity-pdf-reader`、`bash bin/install.sh --target antigravity`，或将发行包解压到 `~/.gemini/config/plugins/`。
+- **Claude Desktop**：可直接双击安装 `pdf-reader-v2.0.0.mcpb`（或在 **Settings → Extensions → Advanced settings → Install Extension…** 选择），或运行源码安装脚本 / 参考 [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json)。安装后对 Claude 说 *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* 即可拉起阅读器。
+- **DeepSeek Harness (`dsh`)**：运行 `bash bin/install.sh --target deepseek-harness` 自动安装技能（`~/.dsh/skills/` 与 `~/.agents/skills/`）、写入 `~/.dsh/cordis.patch.yml` 并生成 `~/.dsh/mcp.json`；手动配置特定 profile 可参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
+- **独立模式宿主图标（可选）**：设置环境变量 `PDF_READER_HOST_AGENT` 为 `claude`、`deepseek`、`openai`、`gemini` 或 `antigravity`，可在独立阅读器中显示对应宿主生成图标。
+
 ---
 
-### 方式二：按各宿主原生包安装
+## 快捷键与常用操作速查
 
-#### 1. Claude Desktop（一键 `.mcpb` 桌面扩展包）
+| 操作 | 快捷键 / 手势 |
+| :--- | :--- |
+| 翻页 / 跳转指定页 | 滚轮、`←` / `→`，或在顶栏输入页码后按 `Enter` |
+| 跳转回退 / 前进 | `⌘[` / `⌘]`（或点击顶栏 `↩` / `↪`） |
+| 文档内查找 / 导图内搜索 | `⌘F` |
+| 缩放、适配宽度/整页与旋转 | `⌘+` / `⌘-`、双指缩放、`⌘0`（切换适配模式）、`⋯ → 旋转 90°` |
+| 文内引用悬停预览 | 悬停在目录、公式或文献引用链接上 `350ms`，点击预览框直接跳转 |
+| 设置书页偏移 | 点击顶栏页码后缀，设定“当前 PDF 页 = 书本第 1 页” |
+| 四色文字高亮 | 选中文字 → 点击 🟨 **重点**、🟥 **难点**、🟩 **概念** 或 🟦 **疑问** |
+| 荧光笔模式 | 按 `H` 开启（划选即高亮；按 `Esc`、`⌘E` 或顶部退出胶囊关闭） |
+| 一步区域框选 / 截图 | 按 `A` 或按住 `Option`/`Alt` 拖拽（按 `Esc`、`⌘E` 或顶部退出胶囊关闭） |
+| 就选区或截图提问 | 选中文字或框选区域 → 选择 **提问并批注** 或 **＋ 加入对话** |
+| 分屏笔记 / 页笔记 | 按 `N`（或顶栏**笔记写作**按钮 / `☰` 抽屉内 **＋ 页笔记**） |
+| 知识导图 | 按 `K` 打开（`Esc` 取消当前连线/操作，空闲时关闭导图） |
+| 撤销 / 重做批注 | `⌘Z` / `⌘⇧Z` |
+| 夜间护眼模式 | `⋯ → 夜间页面`（`Dark Pages`） |
+| 初始化、Typora、导出与项目目录 | `⋯` 菜单（**PDF 初始化**、**在 Typora 打开笔记**、**导出带批注 PDF**、**打开单书项目文件夹**） |
 
-1. 在 [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 下载 **`pdf-reader-v2.0.0.mcpb`**。
-2. 直接双击打开该文件，或在 **Claude Desktop → Settings → Extensions → Advanced settings → Install Extension…** 中选中安装。
-3. 在对话中对 Claude 说：*"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"*，即可自动弹出本地交互式 PDF 阅读器与 Claude 并排联动。
+---
 
-#### 2. DeepSeek Harness (`dsh`)
+## 18 个 MCP 工具一览（`pdf_reader_mcp`）
 
-运行 `bash bin/install.sh --target deepseek-harness` 会自动完成：
-- 将技能安装到 `~/.dsh/skills/pdf-reader/SKILL.md` 与 `~/.agents/skills/pdf-reader/SKILL.md`（仓库内同时自带 `.agents/skills/pdf-reader/SKILL.md` 供工作区自动发现）。
-- 在 `~/.dsh/cordis.patch.yml` 中注入 `@deepseek-ai/dsh-mcp-client` 实例（工具自动挂载为 `mcp__pdf_reader_mcp__*`），并生成 `~/.dsh/mcp.json`。
-- 若需手动合并到特定 profile（如 `~/.dsh/profiles/web/cordis.patch.yml`），可直接参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
+| 工具名称 | 安全级别 | 核心用途 |
+| :--- | :--- | :--- |
+| `pdf_current` | 只读 | 读取当前 PDF、物理/书页、实时选文与单书项目摘要；传入 `task_id` 或 `handoff_id` 获取已确认冻结快照与最多 8 张内联 PNG（支持 1-based `image_index` 逐张取图；实时截图超 12 MiB 时返回 `capture_warning`）。 |
+| `pdf_open` | 写入（非破坏性） | 在 Antigravity 面板或本地独立阅读器打开指定 PDF 并跳转至物理页或书页（支持 `use_book_page`）。 |
+| `pdf_navigate` | 写入（非破坏性） | 驱动阅读器平滑滚至指定页、原句或归一化 `bbox` 并闪烁临时聚光灯，不创建永久笔记。 |
+| `pdf_set_page_offset` | 写入（非破坏性） | 设定印刷正文第 1 页对应的物理页码（存储 `pdf_offset` 供书页导航换算）。 |
+| `pdf_read` | 只读 | 按物理页或书页范围提取双栏重排、去页眉页脚后的干净文本（自动只读复用本地 OCR 缓存）。 |
+| `pdf_search` | 只读 | 纯只读 BM25 + 精确短语混合检索，返回章节路径与书页，按页去重并复用 OCR 缓存，支持 `scope="all"` 跨文档检索。 |
+| `pdf_outline` | 只读 | 读取文档元数据、`pdf_offset`、内嵌 `page_labels` 摘要与内置目录大纲。 |
+| `pdf_page_image` | 只读 | 内存渲染整页 PNG 图像（支持 `use_book_page`），适合查看整页排版、图表与扫描页。 |
+| `pdf_crop_image` | 只读 | 按归一化 `[x, y, w, h]` 在内存中高清重采样局部公式、表格或子图（最高 2400px）。 |
+| `pdf_ocr` | 写入（非破坏性） | 在 macOS 上调用原生 Vision 框架对最多 20 页扫描页执行本地 OCR（支持 `use_book_pages` 与 `lang`），缓存结果至 `.pdfnotes/cache/`。 |
+| `pdf_notes` | 只读 | 列出插件高亮、区域截图笔记、页笔记、AI 批注（`ai_note`）、历史问答及只读 PDF 原生 `/Annot` 批注（`include_native=True`）。 |
+| `pdf_add_note` | 写入（追加） | 新增文字高亮（`quote`）、区域截图批注（`bbox`）、页笔记，或完成已授权的 `source_task_id` 批注回写（最高 20,000 字）并生成待合并 Markdown 草稿。 |
+| `pdf_edit_note` | 破坏性 | 修改或永久删除插件笔记（PDF 原生 `pdf_*` 批注为只读，受保护不可删）。 |
+| `pdf_export_notes` | 破坏性（覆盖） | 导出待合并 Markdown 草稿或自定义路径 Markdown（自动重写图片相对路径）、在 Typora/Finder 打开，或另存单文件带批注 PDF 副本（严禁覆盖源 PDF）。 |
+| `pdf_graph_batch` | 写入（非破坏性） | 凭用户授权令牌读取已索引书本批次，校验原文依据与先修无环性，并暂存概念、补充与关系提案待读者确认。 |
+| `pdf_knowledge_read` | 只读 | 只读查询当前或指定 PDF 已保存的知识导图（概念、书外补充、掌握阶段、关系、孤立点与已钉依据）。 |
+| `pdf_memory_read` | 只读 | 只读查询单书项目记忆（`BOOK_BRIEF.md`、`STUDY_LOG.md`、`sessions/`）与实时插件进度，不创建或修改文件。 |
+| `pdf_memory_write` | 写入（非破坏性） | 初始化单书项目（`init`）、更新书本导读、追加学习日志或保存会话复盘卡；永不覆盖 `AGENTS.md`，不改动掌握度（通过 `idempotency_key` 保障安全重试）。 |
 
-#### 3. Google Antigravity
+---
 
-```bash
-agy plugin install https://github.com/Aludel/antigravity-pdf-reader
-# 或下载 Release 中的 pdf-reader-v2.0.0.zip 解压至 ~/.gemini/config/plugins/
+## 架构概览与延伸文档
+
+```text
+plugin.json / manifest.json / package.json   多宿主清单（Antigravity、Claude Desktop .mcpb、dsh）
+bin/mcp-launcher.mjs & bin/install.sh        跨平台 Python/uv 自动探测启动器与统一安装脚本
+server/mcp_server.py & chatgpt_mcp.py        18 工具 FastMCP 服务端与 ChatGPT 私有隧道服务端
+server/pdf_store.py & pdf_db.py              纯标准库单一存储内核、SQLite 数据库、Markdown 合并与 stdio RPC
+server/pdf_layout.py & pdf_ocr_mac.py        双栏重排、BM25 检索、原生批注读取与 macOS Vision 本地 OCR
+server/pdf_export.py & pdf_appendix.py       单文件带批注 PDF 副本、可打印汇总附录与知识卡片排版
+server/pdf_index.py, pdf_graph.py,           可续做索引、AI 建图暂存、知识卡片、掌握度自测与连线推荐
+  pdf_knowledge.py & pdf_mastery.py
+server/pdf_project.py                        单书项目工作区（AGENTS.md、STATUS.md 与跨会话记忆）
+sidecars/reader/                             pdf.js 画布、轻量 Node 网关（main.mjs）、离线 KaTeX、
+                                             模块化前端（modules/）与独立样式表 knowledge.css
+skills/ & .agents/skills/ & rules/AGENTS.md  同步的跨宿主技能（pdf-reader、pdf-init）与安全规则
 ```
 
+### 专题文档
+
+- [开发进度与验收状态](docs/PROGRESS.md)
+- [提问设计与双轨流程](docs/question-flows.md)
+- [知识导图与 PDF 初始化指南](docs/knowledge-map.md)
+- [知识导图连线说明](docs/knowledge-links.md)
+- [AI 自测与掌握度依据](docs/knowledge-mastery.md)
+- [带批注 PDF 导出指南](docs/pdf-export.md)
+- [单书项目工作区与跨会话记忆](docs/book-project.md)
+- [ChatGPT 私有隧道连接指南](integrations/chatgpt/README.md)
+- [贡献指南](CONTRIBUTING.md) · [更新日志](CHANGELOG.md)
+
 ---
 
-## 🔒 隐私与开源许可
+## 隐私安全与开源许可
 
-- **本地阅读与可选 AI 服务**。解析、OCR 与离线公式渲染均在本地完成。宿主批注通过 MCP 入队。配置密钥后，可在「提问并批注」中明确选择直连。确认后才将文档名、问题和这一处选区发送给所示服务。手动检查更新会访问 GitHub。详见[隐私说明](PRIVACY.md)和[安全说明](SECURITY.md)。
-- **开源许可**：插件自身代码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）保持其原有的 Apache-2.0 许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+- **本地处理与显式 AI 调用**：PDF 解析、本地索引、macOS Vision OCR 与离线 KaTeX 渲染均在本地完成。宿主批注通过本地 MCP 入队；若配置直连 API 服务商，仅在明确确认后发送文档名、问题与所选材料，且提交前清楚显示目标服务商、模型与选图数量。手动检查更新会访问 GitHub。详见 [PRIVACY.md](PRIVACY.md) 与 [SECURITY.md](SECURITY.md)。
+- **开源许可**：插件源码采用 [MIT License](LICENSE) 开源；内置的 `pdf.js`（`5.4.624`）与 KaTeX 遵循各自原有开源许可，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

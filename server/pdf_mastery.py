@@ -130,11 +130,17 @@ def _evidence(conn, scope, node):
         ORDER BY CASE role WHEN 'definition' THEN 0 WHEN 'derivation' THEN 1 ELSE 2 END,page,rowid""", scope)
 
     @lru_cache(maxsize=4)
-    def native_text(page):
+    def page_texts(page):
+        layers = []
         row = conn.execute("""SELECT text FROM index_pages
             WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
                            (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
-        return _canon(row["text"]) if row else ""
+        if row and row["text"]:
+            layers.append(_canon(row["text"]))
+        ocr = pdf_db.read_ocr_page_ro(conn, scope[0], page, scope[1])
+        if ocr["cached"] and ocr["text"]:
+            layers.append(_canon(ocr["text"]))
+        return tuple(layers)
 
     out, seen = [], set()
     # A limit before verification can hide usable pins behind stale rows.
@@ -143,7 +149,7 @@ def _evidence(conn, scope, node):
         norm = _canon(quote)
         if not page or len(norm) < 12 or norm in seen or not _substantive_quote(quote):
             continue
-        if norm in native_text(page):
+        if any(norm in layer for layer in page_texts(page)):
             seen.add(norm)
             out.append({"id": "source_" + str(len(out) + 1), "page": page, "text": quote})
             if len(out) == 2:
@@ -225,14 +231,29 @@ def _copied(answer: str, sources: list[dict], answer_spans: list[str]) -> bool:
     copied = bytearray(len(answer_text))
     for text in source_text:
         for block in _matching_copies(answer_text, text):
-            copied[block.a:block.a + block.size] = b"\\x01" * block.size
+            copied[block.a:block.a + block.size] = b"\x01" * block.size
     return sum(copied) * 2 >= len(answer_text)
+
+
+def _parse_json_object(raw: str) -> Any:
+    cleaned = raw.strip()
+    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, re.IGNORECASE)
+    if fenced:
+        cleaned = fenced.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start:end + 1])
+        raise
 
 
 def _evaluate(raw, answer, sources):
     if not isinstance(raw, str) or len(raw) > 6000:
         raise ValueError("invalid assessment output")
-    parsed = json.loads(raw)
+    parsed = _parse_json_object(raw)
     if not isinstance(parsed, dict) or set(parsed) != set(CRITERIA):
         raise ValueError("invalid assessment rubric")
     source_by_id = {e["id"]: e for e in sources}

@@ -52,12 +52,12 @@ export function renderQuestionDestination() {
       : tr('Destination · Clipboard', '发送方式 · 剪贴板'));
   setText(el('annotation-destination-info'), direct
     ? tr('Shares the PDF name, question and this selection with this provider. Charges may apply.',
-      '向所示服务商发送文档名、问题和这处选区，可能计费。')
+      '向所示服务商发送文档名、问题与这处选区，可能计费。')
     : tr(
-      (chat ? '' : 'Paste the instruction into a chat connected to PDF Reader MCP. ') +
-        'With this task reference and MCP access, a connected chat can read the selection and write one annotation within 24 hours.',
-      (chat ? '' : '请将指令粘贴到已连接 PDF Reader MCP 的对话。') +
-        '持有任务引用且能访问 MCP 的对话，可在 24 小时内读取这处选区并保存一条批注。',
+      (chat ? '' : 'Paste into a chat connected to PDF Reader MCP. ') +
+        'Allows reading this selection and saving one annotation within 24 hours.',
+      (chat ? '' : '请粘贴到已连接 PDF Reader MCP 的对话。') +
+        '24 小时内可读取这处选区并保存一条批注。',
     ));
   const viewWarning = annotationNavigationWarning();
   if (viewWarning) error(viewWarning);
@@ -66,6 +66,28 @@ export function renderQuestionDestination() {
   ));
   else if (draft.viewWarning && el('annotation-question-error').textContent === draft.viewWarning) error('');
   draft.viewWarning = viewWarning;
+}
+
+function renderQuickPrompts() {
+  const host = el('annotation-quick-prompts');
+  if (!host) return;
+  const presets = [
+    tr('Explain step by step', '逐步解释推导'),
+    tr('Plain-language intuition', '通俗讲清直觉'),
+    tr('Key takeaways', '提炼核心要点'),
+  ];
+  host.replaceChildren(...presets.map((text) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'qchip';
+    btn.textContent = text;
+    btn.addEventListener('click', () => {
+      if (committing) return;
+      prompt().value = text;
+      prompt().focus();
+    });
+    return btn;
+  }));
 }
 
 export function openAnnotationQuestion(selection, origin = null) {
@@ -105,6 +127,7 @@ export function openAnnotationQuestion(selection, origin = null) {
   el('annotation-question-label').textContent = tr('Question', '问题');
   prompt().value = '';
   prompt().placeholder = tr('e.g. Why does this follow? (Optional)', '例如：为什么能推出这一步？（可不填）');
+  renderQuickPrompts();
   const provider = el('annotation-provider');
   provider.value = 'mcp';
   provider.options[0].textContent = tr('Connected chat', '已连接的对话');

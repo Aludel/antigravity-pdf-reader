@@ -599,6 +599,51 @@ def read_ocr_page_ro(conn: sqlite3.Connection, doc_id: str, page: int, fp: str |
     return {"blocks": blocks, "text": str(row["text"] or ""), "cached": True}
 
 
+def read_ocr_page_with_lang_ro(conn: sqlite3.Connection, doc_id: str, page: int, fp: str | None = None) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT fp, lang, text, blocks_json, updated_at FROM ocr_pages WHERE doc_id = ? AND page = ?",
+        (doc_id, int(page)),
+    ).fetchone()
+    if row is None:
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    if fp and str(row["fp"] or "") != fp:
+        return {"blocks": [], "text": "", "lang": "", "at": "", "cached": False}
+    blocks = _safe_json_loads(row["blocks_json"], [])
+    if not isinstance(blocks, list):
+        blocks = []
+    return {
+        "blocks": blocks,
+        "text": str(row["text"] or ""),
+        "lang": str(row["lang"] or ""),
+        "at": str(row["updated_at"] or ""),
+        "cached": True,
+    }
+
+
+def read_index_status_ro(conn: sqlite3.Connection, doc_id: str, fp: str) -> dict[str, int]:
+    """Pure read-only summary of local text index and OCR coverage for one PDF edition."""
+    out = {"indexed": 0, "empty": 0, "failed": 0, "ocr_cached": 0}
+    if not doc_id or not fp:
+        return out
+    if has_index_schema_ro(conn):
+        counts = dict(
+            conn.execute(
+                "SELECT status, COUNT(*) FROM index_pages WHERE doc_id = ? AND fp = ? AND version = 1 GROUP BY status",
+                (doc_id, fp),
+            )
+        )
+        out["indexed"] = sum(int(v or 0) for v in counts.values())
+        out["empty"] = int(counts.get("empty", 0) or 0)
+        out["failed"] = int(counts.get("failed", 0) or 0)
+    if _has_table_ro(conn, "ocr_pages"):
+        row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM ocr_pages WHERE doc_id = ? AND fp = ?",
+            (doc_id, fp),
+        ).fetchone()
+        out["ocr_cached"] = int(row["cnt"] or 0) if row is not None else 0
+    return out
+
+
 def read_all_ocr_pages_ro(conn: sqlite3.Connection, doc_id: str) -> tuple[int, str, str, dict[str, dict[str, Any]]]:
     """Return `(ocr_version_seq, fp, lang, pages_dict)` for rebuilding `ocr_<doc_id>.json`."""
     key_row = conn.execute(
@@ -1686,7 +1731,10 @@ def ai_task_update_stage_rw(
             )
         db_now = _db_epoch_now_tx(conn)
         if task["execution_mode"] == "direct":
-            if not owner_id or task["owner_id"] != owner_id:
+            if task["owner_id"]:
+                if not owner_id or task["owner_id"] != owner_id:
+                    raise PdfError(f"AI task '{task_id}' owner mismatch")
+            elif not owner_id:
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
             if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
                 raise PdfError(f"AI task '{task_id}' lease has expired")
@@ -1769,7 +1817,10 @@ def ai_task_fail_rw(
             conn.execute("COMMIT")
             return task, True
         if task["execution_mode"] == "direct":
-            if not owner_id or task["owner_id"] != owner_id:
+            if task["owner_id"]:
+                if not owner_id or task["owner_id"] != owner_id:
+                    raise PdfError(f"AI task '{task_id}' owner mismatch")
+            elif not owner_id:
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
         conn.execute(
             "UPDATE ai_tasks SET status = 'error', error_msg = ?, result_text = ?, updated_at = ? WHERE id = ?",
@@ -1880,7 +1931,10 @@ def ai_task_complete_rw(
 
         db_now = _db_epoch_now_tx(conn)
         if task["execution_mode"] == "direct":
-            if not owner_id or task["owner_id"] != owner_id:
+            if task["owner_id"]:
+                if not owner_id or task["owner_id"] != owner_id:
+                    raise PdfError(f"AI task '{task_id}' owner mismatch")
+            elif not owner_id:
                 raise PdfError(f"AI task '{task_id}' owner mismatch")
             if task["lease_expires_at"] is not None and task["lease_expires_at"] <= db_now:
                 raise PdfError(f"AI task '{task_id}' lease has expired")
@@ -1949,9 +2003,11 @@ def notes_draft_save_rw(
     draft_text: str | None,
     base_my_notes_version: str,
     draft_path: str,
+    *,
+    now: str | None = None,
 ) -> tuple[bool, dict[str, Any]]:
     """Conditionally advance `draft_version` and store (or clear) draft state for `doc_id`."""
-    now = _local_iso()
+    ts = str(now) if now else _local_iso()
     conn.execute("BEGIN IMMEDIATE")
     try:
         _ensure_doc_key_tx(conn, doc_id)
@@ -1972,7 +2028,7 @@ def notes_draft_save_rw(
                 draft_path = excluded.draft_path,
                 updated_at = excluded.updated_at
             """,
-            (doc_id, nxt_ver, draft_text, str(base_my_notes_version or ""), str(draft_path or ""), now),
+            (doc_id, nxt_ver, draft_text, str(base_my_notes_version or ""), str(draft_path or ""), ts),
         )
         updated = get_notes_draft_ro(conn, doc_id)
         conn.execute("COMMIT")

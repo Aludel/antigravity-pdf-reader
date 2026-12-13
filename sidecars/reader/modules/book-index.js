@@ -27,8 +27,10 @@ export function candidates(pages) {
       if (name.length < 2 || name.length > 64) continue;
       const key = normalize(name);
       if (!found.has(key) || (found.get(key).heading && !heading)) {
-        found.set(key, { name, page, bbox, source, candidate: key, quote: sentence.slice(0, 1000), heading: !!heading,
-          origin: thesis ? 'author' : 'concept' });
+        found.set(key, {
+          name, page, bbox, source, candidate: key, quote: sentence.slice(0, 1000), heading: !!heading,
+          origin: thesis ? 'author' : 'concept',
+        });
       }
     }
   }
@@ -68,13 +70,16 @@ export function lookup(pages, node) {
 }
 
 export function roleName(role) {
-  return { definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
-    application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及') }[role];
+  return {
+    definition: tr('Definition', '定义'), derivation: tr('Derivation', '推导'),
+    application: tr('Application', '应用'), passing: tr('Example', '举例'), mention: tr('Mention', '提及'),
+  }[role];
 }
 
 const request = (doc, op, fields = {}) => apiPost('/api/book-index', { doc: doc.id, fp: doc.fp, op, ...fields });
 const cursor = job => ({ token: job.token, next_page: job.next_page });
 const matches = (a, b) => a?.id === b?.id && a?.fp === b?.fp;
+const describeRanges = list => (list || []).map(([a, b]) => (a === b ? String(a) : `${a}–${b}`)).join(', ');
 let running = null;
 
 // One foreground reader owns at most one serial batch loop. Closing the dialog
@@ -95,9 +100,11 @@ async function run(doc, state, update) {
     }
     if (running === task && matches(doc, bridge.doc)) {
       running = null;
-      if (!task.update(state, false)) bridge.toast(state.job.status === 'done'
-        ? tr('PDF indexing finished. Open Initialize PDF to review.', 'PDF 初始化完成，可打开「PDF 初始化」审核。')
-        : tr('Index paused', '已暂停初始化'));
+      if (!task.update(state, false)) {
+        bridge.toast(state.job.status === 'done'
+          ? tr('PDF indexing finished. Open Initialize PDF to review.', 'PDF 初始化完成，可打开「PDF 初始化」审核。')
+          : tr('Index paused', '已暂停初始化'));
+      }
     }
   } catch (err) {
     if (matches(doc, bridge.doc) && !task.update(state, false, err)) bridge.toast(err.message);
@@ -194,22 +201,43 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
   details.scrollTop = 0;
   error.textContent = '';
   const active = () => current() && section.isConnected;
-  const title = el('h3', '', node ? node.name : tr('Initialize PDF', 'PDF 初始化'));
+
+  const head = el('div', 'kg-init-head');
+  const title = el('h3', '', node ? tr(`Evidence: ${node.name}`, `反查依据：${node.name}`) : tr('Initialize PDF', 'PDF 初始化'));
+  const backTop = button(tr('Back', '返回'), showCard, 'kg-init-back kg-ghost-btn');
+  head.append(title, backTop);
+
+  const step1 = el('div', node ? 'kg-lookup-head' : 'kg-step-card kg-step-index');
+  if (!node) {
+    const sHead = el('div', 'kg-step-header');
+    sHead.append(el('span', 'kg-step-num', '1'), el('strong', 'kg-step-title', tr('Local text index & scan check', '本地文本索引与扫描体检')));
+    step1.append(sHead);
+  }
   const progress = el('progress', 'kg-meter');
   const status = el('p', 'kg-coverage', tr('Reading document outline…', '读取文档目录…'));
   status.setAttribute('role', 'status');
+  const rangesLine = el('p', 'kg-indexed-ranges');
+  rangesLine.hidden = true;
   const actions = el('div', 'kg-actions');
+  step1.append(progress, status, rangesLine, actions);
+
   const results = el('div', 'kg-index-results');
-  const refresh = () => inspectBook({ doc, node, data, sync, autoOpenAi, details, current, error, edit, jump, change, showCard, el, button });
-  section.append(title, progress, status, actions, results, button(tr('Back', '返回'), showCard));
-  let state, seq = 0;
+  const refresh = (preserve = {}) => inspectBook({
+    doc, node, data, sync, autoOpenAi: preserve.autoOpenAi ?? autoOpenAi, details, current, error, edit, jump, change, showCard, el, button,
+  });
+  section.append(head, step1, results);
+
+  let state, seq = 0, batchOcrStop = false, batchOcrRunning = false;
+  let keepGapsOpen = false;
+
   function fail(err) {
     if (!active()) return;
     error.textContent = err.message;
-    actions.replaceChildren(button(tr('Refresh', '刷新'), refresh));
+    actions.replaceChildren(button(tr('Refresh', '刷新'), () => refresh()));
     progress.removeAttribute('value');
     status.textContent = tr('Index unavailable', '暂时无法读取索引');
   }
+
   async function start(op, fields) {
     if (!active()) return;
     if (running) {
@@ -235,9 +263,17 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const range = el('form', 'kg-range');
     const select = el('select', 'kg-chapter');
     select.setAttribute('aria-label', tr('Chapter or range', '章节或页码范围'));
-    select.add(new Option(tr('Whole PDF', '全书'), 'all'));
-    const chapters = state.chapters;
+    select.add(new Option(tr(`Whole PDF (1–${state.total})`, `全书（1–${state.total}）`), 'all'));
+    const chapters = state.chapters || [];
     for (const [i, c] of chapters.entries()) select.add(new Option('p.' + c.page + '  ' + c.title, String(i)));
+    const curPage = Math.min(state.total, Math.max(1, window.__pdfReaderBridge.page || 1));
+    if (state.total > 20) {
+      const end20 = Math.min(state.total, curPage + 19);
+      select.add(new Option(tr(`20 pages from current (p.${curPage}–${end20})`, `从当前页起 20 页（p.${curPage}–${end20}）`), 'cur20'));
+    }
+    if (!chapters.length && state.total > 30) {
+      select.add(new Option(tr('First 30 pages (p.1–30)', '前 30 页（p.1–30）'), 'first30'));
+    }
     select.add(new Option(tr('Custom range', '自定义页码'), 'custom'));
     const pageInput = (value, name) => {
       const input = el('input');
@@ -249,6 +285,9 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     const first = pageInput(1, 'first'), last = pageInput(state.total, 'last');
     select.onchange = () => {
       if (select.value === 'custom') return first.focus();
+      if (select.value === 'all') { first.value = 1; last.value = state.total; return; }
+      if (select.value === 'cur20') { first.value = curPage; last.value = Math.min(state.total, curPage + 19); return; }
+      if (select.value === 'first30') { first.value = 1; last.value = Math.min(state.total, 30); return; }
       const i = Number(select.value);
       first.value = chapters[i]?.page || 1;
       last.value = chapters[i + 1] ? chapters[i + 1].page - 1 : state.total;
@@ -271,13 +310,29 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     if (!active()) return false;
     if (err) { fail(err); return true; }
     state = snapshot;
-    const { job, total, indexed } = state;
+    const { job = {}, total, indexed } = state;
     const unfinished = job.status && job.status !== 'done';
-    progress.max = total;
-    progress.value = indexed;
-    status.textContent = indexed + '/' + total + tr(' pages processed', ' 页已处理')
+    const rangeLen = unfinished && job.first_page && job.last_page
+      ? Math.max(1, job.last_page - job.first_page + 1) : 0;
+    const rangeDone = unfinished && job.first_page && job.next_page
+      ? Math.max(0, Math.min(rangeLen, job.next_page - job.first_page)) : 0;
+    if (busy && rangeLen > 0 && rangeLen < total) {
+      progress.max = rangeLen;
+      progress.value = rangeDone;
+    } else {
+      progress.max = Math.max(1, total);
+      progress.value = indexed;
+    }
+    const pct = total > 0 ? Math.round((indexed / total) * 100) : 0;
+    status.textContent = `${indexed}/${total}${tr(` pages indexed (${pct}%)`, ` 页已处理（${pct}%）`)}`
       + (unfinished ? ' · ' + (busy ? tr('Processing', '处理中') : tr('Pending', '待继续'))
-        + ' ' + job.next_page + '–' + job.last_page : '');
+        + ` ${job.next_page}–${job.last_page}` : '');
+    if (Array.isArray(state.ranges) && state.ranges.length) {
+      rangesLine.hidden = false;
+      rangesLine.textContent = tr('Indexed ranges: ', '已索引区间：') + describeRanges(state.ranges);
+    } else {
+      rangesLine.hidden = true;
+    }
     actions.replaceChildren();
     if (busy) {
       const pause = button(tr('Pause', '暂停'), () => {
@@ -285,20 +340,22 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
         pause.disabled = true;
       }, 'kg-pause');
       pause.disabled = !!running?.pause;
-      actions.append(pause, el('small', '', tr('Close the map to read while indexing.', '可关闭图谱继续阅读，初始化会在本窗口继续。')));
+      actions.append(pause, el('small', '', tr('You can close the map and keep reading while indexing.', '可关闭面板继续阅读，初始化会在本窗口继续。')));
       return true;
     }
     if (unfinished) actions.append(button(tr('Resume', '继续初始化'), () => start('resume'), 'kg-resume'));
     if (!node || !indexed) options();
+    results.replaceChildren();
     if (!indexed) {
-      results.append(el('p', '', autoOpenAi
-        ? tr('Index a chapter range or the whole PDF first, then launch Agent generation below.',
-          '请先选择章节范围或全书完成本地文本索引，随后即可在下方启动 Agent 构图。')
-        : tr('Choose a range. Local text and cached OCR only. Suggestions need your approval.',
-          '选择页码范围。仅使用本地文字和已有 OCR，候选经确认才加入图谱。')));
+      results.append(el('p', 'kg-draft-help', tr(
+        'Pick a chapter or whole PDF above. Indexing runs locally without sending any text to AI.',
+        '先在上方选择章节或全书完成本地索引；建立索引仅在本机运行，不会外发给模型。')));
       if (!node) {
         const valid = () => active() && details.contains(section);
-        results.append(graphPanel({ doc, state, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
+        results.append(graphPanel({
+          doc, state: { ...state, readable: 0, ranges: state.ranges || [] }, data, sync, jump,
+          autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig,
+        }));
       }
     } else {
       const turn = ++seq;
@@ -316,63 +373,193 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
     };
     const report = await collectIndex(cached, node, read, valid);
     if (!valid() || !report) return;
-    const { empty, failed, count } = report;
-    results.append(el('p', 'kg-quality', tr('Readable ', '可读 ') + (count - empty.length - failed.length)
-      + tr(' · No text ', ' · 无文字 ') + empty.length + tr(' · Failed ', ' · 失败 ') + failed.length));
-    if (!node) results.append(graphPanel({ doc, state: { ...cached, readable: count - empty.length - failed.length, ranges: report.ranges }, data, sync, autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig }));
-    function ocrButton(getPage) {
+    results.replaceChildren();
+    const { empty, failed, count, ranges } = report;
+    const readable = count - empty.length - failed.length;
+    if (ranges.length) {
+      rangesLine.hidden = false;
+      rangesLine.textContent = tr('Indexed ranges: ', '已索引区间：') + describeRanges(ranges);
+    }
+
+    const lowTextPages = Array.isArray(state.low_text_pages) ? state.low_text_pages : [];
+    const ocrDone = typeof state.ocr_done === 'number' ? state.ocr_done : 0;
+    const lowTextCount = typeof state.low_text === 'number' ? state.low_text : lowTextPages.length;
+    const qualityParts = [
+      tr('Readable ', '可读 ') + readable,
+      tr('No text ', '无文字 ') + empty.length,
+      tr('Failed ', '失败 ') + failed.length,
+    ];
+    if (ocrDone > 0) qualityParts.push(tr('OCR cached ', 'OCR 已缓存 ') + ocrDone);
+    if (lowTextCount > 0) qualityParts.push(tr('Low text ', '疑似扫描页 ') + lowTextCount);
+    results.append(el('p', 'kg-quality', qualityParts.join(' · ')));
+
+    const scanPages = [...new Set([...failed, ...empty, ...lowTextPages])].sort((a, b) => a - b);
+    const missingCount = empty.length + failed.length;
+    const isScanHeavy = count > 0 && missingCount > 0 && missingCount / count >= 0.4;
+    if (!node && isScanHeavy) {
+      const banner = el('div', 'kg-scan-banner');
+      banner.append(
+        el('strong', '', tr('Scan-heavy PDF detected', '检测到大量无文字扫描页')),
+        el('p', '', state.can_ocr
+          ? tr('Run local Apple Vision OCR below (serially, pausable) before building an AI map so text is readable.',
+            '建议先在下方运行本机 Vision OCR（严格单页串行、可随时暂停），再启动 AI 建图。')
+          : tr('This PDF has little native text. Open pages and attach crops manually.',
+            '本书缺少原生文本层，可逐页查看并手动框选建立卡片。')),
+      );
+      results.append(banner);
+    }
+
+    async function refreshInPlace(keepOpen) {
+      keepGapsOpen = keepOpen;
+      const latest = await request(doc, 'status');
+      if (!valid()) return;
+      latest.reviews = Object.assign(Object.create(null), latest.reviews);
+      state = latest;
+      const pct = state.total > 0 ? Math.round((state.indexed / state.total) * 100) : 0;
+      progress.max = Math.max(1, state.total);
+      progress.value = state.indexed;
+      status.textContent = `${state.indexed}/${state.total}${tr(` pages indexed (${pct}%)`, ` 页已处理（${pct}%）`)}`;
+      const nextTurn = ++seq;
+      await readResults(nextTurn);
+    }
+
+    function ocrButton(getPage, { preserveGaps = false } = {}) {
       const ocr = button(tr('Local OCR', '本地 OCR'), async () => {
         const page = getPage();
-        if (!page) return;
+        if (!page || batchOcrRunning) return;
         error.textContent = '';
-        section.inert = true;
+        ocr.disabled = true;
         ocr.textContent = tr('Recognizing…', '识别中…');
         try {
           const answer = await request(doc, 'ocr', { page });
-          if (valid()) {
-            if (answer.recognized) refresh();
-            else ocr.textContent = tr('No text · retry', '无文字 · 重试');
+          if (!valid()) return;
+          if (answer.recognized) {
+            ocr.textContent = tr('Done ✓', '已识别 ✓');
+            await refreshInPlace(preserveGaps);
+          } else {
+            ocr.textContent = tr('No text · retry', '无文字 · 重试');
+            ocr.disabled = false;
           }
         } catch (err) {
-          if (valid()) { error.textContent = err.message; ocr.textContent = tr('Retry OCR', '重试 OCR'); }
-        } finally { section.inert = false; }
+          if (valid()) {
+            error.textContent = err.message;
+            ocr.textContent = tr('Retry OCR', '重试 OCR');
+            ocr.disabled = false;
+          }
+        }
       }, 'kg-ocr');
       return ocr;
     }
-    if (state.can_ocr) {
-      const manual = el('details', 'kg-ocr-page');
-      const input = el('input');
-      Object.assign(input, { type: 'number', min: 1, max: state.total, required: true,
-        value: window.__pdfReaderBridge.page || 1 });
-      input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
-      manual.append(el('summary', '', tr('OCR any indexed page', '指定已索引页进行 OCR')),
-        el('p', '', tr('For scans with selectable headers, enter the PDF page number.',
-          '若扫描页只有页眉可选，可输入 PDF 物理页码识别正文。')),
-        input, ocrButton(() => input.reportValidity() ? input.valueAsNumber : null));
-      results.append(manual);
-    }
-    if (empty.length || failed.length) {
+
+    if (scanPages.length) {
       const gaps = el('details', 'kg-gaps');
-      gaps.append(el('summary', '', tr('Pages to check', '查看待检查页')), el('p', '', state.can_ocr
-        ? tr('Use local Vision OCR one page at a time. Blank pages may have no text.', '可按页运行本机 Vision OCR。空白页可能没有文字。')
-        : tr('Open a page and attach a crop manually.', '可打开原页并手动框选。')));
-      const pages = [...failed, ...empty];
+      gaps.open = keepGapsOpen || isScanHeavy;
+      const gapsSummary = missingCount > 0
+        ? tr(`Pages to check (${scanPages.length})`, `待检查页（${scanPages.length} 页）`)
+        : tr(`Low-text / possible scan pages (${scanPages.length})`, `字少 / 疑似混合扫描页（${scanPages.length} 页）`);
+      gaps.append(
+        el('summary', '', gapsSummary),
+        el('p', '', state.can_ocr
+          ? tr('Runs local Apple Vision OCR one page at a time to keep your Mac cool. Pause anytime.',
+            '按页串行运行本机 Vision OCR（单并发防过热），可随时暂停。空白页可能无文字。')
+          : tr('Open a page and attach a crop manually.', '可打开原页并手动框选。')),
+      );
+
+      if (state.can_ocr) {
+        const batchWrap = el('div', 'kg-ocr-batch-wrap');
+        const batchStatus = el('span', 'kg-ocr-batch-status', '');
+        batchStatus.setAttribute('role', 'status');
+        const batchBtn = button(tr(`Batch OCR (${scanPages.length} pages)`, `批量串行 OCR（${scanPages.length} 页）`), async () => {
+          if (batchOcrRunning) return;
+          batchOcrRunning = true;
+          batchOcrStop = false;
+          batchBtn.hidden = true;
+          pauseBtn.hidden = false;
+          pauseBtn.disabled = false;
+          error.textContent = '';
+          let recognized = 0;
+          try {
+            for (let i = 0; i < scanPages.length; i += 1) {
+              if (!valid() || batchOcrStop) break;
+              const p = scanPages[i];
+              batchStatus.textContent = tr(
+                `OCR ${i + 1}/${scanPages.length} (p.${p})…`,
+                `正在 OCR ${i + 1}/${scanPages.length}（第 ${p} 页）…`);
+              const ans = await request(doc, 'ocr', { page: p });
+              if (ans?.recognized) recognized += 1;
+              if (!valid() || batchOcrStop) break;
+              // Cool-down yield between pages to protect fanless M1 thermals.
+              if (i + 1 < scanPages.length) await new Promise(r => setTimeout(r, 120));
+            }
+          } catch (err) {
+            if (valid()) error.textContent = err.message;
+          } finally {
+            batchOcrRunning = false;
+            if (valid()) {
+              pauseBtn.hidden = true;
+              batchBtn.hidden = false;
+              batchStatus.textContent = batchOcrStop
+                ? tr(`Paused (${recognized} recognized).`, `已暂停（新识别 ${recognized} 页）。`)
+                : tr(`Finished (${recognized} recognized).`, `完成（新识别 ${recognized} 页）。`);
+              if (recognized > 0) await refreshInPlace(true);
+            }
+          }
+        }, 'kg-ocr-batch');
+        const pauseBtn = button(tr('Pause OCR', '暂停 OCR'), () => {
+          batchOcrStop = true;
+          pauseBtn.disabled = true;
+        }, 'kg-ocr-batch-pause');
+        pauseBtn.hidden = true;
+        batchWrap.append(batchBtn, pauseBtn, batchStatus);
+        gaps.append(batchWrap);
+      }
+
       let offset = 0;
       const next = button(tr('More pages', '更多页'), renderPages);
       gaps.append(next);
       function renderPages() {
-        for (const page of pages.slice(offset, offset + 20)) {
+        for (const page of scanPages.slice(offset, offset + 20)) {
           const row = el('div', 'kg-gap');
-          row.append(button('p.' + page + (failed.includes(page) ? tr(' · Failed', ' · 失败') : ''), () => jump({ page })));
-          if (state.can_ocr) row.append(ocrButton(() => page));
+          const tag = failed.includes(page) ? tr(' · Failed', ' · 失败')
+            : lowTextPages.includes(page) ? tr(' · Low text', ' · 字少') : '';
+          row.append(button('p.' + page + tag, () => jump({ page })));
+          if (state.can_ocr) row.append(ocrButton(() => page, { preserveGaps: true }));
           next.before(row);
         }
         offset += 20;
-        next.hidden = offset >= pages.length;
+        next.hidden = offset >= scanPages.length;
       }
       renderPages();
       results.append(gaps);
     }
+
+    if (state.can_ocr) {
+      const manual = el('details', 'kg-ocr-page');
+      const input = el('input');
+      Object.assign(input, {
+        type: 'number', min: 1, max: state.total, required: true,
+        value: Math.min(state.total, Math.max(1, window.__pdfReaderBridge.page || 1)),
+      });
+      input.setAttribute('aria-label', tr('PDF page for OCR', 'OCR 物理页码'));
+      const row = el('div', 'kg-ocr-manual-row');
+      row.append(input, ocrButton(() => (input.reportValidity() ? input.valueAsNumber : null)));
+      manual.append(
+        el('summary', '', tr('OCR any PDF page', '指定页码运行本地 OCR')),
+        el('p', '', tr('For scanned pages with selectable headers, enter the PDF physical page number.',
+          '若扫描页仅有页眉可选文字，可输入 PDF 物理页码补充识别正文。')),
+        row,
+      );
+      results.append(manual);
+    }
+
+    // Step 2: AI Map Generation (prominent, default-open when initializing!).
+    if (!node) {
+      results.append(graphPanel({
+        doc, state: { ...cached, readable, ranges }, data, sync, jump,
+        autoOpen: autoOpenAi, active: valid, change, el, button, config: M1State.aiConfig,
+      }));
+    }
+
     if (node) {
       if (report.reviews.length) {
         const review = el('details', 'kg-evidence-review');
@@ -390,61 +577,105 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
           review.append(row);
           for (const [i, region] of regions.entries()) {
             const suffix = regions.length > 1 ? ' ' + (i + 1) : '';
-            const actions = el('div', 'kg-gap');
-            actions.append(button(tr('Preview', '查看区域') + suffix, () => jump(region)),
+            const act = el('div', 'kg-gap');
+            act.append(
+              button(tr('Preview', '查看区域') + suffix, () => jump(region)),
               button(tr('Update region', '更新区域') + suffix, () => change('pin', {
                 ...pin, id: node.id, bbox: region.bbox, ocr_block: region.text,
-              }), 'kg-update-region'));
-            review.append(actions);
+              }), 'kg-update-region'),
+            );
+            review.append(act);
           }
         }
         results.append(review);
       }
-      results.append(el('p', '', tr('Roles are estimates. Pin verified evidence.', '按名称和别名反查。核实后可保存为依据。')));
+      results.append(el('p', 'kg-draft-help', tr('Roles are estimates. Pin verified evidence.', '按名称和别名反查，核实后可保存为依据。')));
     }
+
+    // Step 3 (or Lookup Hits): Local rule candidates / lookup matches.
     const existing = new Set(data.nodes.flatMap(n => [n.name, ...n.aliases.split(/[,，;；]/)]).map(normalize));
     const reviewed = hit => existing.has(hit.candidate) || Boolean(state.reviews[hit.candidate]);
     const skipped = hit => Object.hasOwn(state.reviews, hit.candidate) && state.reviews[hit.candidate] === null;
     const hits = node ? report.results : report.results.filter(hit => !reviewed(hit));
+
+    const host = node ? results : el('details', 'kg-step-card kg-local-candidates');
+    if (!node) {
+      host.open = true;
+      const sum = el('summary', 'kg-step-summary');
+      sum.append(el('span', 'kg-step-num', '3'), el('span', 'kg-step-title', tr('Local rule candidates (offline)', '本地规则候选（离线免 AI）')));
+      host.append(sum);
+    }
+
     const list = el('div');
     const foot = el('details', 'kg-other');
     const summary = el('summary');
     foot.append(summary);
     const counter = el('p', 'kg-review-count');
     let offset = 0;
+    let addedHere = 0;
     const more = button(tr('Show more', '查看更多'), batch);
+
     function drawCounts() {
       const ignored = hits.filter(skipped).length;
-      if (!node) counter.textContent = tr('Pending ', '待审核 ') + (hits.length - ignored)
-        + tr(' · In map ', ' · 已入图 ') + (report.results.length - hits.length)
-        + tr(' · Skipped ', ' · 已跳过 ') + ignored;
+      const remaining = Math.max(0, hits.length - ignored - addedHere);
+      if (!node) {
+        counter.textContent = tr('Pending ', '待审核 ') + remaining
+          + tr(' · In map ', ' · 已入图 ') + (report.results.length - hits.length + addedHere)
+          + tr(' · Skipped ', ' · 已跳过 ') + ignored;
+      }
       summary.textContent = node ? tr('Other mentions and examples', '次要提及和举例') : tr('Skipped', '已跳过');
       foot.hidden = foot.childElementCount <= 1;
     }
+
     function rowFor(hit) {
       const wrap = el('div', 'kg-result');
-      const row = button('', () => node ? jump(hit) : edit({}, hit), 'kg-hit');
+      const row = button('', () => (node ? jump(hit) : edit({}, hit)), 'kg-hit');
       const label = (hit.name || roleName(hit.role)) + ' · p.' + hit.page + ' · ' + hit.source;
       row.append(el('strong', '', label), el('span', '', hit.quote));
       wrap.append(row);
+      const btnRow = el('div', 'kg-result-actions');
       if (node) {
         const saved = node.evidence?.find(e => e.page === hit.page && e.quote === hit.quote.trim());
         if (!saved) {
-          wrap.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
+          btnRow.append(button(tr('Pin evidence', '保存依据'), () => change('pin', { ...hit, id: node.id }), 'kg-pin'));
         }
       } else {
         const skip = skipped(hit);
-        wrap.append(button(tr('Source', '原文'), () => jump(hit)), button(skip ? tr('Restore', '恢复') : tr('Skip', '跳过'), async () => {
-          if (!await change(skip ? 'restore' : 'skip', { candidate: hit.candidate }) || !valid()) return;
-          if (skip) delete state.reviews[hit.candidate];
-          else state.reviews[hit.candidate] = null;
-          wrap.remove();
-          (skip ? list : foot).append(rowFor(hit));
-          drawCounts();
-        }, skip ? 'kg-restore' : 'kg-skip'));
+        if (!skip) {
+          const quickAdd = button(tr('+ Add', '＋ 直接入图'), async () => {
+            quickAdd.disabled = true;
+            const ok = await change('add', {
+              name: hit.name, origin: hit.origin || 'concept', page: hit.page,
+              quote: hit.quote || '', bbox: hit.bbox || null, candidate: hit.candidate,
+            }, null, { stayInResults: true });
+            if (!valid()) return;
+            if (ok) {
+              state.reviews[hit.candidate] = 'added';
+              addedHere += 1;
+              wrap.remove();
+              drawCounts();
+            } else {
+              quickAdd.disabled = false;
+            }
+          }, 'kg-quick-add');
+          btnRow.append(quickAdd);
+        }
+        btnRow.append(
+          button(tr('Source', '原文'), () => jump(hit)),
+          button(skip ? tr('Restore', '恢复') : tr('Skip', '跳过'), async () => {
+            if (!await change(skip ? 'restore' : 'skip', { candidate: hit.candidate }) || !valid()) return;
+            if (skip) delete state.reviews[hit.candidate];
+            else state.reviews[hit.candidate] = null;
+            wrap.remove();
+            (skip ? list : foot).append(rowFor(hit));
+            drawCounts();
+          }, skip ? 'kg-restore' : 'kg-skip'),
+        );
       }
+      if (btnRow.childElementCount) wrap.append(btnRow);
       return wrap;
     }
+
     function batch() {
       for (const hit of hits.slice(offset, offset + 40)) {
         const other = node ? ['passing', 'mention'].includes(hit.role) : skipped(hit);
@@ -454,9 +685,12 @@ export async function inspectBook({ doc, node, data, sync, autoOpenAi = false, d
       more.hidden = offset >= hits.length;
       drawCounts();
     }
+
     batch();
-    if (!hits.length) list.append(el('p', '', tr('No new matches in indexed pages.', '已索引页没有新匹配。')));
-    results.append(counter, list, foot, more, button(tr('Refresh', '刷新'), refresh, 'kg-refresh'));
+    if (!hits.length) list.append(el('p', 'kg-draft-help', tr('No new matches in indexed pages.', '已索引页没有新匹配。')));
+    host.append(counter, list, foot, more);
+    if (!node) results.append(host);
+    results.append(button(tr('Refresh', '刷新'), () => refresh(), 'kg-refresh'));
   }
 
   try {
