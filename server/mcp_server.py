@@ -15,7 +15,7 @@ On-demand macOS Vision OCR lives in `server/pdf_ocr_mac.py`.
 
 from __future__ import annotations
 
-import functools
+import contextlib
 import http.client
 import json
 import os
@@ -49,7 +49,6 @@ from pdf_store import (  # noqa: E402
     COLORS,
     CONTEXT_CAPTURE_FILE,
     DOC_ID_RE,
-    DOCS_DIR,
     HOME,
     MAX_TRAY_IMAGES,
     NAV_REQUEST_FILE,
@@ -60,8 +59,6 @@ from pdf_store import (  # noqa: E402
     RUN_DIR,
     STANDALONE_FILE,
     STATE_FILE,
-    USER_END,
-    USER_START,
     FileLock,
     PdfError,
     ai_task_complete,
@@ -75,7 +72,6 @@ from pdf_store import (  # noqa: E402
     file_url,
     find_note_docs,
     fingerprint,
-    forget_doc,
     format_book_page,
     get_doc,
     get_pdf_offset,
@@ -100,19 +96,13 @@ from pdf_store import (  # noqa: E402
     register_doc,
     render_markdown,
     sanitize_file_stem,
-    sanitize_item,
-    save_anchor,
     save_capture_png,
     save_doc_page_count,
-    save_items,
-    save_library,
     sort_items,
     stem_of,
     tray_list,
     update_doc_meta,
-    upsert_item,
     validate_local_pdf,
-    write_bytes_atomic,
     write_json_atomic,
     write_markdown,
 )
@@ -231,10 +221,8 @@ def _is_standalone_alive(info: Any) -> bool:
         return False
     finally:
         if conn is not None:
-            try:
+            with contextlib.suppress(OSError):
                 conn.close()
-            except Exception:
-                pass
 
 
 def _standalone_url(info: Any) -> str:
@@ -338,10 +326,17 @@ def _open_fitz(path: str):
     return pdf_layout.open_fitz(path)
 
 
-@functools.lru_cache(maxsize=16)
+_page_cache = pdf_layout.ByteCache(32 * 1024 * 1024)
+
+
 def _extract_pages_lru(path: str, fp: str, engine: str, clean_layout: bool = True) -> tuple[str, ...]:
-    del fp, engine  # cache invalidation key
-    return tuple(pdf_layout.extract_clean_pages(path, clean_layout=clean_layout))
+    key = path, fp, engine, clean_layout
+    cached = _page_cache.get(key)
+    if cached is not None:
+        return cached
+    pages = tuple(pdf_layout.extract_clean_pages(path, clean_layout=clean_layout))
+    _page_cache.put(key, pages, sys.getsizeof(pages) + sum(map(sys.getsizeof, pages)) + sys.getsizeof(path))
+    return pages
 
 
 def _cached_pages(doc: dict, fp: str | None = None, clean_layout: bool = True) -> list[str] | None:
@@ -1915,11 +1910,13 @@ def pdf_memory_write(
     page: Annotated[int, Field(description="Optional 1-based page anchor (0 = book-level)")] = 0,
     use_book_page: Annotated[bool, Field(description="Interpret `page` as printed book page using stored pdf_offset")] = False,
     concepts: Annotated[list[str] | str | None, Field(description="Optional related concept names from the knowledge map")] = None,
-    idempotency_key: Annotated[str, Field(description="Optional unique key (1..128 chars from [A-Za-z0-9._:/-]) so retrying a lost response replays the prior result instead of appending duplicates")] = "",
+    idempotency_key: Annotated[str, Field(description="Unique key (1..128 chars from [A-Za-z0-9._:/-]). For safe retries supply it from the first call and reuse it with identical arguments. Without a key, a retry can create duplicates.")] = "",
     doc: Annotated[str, Field(description="doc_id, absolute path, or filename substring; empty = active document in reader")] = "",
 ):
     """Non-destructively initialize a PDF's book project (`AGENTS.md`, `STATUS.md`, `BOOK_BRIEF.md`, `STUDY_LOG.md`, `sessions/`)
-    or append cross-session reflections and study context. Never overwrites user-edited `AGENTS.md` and never alters knowledge-map mastery stages."""
+    or append cross-session reflections and study context. Never overwrites user-edited `AGENTS.md` and never alters knowledge-map mastery stages.
+    Interrupted writes can roll forward on the next initialization or write. Retry only with the same idempotency key
+    and content. On a conflict, compare the draft at pdf_memory_read().last_conflict.path with the current files."""
     check_rate_limit()
     try:
         d = resolve_doc(doc)

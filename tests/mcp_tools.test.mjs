@@ -17,12 +17,14 @@
 
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { MAX_PNG_BYTES, PdfUploads, requestBodyLimit } from '../sidecars/reader/transfers.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -58,6 +60,95 @@ const REQUIRED_HINTS = [
 // Minimal valid 1x1 transparent PNG (67 bytes)
 const TINY_PNG_B64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+test('only capture routes allow a full base64 PNG plus its JSON envelope', () => {
+  const MiB = 1024 * 1024;
+  for (const path of ['/api/state', '/api/annot/upsert', '/api/tray/add']) {
+    assert.ok(requestBodyLimit(path) >= Math.ceil(MAX_PNG_BYTES / 3) * 4 + 1024);
+    assert.ok(requestBodyLimit(path) < 35 * MiB);
+  }
+  assert.equal(requestBodyLimit('/api/upload'), 4 * MiB);
+  assert.equal(requestBodyLimit('/api/library'), 20 * MiB);
+});
+
+test('overlapping final retries and lost acknowledgements commit the same PDF once', async t => {
+  const runDir = mkdtempSync(join(tmpdir(), 'pdf-reader-replay-'));
+  t.after(() => rmSync(runDir, { recursive: true, force: true }));
+  const save = t.mock.fn(async () => ({ ok: true, doc: { id: 'imported' } }));
+  const uploads = new PdfUploads(runDir, save);
+  const request = { uploadId: 'b'.repeat(48), offset: 0, final: true,
+    data: Buffer.from('%PDF-synthetic').toString('base64') };
+  const first = uploads.receive(request);
+  const retry = uploads.receive(request);
+  assert.deepEqual(await first, await retry);
+  assert.deepEqual(await uploads.receive(request), await first);
+  assert.equal(save.mock.callCount(), 1);
+  await assert.rejects(uploads.receive({ ...request, data: Buffer.from('%PDF-other').toString('base64') }));
+  assert.deepEqual(readdirSync(runDir), []);
+});
+
+async function checkCaptureEnvelopes(url, headers, { id: doc, fp }, notesDir, runDir) {
+  const MiB = 1024 * 1024;
+  // Keep saved PNGs at the store's 12 MiB limit. Legal whitespace in the
+  // envelope pushes those requests over the old blanket 20 MiB HTTP cap.
+  for (const path of ['/api/state', '/api/annot/upsert', '/api/tray/add']) {
+    const png = Buffer.alloc(path === '/api/state' ? MAX_PNG_BYTES : 12 * MiB);
+    Buffer.from(TINY_PNG_B64, 'base64').copy(png);
+    const image = 'data:image/png;base64,' + png.toString('base64');
+    const area = { kind: 'area', page: 1, image_data_url: image };
+    const payload = path === '/api/state' ? { doc, active_context: area }
+      : path === '/api/annot/upsert' ? { doc, fp, item: area } : { doc, fp, ...area };
+    const res = await fetch(url + path, {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload).padEnd(20 * MiB + 1),
+    });
+    assert.equal(res.status, 200, path);
+    const out = await res.json();
+    assert.ok(out.ok, out.error);
+    const saved = path === '/api/state' ? join(runDir, 'context_capture.png')
+      : join(notesDir, out.item.image || out.item.image_rel);
+    assert.ok(readFileSync(saved).equals(png), path);
+  }
+}
+
+async function checkUploadLifecycle(port, headers, pdfPath, runDir) {
+  const bytes = readFileSync(pdfPath);
+  const send = async data => JSON.parse((await httpRequest(port, '/api/upload', headers, data)).body);
+  const partials = () => readdirSync(runDir).filter(name => name.startsWith('upload_'));
+  const first = { name: 'import.pdf', offset: 0, data: bytes.subarray(0, 64).toString('base64') };
+  const part = await send(first);
+  assert.equal(part.offset, 64);
+  assert.deepEqual(await send(first), part);
+  const middle = { uploadId: part.uploadId, offset: 64, data: bytes.subarray(64, 128).toString('base64') };
+  assert.equal((await send({ ...middle, offset: 63 })).ok, false);
+  const next = await send(middle);
+  assert.equal(next.offset, 128);
+  assert.deepEqual(await send(middle), next);
+  assert.equal((await send({ ...middle, data: first.data })).ok, false);
+  const tail = { uploadId: part.uploadId, offset: 128, final: true, data: bytes.subarray(128).toString('base64') };
+  const imported = await send(tail);
+  assert.ok(imported.ok, imported.error);
+  assert.deepEqual(await send(tail), imported);
+  assert.deepEqual(readFileSync(imported.savedAs), bytes);
+  assert.deepEqual(partials(), []);
+
+  const uploadId = 'a'.repeat(48);
+  const start = { ...first, uploadId };
+  assert.ok((await send(start)).ok);
+  assert.equal((await send({ ...first, name: 'competing.pdf' })).ok, false);
+  assert.equal((await send({ ...middle, uploadId, data: '' })).ok, false);
+  assert.deepEqual(partials(), []);
+  assert.ok((await send(start)).ok);
+  assert.equal((await send({ ...middle, uploadId, offset: 65 })).ok, false);
+  const replacement = await send(first);
+  assert.ok(replacement.ok, replacement.error);
+  await send({ uploadId, cancel: true }); // late cancellation cannot remove the new upload
+  assert.equal(partials().length, 1);
+  await send({ uploadId: replacement.uploadId, cancel: true });
+  assert.deepEqual(partials(), []);
+  assert.ok((await send(start)).ok); // Leave this partial for the shutdown hook.
+  assert.equal(partials().length, 1);
+}
 
 function findPython(requiredImports) {
   const pyCandidates = [process.env.PDF_READER_PYTHON, 'python3', '/opt/miniconda3/bin/python3', '/opt/homebrew/bin/python3'].filter(Boolean);
@@ -220,6 +311,13 @@ test('DeepSeek Harness Cordis plugin entry registers pdf-reader skill cleanly', 
 test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'pdf-reader-standalone-'));
   try {
+    const run = join(tmp, 'run');
+    mkdirSync(run);
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    const stale = 'upload_' + dead + '_' + 'a'.repeat(24) + '.pdf';
+    const live = 'upload_' + process.pid + '_' + 'b'.repeat(24) + '.pdf';
+    const unrelated = 'upload_' + dead + '_notes.pdf';
+    for (const name of [stale, live, unrelated]) writeFileSync(join(run, name), 'partial');
     const res = spawnSync(
       process.execPath,
       [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone', '--self-test'],
@@ -235,6 +333,7 @@ test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test',
     );
     assert.equal(res.status, 0, `standalone --self-test failed: ${res.stderr}`);
     assert.match(res.stdout, /standalone reader listening on http:\/\/127\.0\.0\.1:/);
+    assert.deepEqual(readdirSync(run).sort(), [live, unrelated].sort());
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -562,6 +661,12 @@ print(json.dumps({"offset": outline.get("pdf_offset"), "items": notes["items"], 
     });
     assert.equal(JSON.parse(verified.body).ok, true);
     assert.equal(existsSync(myWrite.draft_path), false);
+    await checkCaptureEnvelopes(url, headers, doc, notesDir, runDir);
+    await checkUploadLifecycle(port, headers, pdfPath, runDir);
+    const stopped = once(child, 'exit');
+    child.kill('SIGTERM');
+    await stopped;
+    assert.equal(readdirSync(runDir).some(name => name.startsWith('upload_')), false);
   } finally {
     if (child && !child.killed) {
       child.kill('SIGTERM');

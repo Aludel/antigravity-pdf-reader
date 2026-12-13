@@ -40,7 +40,7 @@
 ---
 
 > **发布版与开发版**
-> v2.0.0 下载包尚未包含多截图托盘、宿主批注任务、SQLite 迁移、离线公式和半屏笔记。下文这些功能对应开发源码。请从同一提交安装阅读器和 MCP 服务。试用迁移前，请备份笔记文件夹，包括隐藏的 `.pdfnotes` 目录。
+> v2.0.0 下载包提供 14 个 MCP 工具，尚未包含多截图托盘、宿主批注任务、SQLite 迁移、离线公式和半屏笔记。下文介绍的开发版提供 18 个 MCP 工具。请从同一提交安装阅读器和 MCP 服务。
 
 [开发进度与验收说明](docs/PROGRESS.md) · [知识图谱使用与实现](docs/knowledge-map.md) · [单书项目工作区与跨会话记忆](docs/book-project.md)
 
@@ -98,16 +98,22 @@
 | `pdf_graph_batch` | 写入候选 | 通过用户确认的单书令牌读取已索引范围或全书批次，实时校验原句与先修无环并暂存概念、书外补充与关系，正式入图需读者确认。 |
 | `pdf_knowledge_read` | 只读 | 只读查询当前或指定 PDF 已保存的知识图谱（概念、书外补充、掌握度、关系、孤立点与已存依据），方便问答联动。 |
 | `pdf_memory_read` | 只读 | 只读读取单书项目记忆（`BOOK_BRIEF.md`、`STUDY_LOG.md`、`sessions/`）及实时插件状态快照，不写入任何文件。 |
-| `pdf_memory_write` | 写入（非破坏性） | 初始化单书项目骨架（`init`）、更新书本导读小节（`brief`）、追加学习日志（`log`）或保存会话复盘卡（`session`）；永不覆盖 `AGENTS.md`，不改动掌握度。 |
+| `pdf_memory_write` | 写入（非破坏性） | 初始化单书项目骨架（`init`）、更新书本导读小节（`brief`）、追加学习日志（`log`）或保存会话复盘卡（`session`）；永不覆盖 `AGENTS.md`，不改动掌握度。中断的写入可能随后完成，重试必须沿用首次提交的 `idempotency_key` 和相同内容。 |
 
 ---
 
 ## 🚀 安装指南
 
+### 切换开发版本前
+
+请先关闭阅读器和所有 MCP 进程，再备份整个笔记目录，包括隐藏的 `.pdfnotes` 文件夹。查看 [`server/pdf_db.py`](server/pdf_db.py) 中的 `TARGET_SCHEMA_VERSION`。如果目标版本是 3.3，该版本既不能将数据库升级到 3.4，也不能打开已升级到 3.4 的数据库。
+
+本次文档更新不包含按 PDF 版本过滤的功能，也不新增直连 AI 图片总量上限。在相应代码发布前，不要依赖此版本自动隐藏过期托盘条目，也不要假定导出会排除其他版本的所有批注。分享前请从当前 PDF 重新选取旧截图。实现进度见[版本校验（#43）](https://github.com/Aludel/antigravity-pdf-reader/pull/43)和[传输限制（#44）](https://github.com/Aludel/antigravity-pdf-reader/pull/44)。
+
 ### 通用前置依赖
 
 - **Node.js** >= 18（零第三方 npm 依赖，无需 `npm install`）
-- **Python 3**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
+- **Python 3.10+**，安装 `mcp` 与 `pymupdf`（启动器会自动探测 conda、Homebrew、系统 Python 或 `uv`）：
   ```bash
   pip install -r requirements.txt
   ```
