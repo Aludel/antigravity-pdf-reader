@@ -1,4 +1,6 @@
 # Python dependencies for the pdf_reader_mcp server (server/mcp_server.py)
+# The source and npm launchers check PEP 440 versions before starting the server.
+packaging>=23.2
 mcp>=1.26.0,<2
 pymupdf>=1.25.0
 # pypdf works as a fallback if PyMuPDF cannot be installed (no page images then)

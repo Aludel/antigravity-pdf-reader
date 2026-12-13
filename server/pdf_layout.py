@@ -51,6 +51,9 @@ NATIVE_ANNOT_TYPES: dict[int, tuple[str, str]] = {
 
 
 def get_pymupdf():
+    # The launcher's fallback must skip both rejected PyMuPDF and its legacy fitz alias.
+    if os.environ.get("PDF_READER_ENGINE") == "pypdf":
+        return None
     try:
         import pymupdf  # PyMuPDF >= 1.24
 
