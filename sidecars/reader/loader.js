@@ -18,7 +18,7 @@
   } catch (e) {}
 
   // Keep in sync with main.mjs and server/mcp_server.py.
-  var READER_PROTOCOL = 3;
+  var READER_PROTOCOL = 4;
 
   var MODULE_ORDER = [
     'bus.js',

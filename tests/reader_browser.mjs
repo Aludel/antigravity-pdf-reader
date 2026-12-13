@@ -55,6 +55,8 @@ other.save(sys.argv[3])
   });
   const [output] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(10000) });
   const url = String(output).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const { gateway_protocol: protocol } = await (await fetch(url + '/healthz')).json();
+  const statePath = join(root, 'run', `state-v${protocol}.json`);
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1180, height: 800 } });
   // An in-place update can serve new assets from a still-running old gateway.
@@ -315,7 +317,7 @@ with pymupdf.open(sys.argv[1]) as doc:
   await page.setViewportSize({ width: 1180, height: 800 });
   // Upgrade from an old remembered grant while its revocation endpoint is
   // temporarily unavailable. Never re-enable or renew it from local storage.
-  const readState = () => JSON.parse(readFileSync(join(root, 'run', 'state.json'), 'utf8'));
+  const readState = () => JSON.parse(readFileSync(statePath, 'utf8'));
   const unavailableMode = route => route.abort();
   const oldRevision = 'remembered-from-an-older-reader';
   for (const marker of [oldRevision, null]) {
@@ -325,7 +327,7 @@ with pymupdf.open(sys.argv[1]) as doc:
     await page.route('**/api/annotation-mode', unavailableMode);
     await page.route('**/api/state', unavailableMode);
     assert.equal(await page.evaluate(() => window.__pdfReaderBridge.reportState({ immediate: true })), false);
-    writeFileSync(join(root, 'run', 'state.json'), JSON.stringify({
+    writeFileSync(statePath, JSON.stringify({
       ...readState(), question_flows: 1, annotation_mode: oldRevision, annotation_enabled: true,
       annotation_until: Date.now() + 30000, annotation_session: 'old-session', annotation_revision: 'old-selection',
     }));
@@ -662,7 +664,7 @@ assert host.pdf_add_note(source_task_id=tid, comment="Agent explanation saved")[
   assert.equal(heldAgentTask.status, 'queued');
   let navSequence = Date.now();
   function requestOpen(id) {
-    const path = join(root, 'run', 'open_request-standalone-v3.json');
+    const path = join(root, 'run', `open_request-standalone-v${protocol}.json`);
     writeFileSync(path + '.next', JSON.stringify({ seq: ++navSequence, doc_id: id, page: 1 }));
     renameSync(path + '.next', path);
   }
@@ -786,6 +788,27 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   await page.waitForFunction(id => window.copied.at(-1)?.includes(id), retryTask.id);
   await page.click('#ai-status-cancel');
   await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  // Cancellation must not wait for the host to acknowledge its old message,
+  // and a late acknowledgement cannot display success for a cancelled task.
+  await page.evaluate(() => {
+    window.sidecar.agent = { sendMessage: () => new Promise(resolve => { window.finishOldSend = resolve; }) };
+  });
+  await selectText();
+  await page.click('#sel-annotate');
+  await page.click('#annotation-question-submit');
+  await page.waitForFunction(() => Boolean(window.finishOldSend));
+  await page.click('#ai-status-cancel');
+  await page.waitForSelector('#ai-status-pill', { state: 'hidden' });
+  await selectText();
+  await page.click('#sel-annotate');
+  await page.waitForSelector('#annotation-question-submit:enabled');
+  await page.evaluate(async () => {
+    window.finishOldSend();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  assert.doesNotMatch(await page.innerText('#toast'), /Question sent|正在等待批注/);
+  await page.keyboard.press('Escape');
+
   await page.evaluate(() => {
     window.hostMessages = [];
     window.sidecar.agent = { sendMessage: async (text, id) => { window.hostMessages.push({ text, id }); } };
@@ -810,8 +833,11 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
 
   await page.press('#tray-prompt', 'Enter');
   const handoff = page.waitForResponse(r => r.url().endsWith('/api/tray/handoff'));
+  const confirmedSig = await page.evaluate(() => window.__pdfReaderM1.state.traySig);
   await page.click('#handoff-confirm');
-  const snapshot = await (await handoff).json();
+  const handoffResponse = await handoff;
+  assert.equal(handoffResponse.request().postDataJSON().expected_sig, confirmedSig);
+  const snapshot = await handoffResponse.json();
   assert.equal(snapshot.task.target_mode, 'chat_handoff');
   assert.deepEqual(snapshot.task.snapshot.tray_items.map(i => i.id), selected);
   await page.waitForFunction(() => window.hostMessages.length === 1);
@@ -1436,7 +1462,10 @@ assert batch["phase"] == "done", batch
   await page.waitForFunction(() => window.cancelledImport);
   assert.equal(readdirSync(join(root, 'run')).some(name => name.startsWith('upload_')), false);
   await page.evaluate(() => window.dropPdf());
-  await page.waitForFunction(() => window.__pdfReaderM1?.state?.doc?.name === 'drop.pdf' && window.__pdfReaderBridge?.itemsReady);
+  // Six real uploads plus SQLite and PDF.js finish the replay; on a shared
+  // runner this can exceed the usual eight-second UI wait.
+  await page.waitForFunction(() => window.__pdfReaderM1?.state?.doc?.name === 'drop.pdf' && window.__pdfReaderBridge?.itemsReady,
+    undefined, { timeout: 30_000 });
   assert.deepEqual(await page.evaluate(() => window.uploadAttempts), [0, 0, 2097152, 2097152, 4194304, 4194304]);
   assert.ok(readFileSync(join(notes, 'Imported PDFs', 'drop.pdf')).equals(readFileSync(dropped)));
   assert.deepEqual(errors, []);
@@ -1457,10 +1486,13 @@ assert batch["phase"] == "done", batch
 // Keep focused scenarios on the same serial acceptance path used by CI.
 execFileSync(process.execPath, ['tests/outline_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_manual_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/knowledge_graph_review_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/mastery_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_links_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_star_visibility_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/reader_review_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/reader_lifecycle_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/settings_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/knowledge_loader_browser.mjs'], { stdio: 'inherit' });
 execFileSync(process.execPath, ['tests/settings_persistence_browser.mjs'], { stdio: 'inherit' });
+execFileSync(process.execPath, ['tests/reader_rotation_browser.mjs'], { stdio: 'inherit' });

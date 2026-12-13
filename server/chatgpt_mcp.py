@@ -71,7 +71,7 @@ def pdf_current(handoff_id: str = "", task_id: str = "", include_capture: bool =
             data["returned_image_index"] = image_index
         result = [json.dumps(data, ensure_ascii=False)]
         if include_capture:
-            result.extend(reader._collect_tray_images(images, frozen=True))
+            result.extend(reader._collect_tray_images(images))
     # Leave headroom for the 10 MiB tunnel envelope and base64 expansion.
     size = len(json.dumps(result[0]).encode()) + sum(4 * ((len(img.data) + 2) // 3) for img in result[1:])
     if size > 9 * 1024 * 1024:

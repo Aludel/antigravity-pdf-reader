@@ -9,7 +9,7 @@ import { on, emit } from './bus.js';
 import { M1State, setActiveTask, setAiConfig, tr } from './state.js';
 import { aiApi } from './api.js';
 import { copyChatPrompt } from './tray.js';
-import { currentChat, chatIsCurrent, confirmQuestionDelivery } from './question-delivery.js';
+import { currentChat, chatIsCurrent, confirmQuestionDelivery, sendQuestionToChat } from './question-delivery.js';
 import { renderMdMathInto } from './md-math.js';
 import { mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 
@@ -418,12 +418,14 @@ export async function startAiAnnotationTask(payload) {
     if (!chat) {
       void copyTaskInstructions(task, current).catch(err => toast(err.message));
     } else {
-      try {
-        await chat.send.call(chat.agent, taskInstructions(task), chat.id);
-        if (current()) toast(tr('Question sent. Waiting for the annotation.', '提问已发送，正在等待批注。'));
-      } catch {
-        toast(tr('Delivery unconfirmed. Check chat before copying instructions.', '未确认送达，请检查对话后再复制批注指令。'));
-      }
+      // The saved task, not the pending transport, controls whether another
+      // annotation can start. A cancelled task ignores a late acknowledgement.
+      void sendQuestionToChat(chat, taskInstructions(task)).then(delivered => {
+        if (!current() || M1State.activeTask?.id !== task.id || retiredTaskIds.has(task.id)) return;
+        toast(delivered
+          ? tr('Question sent. Waiting for the annotation.', '提问已发送，正在等待批注。')
+          : tr('Delivery unconfirmed. Check chat before copying instructions.', '未确认送达，请检查对话后再复制批注指令。'));
+      });
     }
     return true;
   } catch (err) {

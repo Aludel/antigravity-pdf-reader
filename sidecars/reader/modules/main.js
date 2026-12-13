@@ -5,12 +5,12 @@
  */
 
 import { emit } from './bus.js';
-import { M1State, setDoc, setPage, setLang, setTray, setActiveTasks, tr } from './state.js';
+import { M1State, setDoc, setPage, setLang, setActiveTasks, tr } from './state.js';
 import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.js';
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { pdfPageGroups } from './page-groups.js';
-import { initTray, refreshTray, addToTray, renderChatAction } from './tray.js';
+import { initTray, refreshTray, addToTray, renderChatAction, getTrayDraftState } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
 import {
@@ -58,10 +58,8 @@ function handlePollUpdate(payload, mirrorChanged = false) {
       onMdSigChanged(M1State.mdSig);
     }
   }
-  if (Array.isArray(payload.tray)) {
-    setTray(payload.tray, payload.traySig || M1State.traySig);
-  } else if (payload.traySig !== undefined && payload.traySig !== M1State.traySig && M1State.doc) {
-    refreshTray(M1State.doc.id);
+  if (M1State.doc?.fp && payload.trayFp === M1State.doc.fp && payload.traySig !== M1State.traySig) {
+    refreshTray(M1State.doc);
   }
   if (Array.isArray(payload.activeTasks)) {
     setActiveTasks(payload.activeTasks);
@@ -132,10 +130,10 @@ export function initM1() {
     },
     onPollUpdate: handlePollUpdate,
     getPollParams() {
-      return { traySig: M1State.traySig };
+      return { tray_fp: M1State.doc?.fp };
     },
     getStateParams() {
-      return { tray_prompt: M1State.trayPrompt };
+      return getTrayDraftState();
     },
   };
 }

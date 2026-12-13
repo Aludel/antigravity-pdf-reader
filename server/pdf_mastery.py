@@ -18,7 +18,7 @@ from pdf_db import PdfError
 
 ANSWER_LIMIT = 1200
 SOURCE_LIMIT = 300
-RUBRIC_VERSION = 2
+RUBRIC_VERSION = 3
 PENDING_SECONDS = 75
 AGENT_SECONDS = 15 * 60
 REVIEW_DELAY_SECONDS = 86400
@@ -76,6 +76,7 @@ def _canon(text: str) -> str:
 
 
 def _line(text: str) -> str:
+    # Flatten PDF line breaks without changing scientific notation or merging tokens.
     return " ".join(text.split())
 
 
@@ -192,21 +193,20 @@ def _evidence(conn, scope, node):
             WHERE doc_id=? AND fp=? AND version=? AND page=? AND status='text'""",
                            (scope[0], scope[1], pdf_index.VERSION, page)).fetchone()
         if row and row["text"]:
-            layers.append(_canon(row["text"]))
+            layers.append(_line(row["text"]))
         ocr = pdf_db.read_ocr_page_ro(conn, scope[0], page, scope[1])
         if ocr["cached"] and ocr["text"]:
-            layers.append(_canon(ocr["text"]))
+            layers.append(_line(ocr["text"]))
         return tuple(layers)
 
     out, seen = [], set()
     # A limit before verification can hide usable pins behind stale rows.
     for page, quote in chain(((node["page"], node["quote"]),), pins):
         quote = _line(quote)[:SOURCE_LIMIT]
-        norm = _canon(quote)
-        if not page or len(norm) < 12 or norm in seen or not _substantive_quote(quote):
+        if not page or len(_canon(quote)) < 12 or quote in seen or not _substantive_quote(quote):
             continue
-        if any(norm in layer for layer in page_texts(page)):
-            seen.add(norm)
+        if any(quote in layer for layer in page_texts(page)):
+            seen.add(quote)
             out.append({"id": "source_" + str(len(out) + 1), "page": page, "text": quote})
             if len(out) == 2:
                 break
@@ -353,6 +353,8 @@ def _evaluate(raw, answer, sources):
     if not isinstance(parsed, dict) or set(parsed) != set(CRITERIA):
         raise ValueError("invalid assessment rubric")
     source_by_id = {e["id"]: e for e in sources}
+    source_lines = {key: _line(entry["text"]) for key, entry in source_by_id.items()}
+    answer_line = _line(answer)
     output, answer_spans = {}, []
     for name in CRITERIA:
         verdict = parsed[name]
@@ -364,13 +366,15 @@ def _evaluate(raw, answer, sources):
             e = source_by_id.get(verdict.get("source_id")) if isinstance(verdict.get("source_id"), str) else None
             source_part = verdict.get("source_quote")
             answer_part = verdict.get("answer_quote")
-            if (not e or not isinstance(source_part, str) or not isinstance(answer_part, str)
-                    or len(_canon(source_part)) < 6 or len(_canon(answer_part)) < 6
-                    or _canon(source_part) not in _canon(e["text"]) or _canon(answer_part) not in _canon(answer)):
+            # Use the exact quotation for proof, not the fuzzy form used to detect copying.
+            source_excerpt = _line(source_part) if isinstance(source_part, str) else ""
+            answer_excerpt = _line(answer_part) if isinstance(answer_part, str) else ""
+            if (not e or len(_canon(source_excerpt)) < 6 or len(_canon(answer_excerpt)) < 6
+                    or source_excerpt not in source_lines[e["id"]] or answer_excerpt not in answer_line):
                 criterion["status"] = "unknown"
             else:
                 criterion["page"] = e["page"]
-                answer_spans.append(_canon(answer_part))
+                answer_spans.append(_canon(answer_excerpt))
         output[name] = criterion
     statuses = {item["status"] for item in output.values()}
     norm_answer = _canon(answer)
@@ -447,8 +451,11 @@ def _status(conn, doc, data, now):
                 and not _live_agent_attempt(conn, scope, row, cfg, context, now)):
             latest["status"] = "stale"
         if latest and latest["result"] and row["status"] == "done" and row["applied_at"] is None:
-            latest["can_apply"] = bool(cfg["enabled"] and row["context_hash"] == context["context"]
-                and row["generation"] == cfg["generation"] and latest["result"]["verdict"] == "strong"
+            current = (cfg["enabled"] and row["context_hash"] == context["context"]
+                       and row["generation"] == cfg["generation"])
+            if not current:
+                latest["status"] = "stale"
+            latest["can_apply"] = bool(current and latest["result"]["verdict"] == "strong"
                 and (node["stage"] == 0 or (prior and row["created_at"] - prior["applied_at"] >= REVIEW_DELAY_SECONDS
                      and prior["answer_hash"] != row["answer_hash"])))
         applied = conn.execute("""SELECT * FROM mastery_assessments

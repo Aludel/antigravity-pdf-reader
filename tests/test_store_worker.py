@@ -1,0 +1,117 @@
+"""A failed local store process must not crash the reader or replay an uncertain write."""
+
+import json
+import os
+import re
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.request
+from contextlib import suppress
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NODE = shutil.which("node")
+
+
+@unittest.skipUnless(NODE and os.name == "posix", "requires POSIX pipe behavior")
+class TestStoreWorker(unittest.TestCase):
+    def test_broken_pipe_fails_once_and_late_exit_does_not_poison_recovery(self):
+        import pymupdf
+
+        with tempfile.TemporaryDirectory(prefix="reader-store-worker-") as directory:
+            root = Path(directory)
+            book = root / "book.pdf"
+            with pymupdf.open() as pdf:
+                pdf.new_page().add_text_annot((100, 100), "local test note")
+                pdf.save(book)
+
+            fixture = root / "fault_worker.py"
+            fixture.write_text("""
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+run = Path(os.environ["PDF_READER_RUN_DIR"])
+first = run / "fixture-first"
+second = run / "fixture-restarted"
+old_exit = run / "fixture-old-exiting"
+
+def wait_for(file):
+    deadline = time.monotonic() + 7
+    while not file.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"missing fixture marker: {file.name}")
+        time.sleep(.01)
+
+if not first.exists():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    request = json.loads(sys.stdin.readline())
+    print(json.dumps({"id": request["id"], "ok": True, "result": {"docs": []}}), flush=True)
+    os.close(sys.stdin.fileno())
+    first.touch()
+    # Still alive when the replacement starts, as can happen during shutdown.
+    wait_for(second)
+    sys.stdout.write("{")
+    sys.stdout.flush()
+    old_exit.touch()
+    sys.exit(23)
+
+second.touch()
+wait_for(old_exit)
+# Let the gateway process the original worker's exit before completing this request.
+time.sleep(.15)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+""", encoding="utf-8")
+            launcher = root / "python-worker"
+            command = shlex.join([sys.executable, str(fixture)])
+            launcher.write_text(f'#!/bin/sh\nexec {command} "$@"\n', encoding="utf-8")
+            launcher.chmod(0o700)
+            run = root / "run"
+            env = {**os.environ, "PDF_READER_NOTES_DIR": str(root / "notes"), "PDF_READER_RUN_DIR": str(run),
+                   "PDF_READER_PYTHON": str(launcher), "PDF_READER_HOST": "standalone"}
+            with subprocess.Popen([NODE, ROOT / "sidecars/reader/main.mjs", "--standalone"], cwd=root, env=env,
+                                  start_new_session=True, stdout=subprocess.PIPE, text=True) as gateway:
+                try:
+                    self.assertTrue(select.select([gateway.stdout], [], [], 8)[0], "gateway did not start")
+                    stdout = gateway.stdout.readline()
+                    url = re.search(r"http://127\.0\.0\.1:\d+", stdout)[0]
+                    with urllib.request.urlopen(url + "/preload.js", timeout=3) as response:
+                        token = re.search(r"'x-pdf-reader-token': '([a-f0-9]+)'", response.read().decode())[1]
+
+                    def post(path, data):
+                        req = urllib.request.Request(url + path, data=json.dumps(data).encode(),
+                                                     headers={"x-pdf-reader-token": token, "Content-Type": "application/json"})
+                        with urllib.request.urlopen(req, timeout=6) as response:
+                            return json.load(response)
+
+                    self.assertTrue(post("/api/library", {})["ok"])
+                    marker = run / "fixture-first"
+                    deadline = time.monotonic() + 5
+                    while not marker.exists() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    self.assertTrue(marker.is_file(), "worker did not close its pipe")
+                    failed = post("/api/open", {"path": str(book)})
+                    self.assertFalse(failed["ok"], failed)
+                    self.assertIn("worker", failed["error"])
+                    self.assertFalse((run / "fixture-restarted").exists(), "the failed write must not be retried")
+                    self.assertIsNone(gateway.poll())
+                    self.assertEqual(post("/api/library", {})["docs"], [])
+                    self.assertTrue((run / "fixture-old-exiting").is_file())
+                    opened = post("/api/open", {"path": str(book)})
+                    notes = post("/api/doc/native-annots", {"doc": opened["doc"]["id"], "fp": opened["doc"]["fp"]})
+                    self.assertEqual([item["comment"] for item in notes["items"]], ["local test note"])
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(gateway.pid, signal.SIGKILL)
+                    gateway.wait(timeout=5)
