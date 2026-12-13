@@ -594,8 +594,9 @@ mcp_server.pdf_add_note(comment='### AI Explanation\\n\\n| Symbol | Meaning |\\n
     tf: new DOMMatrix(document.querySelector('.kg-viewport').style.transform).toJSON(),
   }));
   assert.equal(afterPan.scale, beforePan.scale, 'Wheel scroll & pinch must never change Knowledge Map zoom');
-  assert.equal(afterPan.tf.e, beforePan.tf.e - 48);
-  assert.equal(afterPan.tf.f, beforePan.tf.f - 32);
+  // Chromium rounds DOMMatrix translations to single precision.
+  assert.ok(Math.abs(afterPan.tf.e - beforePan.tf.e + 48) < 0.01, 'Pan left by 48 CSS pixels');
+  assert.ok(Math.abs(afterPan.tf.f - beforePan.tf.f + 32) < 0.01, 'Pan up by 32 CSS pixels');
   await page.locator('.kg-hud-btn').filter({ hasText: '+' }).click();
   const afterZoomIn = await page.innerText('.kg-hud-scale');
   assert.ok(parseFloat(afterZoomIn) > parseFloat(beforePan.scale), 'Bottom HUD + button must zoom in');
