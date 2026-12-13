@@ -1744,11 +1744,28 @@ function updateCounts() {
 
 let taskAnchor = null;
 
-function showTaskAnchor(task, label) {
-  if (taskAnchor && taskAnchor.id === task?.id && taskAnchor.label === label) return;
+function showTaskAnchor(task, label, brand = null) {
+  const brandId = brand?.id || 'generic';
+  const brandName = brand?.name || 'AI';
+  const stalled = Boolean(task?.stalled);
+  if (
+    taskAnchor
+    && taskAnchor.id === task?.id
+    && taskAnchor.label === label
+    && taskAnchor.brandId === brandId
+    && taskAnchor.stalled === stalled
+  ) return;
   const previous = taskAnchor?.page;
   taskAnchor = task?.doc_id === S.doc?.id && task?.anchor_page
-    ? { id: task.id, page: task.anchor_page, bbox: task.anchor_bbox, label, stalled: task.stalled }
+    ? {
+      id: task.id,
+      page: task.anchor_page,
+      bbox: task.anchor_bbox,
+      label,
+      stalled,
+      brandId,
+      brandName,
+    }
     : null;
   if (previous && previous !== taskAnchor?.page) renderPageHighlights(previous);
   if (taskAnchor) renderPageHighlights(taskAnchor.page);
@@ -1775,11 +1792,26 @@ function renderPageHighlights(n) {
   }
   const frag = document.createDocumentFragment();
   if (anchor) {
-    const [x, y, , height] = anchor.bbox || [0.04, 0.05, 0, 0];
-    const chip = el('div', 'pr-task-anchor');
-    chip.style.left = `clamp(4px, ${x * 100}%, max(4px, 100% - 228px))`;
-    chip.style.top = `min(${(y + height) * 100}%, 100% - 32px)`;
-    chip.append(el('span', anchor.stalled ? 'ai-status-dot' : 'ai-status-dot breathing'), el('span', '', anchor.label));
+    const [x, y, w = 0, height = 0] = anchor.bbox || [0.04, 0.05, 0, 0];
+    if (w > 0 && height > 0) {
+      const box = el('div', `pr-task-bbox${anchor.stalled ? ' is-stalled' : ''}`);
+      box.dataset.agent = anchor.brandId;
+      box.style.cssText = `left:${x * 100}%;top:${y * 100}%;width:${w * 100}%;height:${height * 100}%`;
+      frag.append(box);
+    }
+    const chip = el('div', `pr-task-anchor${anchor.stalled ? ' is-stalled' : ''}`);
+    chip.dataset.agent = anchor.brandId;
+    chip.style.left = `clamp(4px, ${x * 100}%, max(4px, 100% - 284px))`;
+    chip.style.top = `min(calc(${(y + height) * 100}% + 5px), calc(100% - 32px))`;
+    const beacon = window.__pdfReaderM1?.createAgentBeacon
+      ? window.__pdfReaderM1.createAgentBeacon(anchor.brandId, { breathing: !anchor.stalled, size: 17 })
+      : el('span', anchor.stalled ? 'ai-status-dot' : 'ai-status-dot breathing');
+    const textWrap = el('span', 'pr-task-text');
+    if (anchor.brandName && anchor.brandId !== 'generic') {
+      textWrap.append(el('span', 'pr-task-agent', anchor.brandName), el('span', 'pr-task-sep', '·'));
+    }
+    textWrap.append(el('span', 'pr-task-label', anchor.label));
+    chip.append(beacon, textWrap);
     frag.append(chip);
   }
   for (const it of natives) {

@@ -16,6 +16,7 @@ export const M1State = {
     provider: null,
     recipient: null,
     model: null,
+    hostAgent: null,
     maxImages: 8,
   },
   activeTask: null,
@@ -72,6 +73,7 @@ export function setAiConfig(cfg) {
     recipient: cfg.recipient || null,
     provider: cfg.provider || null,
     model: cfg.model || null,
+    hostAgent: cfg.hostAgent || null,
     maxImages: Number(cfg.maxImages) || 8,
   };
   emit('state:ai-config', M1State.aiConfig);

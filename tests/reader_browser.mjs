@@ -332,7 +332,9 @@ with pymupdf.open(sys.argv[1]) as doc:
   const manual = await page.inputValue('#prompt-copy-text');
   await page.keyboard.press('Escape');
   await page.waitForSelector('#prompt-copy', { state: 'hidden' });
-  await page.waitForSelector('.pr-task-anchor');
+  await page.waitForSelector('.pr-task-anchor .agent-beacon.breathing svg');
+  assert.ok(await page.locator('.pr-task-bbox').count() >= 1, 'Active AI task with bbox should show breathing target highlight');
+  assert.equal(await page.locator('#ai-status-dot.agent-beacon.breathing svg').count(), 1, 'Top status pill should render matching agent SVG beacon');
   const taskId = await page.evaluate(() => window.__pdfReaderM1.state.activeTask.id);
   assert.equal(await page.evaluate(() => window.__pdfReaderM1.state.activeTask.snapshot.tray_items.length), 1);
   await page.click('#tray-clear-selected');
