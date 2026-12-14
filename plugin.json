@@ -3,7 +3,7 @@
   "displayName": "PDF Reader",
   "description": "Local pdf.js reader with in-page Agent chat & 19-tool MCP server for Antigravity, Claude Desktop, and DeepSeek Harness: 1-step Option+drag area crop, per-PDF project memory, book page offset, dual-column clean read, BM25 search, native PDF annotations, macOS Vision OCR, and Markdown drafts for Typora.",
   "logo": "assets/logo.svg",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "author": {
     "name": "Aludel",
     "url": "https://github.com/Aludel"

@@ -1,10 +1,10 @@
 # PDF Reader 开发进度
 
-2026-12-13 更新。这里区分正式版、已经合入的工作、当前开发源码和未来设计。安装与贡献检查见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
+2026-12-14 更新。这里区分正式版、已经合入的工作、当前开发源码和未来设计。安装与贡献检查见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
 | 范围 | 状态 | 核验依据 |
 | --- | --- | --- |
-| 正式版 | [v2.0.0](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v2.0.0) | 单个挂载上下文，14 个 MCP 工具。稳定版安装包不包含下列开发功能 |
+| 发行版 | [v3.0.0](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v3.0.0) | 支持页内 Agent 会话、截图托盘、选区批注、单书知识星图和独立副本导出。通用 MCP 19 个工具，ChatGPT 私有连接器 3 个。 |
 | M1 阅读器 | [#8](https://github.com/Aludel/antigravity-pdf-reader/pull/8) 至 [#11](https://github.com/Aludel/antigravity-pdf-reader/pull/11) 已合入，后续修复至 [#18](https://github.com/Aludel/antigravity-pdf-reader/pull/18) | SQLite、截图托盘、MCP 任务、KaTeX、半屏笔记和手动合并。[M1 历史验收](M1-review.md) 中的模型直连已由[宿主 Agent 交接](question-flows.md)替代 |
 | M1 后续 | 开发源码 | 连接当前 Antigravity 会话、重试删除、修复相同发布版本的待同步提示、混合扫描页、数字公式。主线 CI 的历史成功不覆盖这些改动 |
 | 单书导出 | 已通过 #27 合入主线 | [七项导出选项](pdf-export.md)、原生批注、整书笔记与 Markdown 附件、可打印批注汇总、知识卡片和来源页链接。已通过独立 Chromium 和合成 PDF 读回测试，尚未在真实宿主中验收 |

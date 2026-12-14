@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+## v3.0.0 - 2026-12-14
+
+- Upgrade note: close the reader and MCP host and back up the entire notes directory first. This release migrates v2 data to SQLite; to roll back, run v2 on the pre-upgrade backup.
+
 - Open a collapsible chat over the PDF. Share a question and optionally a reviewed page excerpt with your host Agent. The full MCP server’s new `pdf_chat_reply` tool (not available on the private ChatGPT connector) can return a single answer without creating annotations or modifying the source PDF.
 
-- Added resumable AI graph generation with local evidence checks, cross-section review and reader confirmation. The fifteenth MCP tool, `pdf_graph_batch`, stages suggestions for a reader-authorized book token. Direct generation is optional.
+- Added resumable knowledge-map generation with local evidence checks, cross-section review and reader confirmation. The host Agent can use `pdf_graph_batch` to stage suggestions for a reader-authorized book token; the reader does not call a model API directly.
 - Export a PDF copy with selectable annotations and optional book notes as an appendix and embedded Markdown. Optional printable annotation summaries and knowledge cards link back to the source pages. Default destinations preserve earlier copies.
 - Added per-edition knowledge maps with study and review progress, user-confirmed candidates, weighted connections and page lookup. Added resumable local PDF indexing, candidate review, per-page OCR, neighbor exploration and multiple pinned sources. This upgrades the application schema to 3.3. Back up the complete notes directory before upgrading both reader and MCP server together.
-- Added SQLite migration, selectable multi-capture snapshots, host annotation tasks and opt-in direct annotations.
+- Added SQLite migration, selectable multi-capture snapshots and host Agent annotation tasks. The old direct model integration has been removed.
 - Added offline KaTeX, editable annotations and a resizable half-width page and book notes panel.
 - Preserve existing Markdown originals and offer per-book drafts for manual merging.
 - Read cached OCR on mixed pages, reconcile pending Markdown after interruption and protect repeated tray actions.
