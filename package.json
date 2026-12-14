@@ -3,10 +3,19 @@
   "mcpName": "io.github.Aludel/antigravity-pdf-reader",
   "version": "3.0.0",
   "description": "Multi-host local PDF Reader (in-page Agent chat) & 19-tool MCP server for Antigravity, Claude Desktop, and DeepSeek Harness (dsh)",
+  "icon": "./assets/logo.svg",
   "type": "module",
   "main": "./integrations/deepseek-harness/index.mjs",
   "exports": {
-    ".": "./integrations/deepseek-harness/index.mjs"
+    ".": "./integrations/deepseek-harness/index.mjs",
+    "./integrations/deepseek-harness/bundle.patch.yml": "./integrations/deepseek-harness/bundle.patch.yml",
+    "./locale/*.json": "./integrations/deepseek-harness/locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./integrations/deepseek-harness/bundle.patch.yml"
+    }
   },
   "bin": {
     "pdf-reader": "./bin/mcp-launcher.mjs",

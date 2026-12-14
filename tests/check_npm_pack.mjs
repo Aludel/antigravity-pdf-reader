@@ -22,6 +22,10 @@ for (const path of [
   '.agents/skills/pdf-init/references/rubric-examples.md',
   'skills/pdf-init/SKILL.md',
   'skills/pdf-init/references/rubric-examples.md',
+  'integrations/deepseek-harness/bundle.patch.yml',
+  'integrations/deepseek-harness/locale/en.json',
+  'integrations/deepseek-harness/locale/zh.json',
+  'assets/logo.svg',
   'bin/check-python.py', 'requirements.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
 ]) assert.ok(files.has(path), 'Missing npm asset: ' + path);
 assert.ok([...files].some(path => path.startsWith('sidecars/reader/vendor/katex/fonts/') && path.endsWith('.woff2')));

@@ -104,7 +104,7 @@
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | 右侧内嵌面板（`sidecar://pdf-reader/reader/`），底部预留 `96px` 安全区 | `plugin.json` + `mcp_config.json` + `skills/` + `rules/AGENTS.md` | `agy plugin install ...` 或 `bash bin/install.sh --target antigravity` |
 | **Claude Desktop** *(含 Claude Code)* | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 一键 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击 `pdf-reader-v3.0.0.mcpb` 或 `bash bin/install.sh --target claude-desktop` |
-| **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client` + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
+| **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | DSH 组合包（`package.json` 的 `dsh.bundle`）+ `@deepseek-ai/dsh-mcp-client` + 内置技能 | 在 DSH **插件**页粘贴仓库地址（或 `dsh plugin --profile web add https://github.com/Aludel/antigravity-pdf-reader`），或 `bash bin/install.sh --target deepseek-harness` |
 | **ChatGPT** | 本地阅读器，按勾选分享文字与截图 | 私有 OpenAI Secure MCP Tunnel（支持批注回写与建图复核） | [ChatGPT 连接指南](integrations/chatgpt/README.md) |
 
 > **从 v2 升级**
@@ -142,7 +142,7 @@ bash bin/install.sh --target deepseek-harness
 
 - **Google Antigravity**：支持 `agy plugin install https://github.com/Aludel/antigravity-pdf-reader`、`bash bin/install.sh --target antigravity`，或将发行包解压到 `~/.gemini/config/plugins/`。
 - **Claude Desktop**：可直接双击安装 `pdf-reader-v3.0.0.mcpb`（或在 **Settings → Extensions → Advanced settings → Install Extension…** 选择），或运行源码安装脚本 / 参考 [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json)。安装后对 Claude 说 *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* 即可拉起阅读器。
-- **DeepSeek Harness (`dsh`)**：运行 `bash bin/install.sh --target deepseek-harness` 自动安装技能（`~/.dsh/skills/` 与 `~/.agents/skills/`）、写入 `~/.dsh/cordis.patch.yml` 并生成 `~/.dsh/mcp.json`；手动配置特定 profile 可参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
+- **DeepSeek Harness (`dsh`)**：可在 DSH **插件**页直接粘贴 `https://github.com/Aludel/antigravity-pdf-reader` 安装组合包（或运行 `dsh plugin --profile web add https://github.com/Aludel/antigravity-pdf-reader`）。也可运行 `bash bin/install.sh --target deepseek-harness` 自动安装技能（`~/.dsh/skills/` 与 `~/.agents/skills/`）、写入 `~/.dsh/cordis.patch.yml` 并生成 `~/.dsh/mcp.json`（组合包与全局 `~/.dsh/cordis.patch.yml` 二选一启用，避免重复注册同一个 `pdf_reader_mcp` 名称）；手动配置特定 profile 可参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
 - **独立模式宿主图标（可选）**：设置环境变量 `PDF_READER_HOST_AGENT` 为 `claude`、`deepseek`、`openai`、`gemini` 或 `antigravity`，可在独立阅读器中显示对应宿主生成图标。
 
 ---
