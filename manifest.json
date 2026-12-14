@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "pdf-reader",
   "display_name": "PDF Reader",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Local pdf.js context canvas & 19-tool MCP server: 1-step area crop, book project memory, dual-column read, BM25 search, native annotations, macOS OCR, and Typora drafts.",
   "long_description": "Read local PDFs alongside Claude Desktop. Copy a reviewed question into Claude and receive its reply in a collapsible PDF chat pane, or collect selected text and crops in the native conversation. Includes 4-color text & area highlights, book page offset, jump history, link hover peek, Night Mode, dual-column clean extraction, BM25 + TOC section multi-doc search, native PDF annotation read & safe copy export, macOS Vision OCR, and Markdown drafts for manual review in Typora (~/Documents/PDF Notes/).",
   "author": {

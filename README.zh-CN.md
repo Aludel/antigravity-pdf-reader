@@ -23,7 +23,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="PDF Reader 演示动画：四色高亮、夜间模式、框选公式与 Typora 笔记合并">
+  <a href="docs/media/pdf-reader-demo-zh.mp4"><img src="docs/media/pdf-reader-preview-zh.webp" width="100%" alt="PDF Reader 中文实录：在选文旁提问、给知识星图连线"></a>
+</p>
+
+<p align="center">
+  <a href="docs/media/pdf-reader-demo-zh.mp4"><strong>观看完整版中文实录（MP4）</strong></a> · 《操作系统 · 动态分区》 · OpenAI GPT Agent 通过 MCP 真实调用
 </p>
 
 ---
@@ -32,7 +36,7 @@
 
 读到不懂的地方，可以在 PDF 上直接追问，也可以把解释保存在原文旁。两种方式都使用已有的宿主 Agent，不需要在阅读器里再配置一个模型。
 
-- **边读边问**：点击 PDF 右下角的「对话」，可以在小窗里连续追问。收起后不影响阅读，收到回答再展开。宿主原有的对话框和模型切换功能照常可用。
+- **边读边问**：选中文字后点「就地对话」，在原文旁的小窗里接着问；也可以点右下角「对话」从空白问题开始。宿主原有的对话框和模型切换功能照常可用。
 - **边界清晰的本地优先设计**：选文、框选截图和托盘收集在确认发送前完全留在本地，不会静默上传；所有高亮、批注和导图均存入本地笔记库，源 PDF 文件保持原样。
 - **面向长文与专业书籍的精读闭环**：双栏论文重排与页眉页脚去噪、印刷书页偏移映射、离线 KaTeX 数学公式渲染、macOS 原生 Vision 本地 OCR、按书隔离的知识导图与单书项目工作区，让阅读直接沉淀为可复用的知识。
 - **轻量易部署**：Node.js 端零第三方依赖（无需 `npm install`），Python 端由单一标准库 + PyMuPDF 存储内核统一驱动。
@@ -56,7 +60,7 @@
 2. **＋ 加入对话** —— 在收集栏中跨页收集文字与最多 **8 张区域截图**，统一输入问题、核对勾选数量与目标会话后，点击**发送到对话**或**复制提问指令**。
    - 即使只勾一项，回答也只留在对话里，不会额外生成页边批注，也不会在未发送的宿主输入框中插入缩略图。
    - 请勿转发指令：持有任务/交接引用且可访问 PDF Reader MCP 的会话最多在 24 小时内读取该次冻结快照；仅批注任务可以保存阅读器批注。
-   - **页内对话**（当前源码版）：选中文字后点「就地对话」，在选区旁提问，发送前可核对或移除选文。也可以从 PDF 右下角打开「对话」，默认只发送问题。需要引用本页时，点击「＋ 第 N 页文字」，核对最多 4,000 字的文字层节选。不会自动 OCR，也不附带整页截图、历史对话或笔记。
+   - **页内对话**：选中文字后点「就地对话」，在选区旁提问，发送前可核对或移除选文。也可以从 PDF 右下角打开「对话」，默认只发送问题。需要引用本页时，点击「＋ 第 N 页文字」，核对最多 4,000 字的文字层节选。不会自动 OCR，也不附带整页截图、历史对话或笔记。
    - 不限 Agent 品牌。请使用私有对话，并确保 MCP 服务连接的是当前阅读器的同一本地笔记库。宿主提供当前对话 ID 和 `sendMessage` 时可以直发；否则需要把指令粘贴到**同一个**已连接 MCP 的对话。拥有指令和 MCP 权限的人，可在 15 分钟内通过 `pdf_chat_reply` 回答一次。ChatGPT 私有连接器等不提供该工具的宿主只在聊天中显示回答，不会回传到页内对话框。请保持阅读器连接：连续 90 秒失联，回答权限即失效。「停止等待」不能撤回已发送的内容。
    - [对话框](docs/reader-conversation.md)仅在内存中保留最近 20 轮。刷新、切换 PDF 版本或切换已连接的宿主对话会清空此窗口记录，不删除宿主历史。收集栏多材料提问仍在宿主原生对话中回答。
 
@@ -99,12 +103,12 @@
 | 宿主平台 | 阅读器体验 | 集成方式 | 快速安装 |
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | 右侧内嵌面板（`sidecar://pdf-reader/reader/`），底部预留 `96px` 安全区 | `plugin.json` + `mcp_config.json` + `skills/` + `rules/AGENTS.md` | `agy plugin install ...` 或 `bash bin/install.sh --target antigravity` |
-| **Claude Desktop** *(含 Claude Code)* | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 一键 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击 `pdf-reader-v2.0.0.mcpb` 或 `bash bin/install.sh --target claude-desktop` |
+| **Claude Desktop** *(含 Claude Code)* | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | 一键 `.mcpb` 扩展包（`manifest.json`）+ `claude_desktop_config.json` + `~/.claude/skills` | 双击 `pdf-reader-v3.0.0.mcpb` 或 `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | 调用 `pdf_open` 自动拉起本地独立 `pdf.js` 阅读器（`http://127.0.0.1:18765`） | Cordis 插件入口（`package.json`）+ `@deepseek-ai/dsh-mcp-client` + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 | **ChatGPT** | 本地阅读器，按勾选分享文字与截图 | 私有 OpenAI Secure MCP Tunnel（支持批注回写与建图复核） | [ChatGPT 连接指南](integrations/chatgpt/README.md) |
 
-> **发行包与源码版说明**
-> [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest) 中的 **v2.0.0** 预打包发行件（`.mcpb` / `.zip`）包含 **14 个 MCP 工具**，尚未包含多图托盘、宿主批注任务、SQLite 存储、离线 KaTeX、分屏笔记与知识导图；本文档介绍的**当前源码版**通用服务器提供 **19 个 MCP 工具**，ChatGPT 私有连接器提供 **3 个**。请确保阅读器与 MCP 服务来自同一版本；跨 SQLite 数据结构版本（见 [`server/pdf_db.py`](server/pdf_db.py) 中 `TARGET_SCHEMA_VERSION`）切换前，请先关闭阅读器并备份 `~/Documents/PDF Notes`（含隐藏的 `.pdfnotes/` 目录）。
+> **从 v2 升级**
+> 从 [GitHub Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v3.0.0) 下载 **v3.0.0** 的 `.mcpb` 或 `.zip`。通用 MCP 服务提供 **19 个工具**，ChatGPT 私有连接器提供 **3 个**。升级前请关闭阅读器和 MCP 宿主，并备份整个 `~/Documents/PDF Notes`（包括 `.pdfnotes/`）。v3 会将笔记库迁移到 SQLite，请同步升级阅读器和 MCP 服务。若需回到 v2，请让 v2 使用升级前的备份，不要打开已迁移的笔记库。
 
 **升级独立阅读器：** 先保存旧标签页的编辑，完成或取消其中的任务。升级后请通过新版 Agent 重新打开 PDF，不要沿用收藏的本地地址。旧进程仍在运行时，新版可能使用另一个端口，不会终止旧进程或删除笔记。未接入宿主时可运行 `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'`；源码版将命令开头替换为 `python3 server/mcp_server.py`。
 
@@ -137,7 +141,7 @@ bash bin/install.sh --target deepseek-harness
 ### 各宿主补充说明
 
 - **Google Antigravity**：支持 `agy plugin install https://github.com/Aludel/antigravity-pdf-reader`、`bash bin/install.sh --target antigravity`，或将发行包解压到 `~/.gemini/config/plugins/`。
-- **Claude Desktop**：可直接双击安装 `pdf-reader-v2.0.0.mcpb`（或在 **Settings → Extensions → Advanced settings → Install Extension…** 选择），或运行源码安装脚本 / 参考 [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json)。安装后对 Claude 说 *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* 即可拉起阅读器。
+- **Claude Desktop**：可直接双击安装 `pdf-reader-v3.0.0.mcpb`（或在 **Settings → Extensions → Advanced settings → Install Extension…** 选择），或运行源码安装脚本 / 参考 [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json)。安装后对 Claude 说 *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader"* 即可拉起阅读器。
 - **DeepSeek Harness (`dsh`)**：运行 `bash bin/install.sh --target deepseek-harness` 自动安装技能（`~/.dsh/skills/` 与 `~/.agents/skills/`）、写入 `~/.dsh/cordis.patch.yml` 并生成 `~/.dsh/mcp.json`；手动配置特定 profile 可参考 [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml)。
 - **独立模式宿主图标（可选）**：设置环境变量 `PDF_READER_HOST_AGENT` 为 `claude`、`deepseek`、`openai`、`gemini` 或 `antigravity`，可在独立阅读器中显示对应宿主生成图标。
 

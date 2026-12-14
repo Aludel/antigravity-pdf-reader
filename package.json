@@ -1,7 +1,7 @@
 {
   "name": "@aludel/pdf-reader",
   "mcpName": "io.github.Aludel/antigravity-pdf-reader",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Multi-host local PDF Reader (in-page Agent chat) & 19-tool MCP server for Antigravity, Claude Desktop, and DeepSeek Harness (dsh)",
   "type": "module",
   "main": "./integrations/deepseek-harness/index.mjs",

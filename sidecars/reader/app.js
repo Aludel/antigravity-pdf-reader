@@ -411,7 +411,7 @@ const READER_DEFAULTS = {
 const S = {
   cid: currentConversation(),
   ...READER_DEFAULTS,
-  version: '2.0.0',
+  version: '3.0.0',
   channel: '',
   doc: null,
   pdf: null,
@@ -854,7 +854,7 @@ function applyI18n() {
   if ($('mi-project')) $('mi-project').textContent = S.lang === 'zh' ? '打开书本项目目录' : 'Open Book Project Folder';
   $('mi-reveal').textContent = t.showFinder;
   $('mi-external').textContent = t.openExternal;
-  $('mi-update').textContent = t.checkUpdates(S.version || '2.0.0');
+  $('mi-update').textContent = t.checkUpdates(S.version || '3.0.0');
   $('upd-copy').textContent = t.copyCmd;
   $('upd-open').textContent = t.openRelease;
   $('upd-close').textContent = t.close;
@@ -1991,7 +1991,7 @@ async function loadLibrary() {
   if (r.channel) S.channel = String(r.channel);
   $('btn-export').textContent = S.typora ? T().openTypora : T().openMd;
   $('mi-export').textContent = S.typora ? T().openTypora : T().openMd;
-  $('mi-update').textContent = T().checkUpdates(S.version || '2.0.0');
+  $('mi-update').textContent = T().checkUpdates(S.version || '3.0.0');
 }
 
 let nativeAnnotsRequest = null;
@@ -4604,7 +4604,7 @@ async function checkForUpdates() {
   } catch (err) {
     showUpdateModal({
       ok: false,
-      currentVersion: S.version || '2.0.0',
+      currentVersion: S.version || '3.0.0',
       releaseUrl: 'https://github.com/Aludel/antigravity-pdf-reader/releases',
       error: err?.message || 'Network error',
     });
@@ -4613,7 +4613,7 @@ async function checkForUpdates() {
   if (!data || !data.ok) {
     showUpdateModal({
       ok: false,
-      currentVersion: data?.currentVersion || S.version || '2.0.0',
+      currentVersion: data?.currentVersion || S.version || '3.0.0',
       releaseUrl: data?.releaseUrl || 'https://github.com/Aludel/antigravity-pdf-reader/releases',
       error: data?.error || 'Request failed',
     });
@@ -4624,7 +4624,7 @@ async function checkForUpdates() {
     $('mi-update').textContent = T().checkUpdates(S.version);
   }
   if (!data.hasUpdate) {
-    toast(T().upToDate(data.currentVersion || S.version || '2.0.0'), 3000);
+    toast(T().upToDate(data.currentVersion || S.version || '3.0.0'), 3000);
     return;
   }
   showUpdateModal(data);

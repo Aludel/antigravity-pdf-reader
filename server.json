@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Aludel/antigravity-pdf-reader",
-  "title": "PDF Reader — Context Canvas, Area Crop, BM25 Search & Typora Sync",
-  "description": "Local pdf.js reader & 14-tool MCP: 1-step area crop, dual-column read, BM25, OCR & Typora sync.",
-  "version": "2.0.0",
+  "title": "PDF Reader — In-Page Agent Chat, PDF Annotations & Knowledge Maps",
+  "description": "Local PDF reader with Agent chat, annotations, knowledge maps, and 19 full MCP tools.",
+  "version": "3.0.0",
   "websiteUrl": "https://github.com/Aludel/antigravity-pdf-reader",
   "icons": [
     {
@@ -20,9 +20,9 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v2.0.0/pdf-reader-v2.0.0.mcpb",
-      "version": "2.0.0",
-      "fileSha256": "4c6b23e7ad65f7ad62fd49e9e114f061945dd6e7fd65c18afb2dfc47fa02c231",
+      "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v3.0.0/pdf-reader-v3.0.0.mcpb",
+      "version": "3.0.0",
+      "fileSha256": "ff4e9a7c6c1ea69631e26d1398a8fda734c5fa1dbc73d978a055a0d283d5838f",
       "transport": {
         "type": "stdio"
       },

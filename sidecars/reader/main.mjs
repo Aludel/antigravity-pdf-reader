@@ -678,7 +678,7 @@ function detectAppVersion() {
       if (v) return v.replace(/^v/i, '');
     } catch {}
   }
-  return '2.0.0';
+  return '3.0.0';
 }
 
 function detectInstallChannel() {

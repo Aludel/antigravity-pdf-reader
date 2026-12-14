@@ -23,7 +23,11 @@
 </p>
 
 <p align="center">
-  <img src="assets/demo.svg" width="100%" alt="PDF Reader interactive workflow demo: Highlight, Night Mode, Area Crop, and Typora Markdown drafts">
+  <a href="docs/media/pdf-reader-demo-en.mp4"><img src="docs/media/pdf-reader-preview-en.webp" width="100%" alt="Live PDF Reader demo: ask beside selected text and connect knowledge cards in the star map"></a>
+</p>
+
+<p align="center">
+  <a href="docs/media/pdf-reader-demo-en.mp4"><strong>Watch the full English demo (MP4)</strong></a> · <em>Waves in Motion</em> (the Doppler effect) · Real OpenAI GPT Agent using PDF Reader over MCP
 </p>
 
 ---
@@ -32,7 +36,7 @@
 
 Read the PDF and ask your existing Agent without configuring another model. Choose whether an answer belongs in the conversation or beside the source passage.
 
-- **Chat where you read**: Open the compact **Chat** pane over the PDF, collapse it while reading, and reopen it for replies. Your host’s native chat and model controls remain available.
+- **Chat where you read**: Select a passage and choose **Chat here** to open a compact pane beside it. Collapse it while reading and reopen it for replies. Your host’s native chat and model controls remain available.
 - **Explicit, Auditable Context Sharing**: Selecting text or collecting crops in the tray stays strictly local until you confirm sending. Nothing is silently streamed to a model, and your original PDF file is never modified.
 - **Built for Long-Form Technical & Academic Study**: Dual-column reordering, header/footer denoising, printed book page offsets, offline KaTeX math rendering, local macOS Vision OCR, per-book knowledge maps, and persistent book project workspaces turn reading into durable knowledge.
 - **Local-First & Zero npm Dependencies**: Runs on built-in Node.js APIs plus a single Python standard-library + PyMuPDF storage kernel (`server/pdf_store.py`).
@@ -56,7 +60,7 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
 2. **Add to Chat (`+ Add to chat`)** — Collect text snippets and up to **8 crops across multiple pages** in the capture tray, write one question, review the item count and destination, and **Send to chat** (or **Copy question**).
    - Answers stay in the chat thread—even for a single item—without creating side notes or injecting image thumbnails into an unsent composer.
    - Keep task/handoff references private: anyone with the reference and PDF Reader MCP access can retrieve the frozen snapshot for up to 24 hours. Only an annotation task can save a reader annotation.
-   - **Chat over the PDF** (current source): select text and choose **Chat here** to ask beside the passage, or open **Chat** in the lower-right corner for a question without an excerpt. Review or remove the attached selection before sending. Optionally add the current page’s text layer (up to 4,000 characters) and review the exact excerpt first. No automatic OCR, page image, previous transcript, or note is attached.
+   - **Chat over the PDF**: select text and choose **Chat here** to ask beside the passage, or open **Chat** in the lower-right corner for a question without an excerpt. Review or remove the attached selection before sending. Optionally add the current page’s text layer (up to 4,000 characters) and review the exact excerpt first. No automatic OCR, page image, previous transcript, or note is attached.
    - Any Agent with the reply tool can participate. Use a private conversation whose MCP server shares this reader’s local notes library. A host with an active conversation ID and `sendMessage` supports direct handoff; otherwise, copy the instruction into the **same** MCP-connected conversation. Anyone with the instruction and MCP access can submit one answer within 15 minutes via `pdf_chat_reply`. With the private ChatGPT connector or any host without this tool, read the answer in the host chat, not the PDF pane. Keep the reader open: 90 seconds without a live connection closes the reply window. **Stop waiting** cannot recall a sent message.
    - The [pane](docs/reader-conversation.md) shows the most recent 20 turns in memory only. Reloading or switching PDF edition or connected conversation clears this local view, not the host’s own chat. The tray still sends collected materials to the native chat.
 
@@ -99,12 +103,12 @@ Opening or importing any PDF automatically provisions a dedicated workspace at `
 | Host | Reader Experience | Integration | Quick Install |
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) with 96px bottom safe area | `plugin.json` + `mcp_config.json` + `skills/` + `rules/AGENTS.md` | `agy plugin install ...` or `bash bin/install.sh --target antigravity` |
-| **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v2.0.0.mcpb` or `bash bin/install.sh --target claude-desktop` |
+| **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v3.0.0.mcpb` or `bash bin/install.sh --target claude-desktop` |
 | **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | Cordis plugin (`package.json`) + `@deepseek-ai/dsh-mcp-client` + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
 | **ChatGPT** | Local reader sharing explicitly confirmed text and crops | Private OpenAI Secure MCP Tunnel (annotation writeback & graph review) | [ChatGPT Setup Guide](integrations/chatgpt/README.md) |
 
-> **Release vs. Source Version**
-> Prebuilt **v2.0.0** packages (`.mcpb` / `.zip` on [Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/latest)) include **14 MCP tools** and predate the multi-capture tray, host annotation tasks, SQLite store, offline KaTeX, split notes, and knowledge map. The **current source** documented here provides **19 MCP tools** in the full server and **3** in the private ChatGPT connector. Install the reader and MCP server from the same revision, and back up `~/Documents/PDF Notes` (including `.pdfnotes/`) before switching builds across SQLite schema versions (`TARGET_SCHEMA_VERSION` in [`server/pdf_db.py`](server/pdf_db.py)).
+> **Upgrading from v2**
+> Install the **v3.0.0** `.mcpb` or `.zip` from [GitHub Releases](https://github.com/Aludel/antigravity-pdf-reader/releases/tag/v3.0.0). The full MCP server has **19 tools**; the private ChatGPT connector has **3**. Before upgrading, close the reader and MCP host and back up the entire `~/Documents/PDF Notes` folder (including `.pdfnotes/`). v3 migrates the library to SQLite; install the reader and MCP server together. To return to v2, use your pre-upgrade backup with v2 instead of opening the migrated library.
 
 **Upgrading the standalone reader:** Save edits and finish or cancel tasks in old browser tabs before updating. Reopen the PDF through your updated agent rather than reusing a bookmarked localhost URL. A compatible reader may use a new port while an older one is still running; the update does not terminate that process or delete notes. Without a connected host, run `antigravity-pdf-reader --call pdf_open --args '{"path":"/absolute/path/book.pdf"}'` (use `python3 server/mcp_server.py` in a source checkout).
 
@@ -137,7 +141,7 @@ bash bin/install.sh --target deepseek-harness
 ### Host-Specific Notes
 
 - **Google Antigravity**: Install via `agy plugin install https://github.com/Aludel/antigravity-pdf-reader`, run `bash bin/install.sh --target antigravity`, or unzip a release archive into `~/.gemini/config/plugins/`.
-- **Claude Desktop**: Double-click `pdf-reader-v2.0.0.mcpb` (or install via **Settings → Extensions → Advanced settings → Install Extension…**), or use the source installer / [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json). Then ask Claude: *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader."*
+- **Claude Desktop**: Double-click `pdf-reader-v3.0.0.mcpb` (or install via **Settings → Extensions → Advanced settings → Install Extension…**), or use the source installer / [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json). Then ask Claude: *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader."*
 - **DeepSeek Harness (`dsh`)**: `bash bin/install.sh --target deepseek-harness` installs skills (`~/.dsh/skills/` & `~/.agents/skills/`), registers `pdf_reader_mcp` in `~/.dsh/cordis.patch.yml`, and writes `~/.dsh/mcp.json`. Manual profile template: [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml).
 - **Standalone Agent Icon (Optional)**: Set `PDF_READER_HOST_AGENT` to `claude`, `deepseek`, `openai`, `gemini`, or `antigravity` to match your standalone chat host.
 
