@@ -1,0 +1,6 @@
+# DeepSeek Harness (`dsh`) plugin bundle patch for `@aludel/pdf-reader`.
+# Loaded automatically when this package is installed via DSH Plugin Manager
+# or `dsh plugin --profile <name> add https://github.com/Aludel/antigravity-pdf-reader`.
+- insert:
+    - id: pdf-reader
+      name: '@aludel/pdf-reader'

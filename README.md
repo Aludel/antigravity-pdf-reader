@@ -104,7 +104,7 @@ Opening or importing any PDF automatically provisions a dedicated workspace at `
 | :--- | :--- | :--- | :--- |
 | **Google Antigravity** | Docked right-hand sidecar pane (`sidecar://pdf-reader/reader/`) with 96px bottom safe area | `plugin.json` + `mcp_config.json` + `skills/` + `rules/AGENTS.md` | `agy plugin install ...` or `bash bin/install.sh --target antigravity` |
 | **Claude Desktop** *(+ Claude Code)* | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | One-click `.mcpb` (`manifest.json`) + `claude_desktop_config.json` + `~/.claude/skills` | Double-click `pdf-reader-v3.0.0.mcpb` or `bash bin/install.sh --target claude-desktop` |
-| **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | Cordis plugin (`package.json`) + `@deepseek-ai/dsh-mcp-client` + `.agents/skills` | `bash bin/install.sh --target deepseek-harness` |
+| **DeepSeek Harness (`dsh`)** | Local standalone `pdf.js` web reader (`http://127.0.0.1:18765`, auto-launched on `pdf_open`) | DSH plugin bundle (`dsh.bundle` in `package.json`) + `@deepseek-ai/dsh-mcp-client` + bundled skills | Paste repo URL in DSH **Plugins** (`dsh plugin --profile web add https://github.com/Aludel/antigravity-pdf-reader`) or `bash bin/install.sh --target deepseek-harness` |
 | **ChatGPT** | Local reader sharing explicitly confirmed text and crops | Private OpenAI Secure MCP Tunnel (annotation writeback & graph review) | [ChatGPT Setup Guide](integrations/chatgpt/README.md) |
 
 > **Upgrading from v2**
@@ -142,7 +142,7 @@ bash bin/install.sh --target deepseek-harness
 
 - **Google Antigravity**: Install via `agy plugin install https://github.com/Aludel/antigravity-pdf-reader`, run `bash bin/install.sh --target antigravity`, or unzip a release archive into `~/.gemini/config/plugins/`.
 - **Claude Desktop**: Double-click `pdf-reader-v3.0.0.mcpb` (or install via **Settings → Extensions → Advanced settings → Install Extension…**), or use the source installer / [`integrations/claude-desktop/claude_desktop_config.example.json`](integrations/claude-desktop/claude_desktop_config.example.json). Then ask Claude: *"Open `~/Downloads/paper.pdf` on page 4 with PDF Reader."*
-- **DeepSeek Harness (`dsh`)**: `bash bin/install.sh --target deepseek-harness` installs skills (`~/.dsh/skills/` & `~/.agents/skills/`), registers `pdf_reader_mcp` in `~/.dsh/cordis.patch.yml`, and writes `~/.dsh/mcp.json`. Manual profile template: [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml).
+- **DeepSeek Harness (`dsh`)**: Install directly as a DSH plugin bundle from **Plugins → Add** using `https://github.com/Aludel/antigravity-pdf-reader` (or `dsh plugin --profile web add https://github.com/Aludel/antigravity-pdf-reader`). Alternatively, `bash bin/install.sh --target deepseek-harness` installs skills (`~/.dsh/skills/` & `~/.agents/skills/`), registers `pdf_reader_mcp` in `~/.dsh/cordis.patch.yml`, and writes `~/.dsh/mcp.json` (use either the bundle or the global `~/.dsh/cordis.patch.yml` entry, not both at once, to avoid duplicate `pdf_reader_mcp` server names). Manual profile template: [`integrations/deepseek-harness/cordis.patch.yml`](integrations/deepseek-harness/cordis.patch.yml).
 - **Standalone Agent Icon (Optional)**: Set `PDF_READER_HOST_AGENT` to `claude`, `deepseek`, `openai`, `gemini`, or `antigravity` to match your standalone chat host.
 
 ---

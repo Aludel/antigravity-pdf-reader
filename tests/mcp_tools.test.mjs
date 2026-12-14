@@ -312,8 +312,52 @@ test('DeepSeek Harness Cordis plugin entry registers pdf-reader skill cleanly', 
   );
   assert.equal(registered.length, 2);
   assert.deepEqual(registered.map((s) => s.name), ['pdf-reader', 'pdf-init']);
+  assert.deepEqual(registered.map((s) => s.source), ['bundled', 'bundled']);
+  assert.equal(registered[0].resourceBase?.kind, 'directory');
   assert.match(registered[0].content, /pdf_search/);
   assert.match(registered[1].content, /pdf_graph_batch/);
+
+  // Verify Cordis `ctx.inject()` path used by DeepSeek Harness runtime
+  const injectedDeps = [];
+  const injectedSkills = [];
+  mod.apply({
+    inject(deps, cb) {
+      injectedDeps.push(deps);
+      if (deps.includes('skills')) {
+        cb({
+          skills: {
+            register(skill) {
+              injectedSkills.push(skill);
+            },
+          },
+        });
+      }
+    },
+  });
+  assert.deepEqual(injectedDeps, [['skills'], ['tools']]);
+  assert.deepEqual(injectedSkills.map((s) => s.name), ['pdf-reader', 'pdf-init']);
+});
+
+test('package.json declares a valid DeepSeek Harness plugin bundle', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8'));
+  const patchRel = pkg.dsh?.bundle?.patch;
+  assert.equal(typeof patchRel, 'string');
+  const patchPath = join(ROOT, patchRel);
+  assert.ok(existsSync(patchPath), `missing dsh.bundle.patch file: ${patchRel}`);
+  const patchYaml = readFileSync(patchPath, 'utf-8');
+  assert.match(patchYaml, /id:\s*pdf-reader\b/);
+  assert.match(patchYaml, new RegExp(`name:\\s*['"]?${pkg.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"]?`));
+  assert.equal(pkg.exports['./package.json'], './package.json');
+  assert.equal(pkg.exports['./locale/*.json'], './integrations/deepseek-harness/locale/*.json');
+  assert.equal(pkg.exports[patchRel], patchRel);
+  assert.ok(existsSync(join(ROOT, pkg.icon)), `missing bundle icon: ${pkg.icon}`);
+  for (const lang of ['en', 'zh']) {
+    const locale = JSON.parse(
+      readFileSync(join(ROOT, 'integrations', 'deepseek-harness', 'locale', `${lang}.json`), 'utf-8'),
+    );
+    assert.ok(locale.meta?.title && locale.meta?.description, `missing meta in locale/${lang}.json`);
+    assert.ok(existsSync(join(ROOT, locale.meta.detail)), `missing detail doc: ${locale.meta.detail}`);
+  }
 });
 
 test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test', () => {

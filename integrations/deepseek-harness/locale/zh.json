@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PDF Reader 阅读器",
+    "description": "本地 pdf.js 阅读器与 19 工具 MCP 服务端，支持页内对话、框选公式、macOS 本地 OCR、知识导图与 Typora 笔记合并。",
+    "detail": "README.zh-CN.md"
+  }
+}

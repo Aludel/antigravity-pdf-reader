@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "PDF Reader",
+    "description": "Local pdf.js reader with in-page Agent chat, 19-tool MCP server, macOS Vision OCR, knowledge map, and Typora Markdown drafts.",
+    "detail": "README.md"
+  }
+}
