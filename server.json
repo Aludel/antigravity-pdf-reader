@@ -22,7 +22,7 @@
       "registryType": "mcpb",
       "identifier": "https://github.com/Aludel/antigravity-pdf-reader/releases/download/v3.0.0/pdf-reader-v3.0.0.mcpb",
       "version": "3.0.0",
-      "fileSha256": "ff4e9a7c6c1ea69631e26d1398a8fda734c5fa1dbc73d978a055a0d283d5838f",
+      "fileSha256": "78bcb1d802bd7bd9926d97992de1d828d02e08fadaa0f3d944129fcceda5c693",
       "transport": {
         "type": "stdio"
       },
