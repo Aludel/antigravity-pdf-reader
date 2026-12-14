@@ -23,11 +23,11 @@
 </p>
 
 <p align="center">
-  <a href="docs/media/pdf-reader-demo-zh.mp4"><img src="docs/media/pdf-reader-preview-zh.webp" width="100%" alt="PDF Reader 中文实录：在选文旁提问、给知识星图连线"></a>
+  <a href="docs/media/pdf-reader-demo-en.mp4"><img src="docs/media/pdf-reader-preview-en.webp" width="100%" alt="PDF Reader 英文实录：在选文旁提问、给知识星图连线"></a>
 </p>
 
 <p align="center">
-  <a href="docs/media/pdf-reader-demo-zh.mp4"><strong>观看完整版中文实录（MP4）</strong></a> · 《操作系统 · 动态分区》 · OpenAI GPT Agent 通过 MCP 真实调用
+  <a href="docs/media/pdf-reader-demo-en.mp4"><strong>观看完整版英文实录（MP4）</strong></a> · 《Waves in Motion》（多普勒效应） · OpenAI GPT Agent 通过 MCP 真实调用
 </p>
 
 ---
