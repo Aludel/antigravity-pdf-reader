@@ -157,7 +157,9 @@ function render() {
   $('clear').setAttribute('aria-label', tr('Clear view', '清空此窗口'));
   $('clear').title = tr('Only clears this view, not the host chat', '仅清空此窗口，不删除宿主中的聊天记录');
   $('clear').hidden = !hasHistory || busy || selectionDraft;
-  $('empty').hidden = hasHistory;
+  $('empty').hidden = hasHistory || selectionDraft;
+  if ($('empty').hidden) $('question').removeAttribute('aria-describedby');
+  else $('question').setAttribute('aria-describedby', 'reader-chat-help');
   $('welcome').textContent = tr('Ask while you read', '边读边问');
   $('help').textContent = scope?.chat
     ? tr('Only your question is sent unless you add page text. Replies here won’t create notes.',

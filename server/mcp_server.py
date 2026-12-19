@@ -163,7 +163,7 @@ def check_rate_limit() -> None:
 
 def _is_antigravity_host() -> bool:
     host = os.environ.get("PDF_READER_HOST", "").strip().lower()
-    if host in ("claude", "claude-desktop", "deepseek", "deepseek-harness", "dsh", "standalone", "openai", "chatgpt", "codex", "gemini"):
+    if host in ("claude", "claude-desktop", "deepseek", "deepseek-harness", "dsh", "standalone", "openai", "gpt", "chatgpt", "codex", "gemini"):
         return False
     if host == "antigravity":
         return True
@@ -179,6 +179,7 @@ def _is_antigravity_host() -> bool:
             "DSH_SESSION",
             "DEEPSEEK_HARNESS",
             "CORDIS_SESSION",
+            "CODEX_THREAD_ID",
             "CODEX_CI",
             "OPENAI_CODEX",
             "CHATGPT_MCP",

@@ -16,7 +16,7 @@ export const AGENT_BRANDS = {
   claude: { id: 'claude', name: 'Claude', color: '#d97757' },
   antigravity: { id: 'antigravity', name: 'Antigravity', color: '#3186ff' },
   gemini: { id: 'gemini', name: 'Gemini', color: '#3186ff' },
-  openai: { id: 'openai', name: 'ChatGPT', color: '#10a37f' },
+  openai: { id: 'openai', name: 'OpenAI', color: '#10a37f' },
   deepseek: { id: 'deepseek', name: 'DeepSeek', color: '#4d6bfe' },
   generic: { id: 'generic', name: 'AI', color: '' },
 };

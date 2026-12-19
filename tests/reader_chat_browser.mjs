@@ -213,6 +213,7 @@ asyncio.run(run())
     await anchored.emulateMedia({ colorScheme: ['antigravity', 'chatgpt', 'codex'].includes(host) ? 'dark' : 'light' });
     const mark = anchored.locator('#reader-chat-light svg.ab-svg-' + icon);
     await mark.waitFor();
+    if (icon === 'openai') assert.equal(await anchored.locator('#reader-chat-light').getAttribute('title'), 'OpenAI');
     assert.equal(await anchored.locator('#reader-chat-open svg.ab-svg-' + icon).count(), 1);
     assert.ok(await mark.evaluate(svg => svg.getBBox().width > 12 && svg.getBBox().height > 12));
     if (process.env.PDF_READER_CHAT_SHOTS) await pinned.screenshot({ path: join(process.env.PDF_READER_CHAT_SHOTS, host + '.png') });
@@ -322,6 +323,8 @@ asyncio.run(run())
   await page.locator('#reader-chat-open').click();
   await page.locator('#reader-chat').waitFor();
   await checkFit(page);
+  assert.equal(await q.getAttribute('aria-describedby'), 'reader-chat-help');
+  assert.equal(await page.locator('#reader-chat-help').evaluate(el => !!el.getClientRects().length), true);
   await q.fill('Explain the learning rate.');
   await q.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
   await q.dispatchEvent('keydown', { key: 'Enter', repeat: true });
