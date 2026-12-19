@@ -593,43 +593,51 @@ function readReaderPref(key, legacy = {}) {
 }
 
 const preferenceWrites = new Map();
+let lastPreferenceRevision = 0;
 async function loadPrefs() {
   const legacy = legacyReaderPrefs();
-  const initial = {};
+  const seed = {}, initial = {};
   for (const key of Object.keys(READER_DEFAULTS)) {
     S[key] = readReaderPref(key, legacy);
     initial[key] = readLocalJson(READER_PREF_PREFIX + key);
-  }
-  // Standalone ports and embedded storage partitions can change between launches.
-  let timer;
-  try {
-    const { preferences } = await Promise.race([
-      api('/api/preferences', {}),
-      new Promise(resolve => { timer = setTimeout(() => resolve({}), 2000); }),
-    ]);
-    for (const key of Object.keys(READER_DEFAULTS)) {
-      if (!validReaderPref(key, preferences?.[key]) || preferenceWrites.has(key)) continue;
-      // A peer may have saved a newer setting while this snapshot was in flight.
-      const latest = readLocalJson(READER_PREF_PREFIX + key);
-      if (latest !== initial[key] && validReaderPref(key, latest)) {
-        S[key] = latest;
-        continue;
-      }
-      S[key] = preferences[key];
-      writeLocalJson(READER_PREF_PREFIX + key, S[key]);
+    if (validReaderPref(key, initial[key]) || validReaderPref(key, readLocalJson(READER_PREF_IMPORT + key))) {
+      seed[key] = S[key];
     }
-  } catch { /* An older gateway can still use the browser preferences. */ }
-  finally { clearTimeout(timer); }
+  }
+  let booting = true, timer;
+  const restore = api('/api/preferences', { seed }).then(({ preferences }) => {
+    for (const key of Object.keys(READER_DEFAULTS)) {
+      const value = preferences?.[key];
+      if (!validReaderPref(key, value) || preferenceWrites.has(key)) continue;
+      const latest = readLocalJson(READER_PREF_PREFIX + key);
+      if (latest !== initial[key]) continue;
+      if (booting || key === 'defaultZoom') S[key] = value;
+      else if (key === 'color') setColor(value);
+      else applyReaderSetting(key, value);
+      writeLocalJson(READER_PREF_PREFIX + key, value);
+    }
+  }).catch(() => {}); // Older gateways still work with the browser cache.
+  await Promise.race([restore, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+  clearTimeout(timer);
+  booting = false; // A slow response can still update the UI without blocking PDF open.
   S.zoomMode = S.defaultZoom;
 }
 
-function saveReaderPref(key, value) {
-  const local = writeLocalJson(READER_PREF_PREFIX + key, value);
-  const previous = preferenceWrites.get(key) || Promise.resolve();
-  const write = previous.then(() => api('/api/preferences', { key, value }, { keepalive: true }))
-    .catch(() => toast(S.lang === 'zh' ? '设置未能保存到笔记库' : 'Could not save settings to the notes library.'));
+async function saveReaderPref(key, value) {
+  writeLocalJson(READER_PREF_PREFIX + key, value);
+  // Capture the user action time before transport. A stalled request cannot queue
+  // subsequent actions behind it, even when the host cannot abort a request.
+  const revision = Math.max(lastPreferenceRevision + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
+  lastPreferenceRevision = revision;
+  let timer;
+  const write = Promise.race([
+    api('/api/preferences', { key, value, revision }, { keepalive: true }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timeout')), 5000); }),
+  ]).catch(() => {
+    if (preferenceWrites.get(key) === write) toast(S.lang === 'zh' ? '设置未能保存到笔记库' : 'Could not save settings to the notes library.');
+  }).finally(() => clearTimeout(timer));
   preferenceWrites.set(key, write);
-  return local;
+  await write;
 }
 
 function validDocZoom(value) {
@@ -3721,6 +3729,21 @@ $('btn-settings').addEventListener('click', () => {
   syncReaderSettings();
   readerSettings.showModal();
   $('settings-title').focus({ preventScroll: true });
+});
+
+readerSettings.querySelector('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const done = $('settings-done');
+  if (done.disabled) return;
+  done.disabled = true;
+  readerSettings.querySelector('.reader-settings-content').inert = true;
+  try {
+    await Promise.all(preferenceWrites.values());
+    if (readerSettings.open) readerSettings.close('done');
+  } finally {
+    readerSettings.querySelector('.reader-settings-content').inert = false;
+    done.disabled = false;
+  }
 });
 
 readerSettings.addEventListener('close', () => {
