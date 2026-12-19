@@ -29,14 +29,17 @@ try {
     '    book[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 90, 240, 130), "page": 1, "to": pymupdf.Point(0, 0)})',
     '    book.save(filename)',
   ].join('\n'), ...paths]);
-  gateway = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
-    env: { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
-      PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_AI_PROVIDER: 'disabled',
-      OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const [chunk] = await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
-  const origin = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  async function launch(port) {
+    gateway = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
+      env: { ...process.env, PDF_READER_PORT: String(port), PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
+        PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_AI_PROVIDER: 'disabled',
+        OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const [chunk] = await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
+    return String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  }
+  const origin = await launch(18765);
   const url = path => origin + '/?file=' + encodeURIComponent(path);
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1240, height: 820 }, locale: 'en-US' });
@@ -233,6 +236,8 @@ try {
       return setItem.call(this, name, value);
     };
   }, { key: importKey, legacyKey });
+  // Simulate migration on an older gateway with no library preferences endpoint.
+  await migrating.route('**/api/preferences', route => route.fulfill({ status: 404 }));
   await migrating.goto(url(paths[0]));
   await ready(migrating);
   assert.equal(await migrating.locator('#btn-knowledge').isVisible(), true);
@@ -254,6 +259,29 @@ try {
   }, zoomKey);
   await a.locator('#btn-zoom-in').click();
   await a.waitForFunction(prefix => Object.keys(localStorage).filter(key => key.startsWith(prefix)).length === 60, zoomKey);
+  // No shared storage or process memory after switching ports and browser profiles.
+  await openSettings(a);
+  await opt(a, 'night').uncheck();
+  await opt(a, 'night').check();
+  await opt(a, 'lang').selectOption('zh');
+  await a.waitForFunction(async () => {
+    const response = await window.sidecar.fetch('/api/preferences', { method: 'POST', body: '{}' });
+    const { preferences } = await response.json();
+    return preferences.lang === 'zh' && preferences.night;
+  });
+  await context.close();
+  const stopped = once(gateway, 'exit');
+  gateway.kill();
+  await stopped;
+  const next = await launch(Number(new URL(origin).port) + 1);
+  const fresh = await browser.newPage({ locale: 'en-US' });
+  await fresh.goto(next + '/?file=' + encodeURIComponent(paths[0]));
+  await ready(fresh);
+  await openSettings(fresh);
+  assert.equal(await opt(fresh, 'lang').inputValue(), 'zh');
+  assert.equal(await opt(fresh, 'night').isChecked(), true);
+  assert.equal(await opt(fresh, 'autohide').isChecked(), true);
+  assert.equal(await opt(fresh, 'map').isChecked(), false);
   assert.deepEqual(errors, []);
   console.log('Independent reader preferences, legacy overwrite, migration, and per-book zoom passed.');
 } finally {

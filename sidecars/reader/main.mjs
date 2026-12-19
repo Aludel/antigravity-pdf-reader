@@ -748,6 +748,28 @@ api('/api/health', () => ({
   channel: INSTALL_CHANNEL,
 }));
 
+// Separate atomic files keep simultaneous updates from different gateways independent.
+const preferenceTypes = new Map([
+  ['color', ['yellow', 'red', 'green', 'blue']], ['defaultZoom', ['page-width', 'page-fit']],
+  ['lang', ['zh', 'en']], ...['night', 'autoHideBar', 'showNativeAnnots', 'linkPreviews', 'knowledgeEnabled']
+    .map(key => [key, [true, false]]),
+]);
+const preferenceFile = key => join(DATA_DIR, 'preferences', key + '.json');
+api('/api/preferences', data => {
+  if (Object.keys(data).length) {
+    const { key, value } = data;
+    if (!preferenceTypes.get(key)?.includes(value)) throw new Error('Invalid reader preference');
+    writeJsonAtomic(preferenceFile(key), value);
+    return { ok: true };
+  }
+  const preferences = {};
+  for (const [key, values] of preferenceTypes) {
+    const value = readJson(preferenceFile(key), null);
+    if (values.includes(value)) preferences[key] = value;
+  }
+  return { ok: true, preferences };
+});
+
 api('/api/update/check', async () => {
   try {
     const res = await fetch(LATEST_RELEASE_API, {
