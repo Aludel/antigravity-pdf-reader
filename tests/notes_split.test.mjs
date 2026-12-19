@@ -436,6 +436,8 @@ test('resolveAgentBrand maps direct providers and host agents to branded beacons
   assert.equal(resolveAgentBrand({ execution_mode: 'direct', provider: 'deepseek', model: 'deepseek-chat' }, {}).id, 'deepseek');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'antigravity', provider: 'openai' }).id, 'antigravity');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'claude' }).id, 'claude');
+  assert.equal(resolveAgentBrand(null, { hostAgent: 'codex' }).id, 'openai');
+  assert.equal(resolveAgentBrand(null, { hostAgent: 'chatgpt' }).id, 'openai');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { hostAgent: 'dsh' }).id, 'deepseek');
   assert.equal(resolveAgentBrand({ execution_mode: 'mcp' }, { provider: 'openai', model: 'gpt-4o' }).id, 'generic');
   assert.equal(resolveAgentBrand({ execution_mode: 'direct' }, { hostAgent: 'claude', provider: 'openai', model: 'gpt-4o', recipient: 'OpenAI' }).id, 'generic');

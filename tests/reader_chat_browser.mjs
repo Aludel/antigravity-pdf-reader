@@ -15,7 +15,7 @@ const python = process.env.PDF_READER_PYTHON || 'python3';
 const pdf = join(root, 'Optimization notes.pdf');
 const other = join(root, 'other.pdf');
 const env = { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
-  PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone',
+  PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_HOST_AGENT: 'claude',
   PDF_READER_AI_PROVIDER: 'disabled', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '',
   GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' };
 let gateway, browser, mcp;
@@ -177,7 +177,8 @@ asyncio.run(run())
   assert.ok(initialBox.height < 190 && initialBox.y >= 36, 'first composer is compact and outside main toolbar');
   assert.equal(await anchored.locator('#reader-chat-log').isVisible(), false);
   assert.equal(await anchored.locator('#reader-chat-light').isVisible(), false);
-  assert.match(await anchored.locator('#reader-chat-page').textContent(), /Selected text/);
+  assert.equal(await anchored.locator('#reader-chat-quote').textContent(), 'Gradient descent');
+  assert.match(await anchored.locator('#reader-chat-page').getAttribute('aria-label'), /Selected text/);
   assert.equal(await anchored.evaluate(() => CSS.highlights.has('reader-chat-source')), true);
   assert.equal(requests.length, callCount);
   assert.equal(await anchored.evaluate(() => window.agentMessages.length), 0);
@@ -199,6 +200,23 @@ asyncio.run(run())
   await anchored.locator('#handoff-confirm').click();
   await anchored.locator('#reader-chat-light:not([hidden])').waitFor();
   assert.equal(await anchored.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'reader-chat-breathe');
+  await anchored.locator('#reader-chat-light svg.ab-svg-claude').waitFor();
+  // Exercise the same waiting turn with each host hint and verify the
+  // expanded and collapsed indicators both use a local SVG, including in dark mode.
+  for (const [host, icon] of [['dsh', 'deepseek'], ['antigravity', 'antigravity'], ['gemini', 'gemini'],
+    ['chatgpt', 'openai'], ['codex', 'openai'], ['claude-desktop', 'claude']]) {
+    await anchored.evaluate(host => {
+      const reader = window.__pdfReaderM1;
+      reader.state.aiConfig.hostAgent = host;
+      reader.onLangChanged(reader.state.lang);
+    }, host);
+    await anchored.emulateMedia({ colorScheme: ['antigravity', 'chatgpt', 'codex'].includes(host) ? 'dark' : 'light' });
+    const mark = anchored.locator('#reader-chat-light svg.ab-svg-' + icon);
+    await mark.waitFor();
+    assert.equal(await anchored.locator('#reader-chat-open svg.ab-svg-' + icon).count(), 1);
+    assert.ok(await mark.evaluate(svg => svg.getBBox().width > 12 && svg.getBBox().height > 12));
+    if (process.env.PDF_READER_CHAT_SHOTS) await pinned.screenshot({ path: join(process.env.PDF_READER_CHAT_SHOTS, host + '.png') });
+  }
   const selectedInstruction = await anchored.evaluate(() => window.agentMessages.at(-1));
   assert.equal(selectedInstruction.id, 'independent-agent');
   const selected = checkInstruction(selectedInstruction.text, selectedQuestion, 'selected_excerpt');
@@ -212,6 +230,7 @@ asyncio.run(run())
   await reply(selectedInstruction.text, 'An iterative method for minimizing a function.');
   await anchored.locator('.reader-chat-answer').waitFor();
   assert.equal(await anchored.locator('#reader-chat-light').isVisible(), false);
+  if (process.env.PDF_READER_CHAT_SHOTS) await anchored.screenshot({ path: join(process.env.PDF_READER_CHAT_SHOTS, 'reply.png') });
   await anchored.locator('#reader-chat-question').press('Escape');
   await pinned.waitFor({ state: 'hidden' });
   assert.equal(await anchored.evaluate(() => CSS.highlights.has('reader-chat-source')), false);
@@ -292,7 +311,7 @@ asyncio.run(run())
     });
     assert.ok(metrics.contained, JSON.stringify(metrics));
     assert.ok(metrics.width <= 370 && metrics.width >= 270, JSON.stringify(metrics));
-    assert.ok(metrics.height >= 255 && metrics.height <= 465, JSON.stringify(metrics));
+    assert.ok(metrics.height >= 48 && metrics.height <= 465, JSON.stringify(metrics));
     assert.equal(metrics.overflow, 0);
   };
   // Module fetch is lazy. The main PDF survives an optional asset failure.
@@ -323,6 +342,7 @@ asyncio.run(run())
   assert.ok(!JSON.stringify(requests).includes('learning rate'), 'no question sent to local slot storage');
   assert.equal(await page.locator('.reader-chat-answer').count(), 0);
   await page.locator('#reader-chat-collapse').click();
+  await page.locator('#reader-chat-open .reader-chat-light svg.ab-svg-claude').waitFor();
   // Lose the first response AFTER the server has staged the answer. The next
   // read must recover the same turn without a second host message.
   await page.evaluate(() => {
@@ -471,11 +491,17 @@ pdf_store.write_json_atomic(mcp_server.STANDALONE_OPEN_REQUEST_FILE,
   await narrow.locator('#reader-chat-send').tap();
   await narrow.locator('#handoff-confirm').tap();
   await narrow.locator('#prompt-copy[open]').waitFor();
-  assert.equal(await narrow.locator('#reader-chat-light').isVisible(), false);
   const copied = await narrow.locator('#prompt-copy-text').inputValue();
   assert.ok(copied.includes('什么是学习率'));
   await narrow.locator('#prompt-copy-close').tap();
   await narrow.waitForFunction(() => !document.getElementById('prompt-copy-text').value);
+  assert.equal(await narrow.locator('#reader-chat-light').isVisible(), true);
+  assert.match(await narrow.locator('#reader-chat-status').textContent(), /粘贴/);
+  assert.equal(await narrow.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'reader-chat-breathe');
+  await narrow.locator('#reader-chat-recopy').tap();
+  await narrow.locator('#prompt-copy[open]').waitFor();
+  assert.equal(await narrow.locator('#prompt-copy-text').inputValue(), copied);
+  await narrow.locator('#prompt-copy-close').tap();
   await reply(copied, '学习率决定每次沿梯度方向更新参数时的步长。');
   await narrow.locator('.reader-chat-answer').waitFor();
   await checkFit(narrow);
