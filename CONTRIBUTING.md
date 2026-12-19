@@ -121,10 +121,6 @@ NODE_PATH="$work/browser/node_modules" node tests/reader_browser.mjs
 
 Use the regular PR workflow for cloud verification. Record the tested commit and report which real hosts were tested separately. Do not open a second PR that adds a temporary verification workflow.
 
-## Release verification
-
-Publish from a version tag matching all package manifests. The PyPI workflow runs CI on that revision, builds the distributions, checks installed assets and passes only the verified files to the upload job. For a manual publication, select the matching tag. Record the separate ZIP and MCPB installation checks in the release notes.
-
 ## Submitting Changes
 
 1. Fork the repository and create a topic branch from `main`.
@@ -161,8 +157,8 @@ record the SHA-256 of the actual uploaded MCPB in `server.json` and verify the
 download matches `SHA256SUMS`. Do not rebuild or move the tag for the registry
 checksum update.
 
-Publishing a non-prerelease on GitHub triggers PyPI publication only after the same
-preflight builds the exact event commit and normal CI passes. Publication
+Publishing a stable release on GitHub triggers PyPI publication only after
+the same preflight builds the exact event commit and normal CI passes. Publication
 also checks that the remote tag still points to that commit immediately before
 upload. If an upload fails partway through, rerun only the failed publish job
 to reuse the tested artifacts. It checks existing PyPI filenames and SHA-256
