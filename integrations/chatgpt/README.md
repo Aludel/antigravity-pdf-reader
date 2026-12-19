@@ -1,6 +1,6 @@
 # PDF Reader for ChatGPT
 
-这是给个人电脑使用的私有 MCP 连接器。阅读器留在本机，ChatGPT 通过 OpenAI Secure MCP Tunnel 调用三个受限工具。需要有权添加自定义 MCP 服务器的 ChatGPT 工作区、关联的 Platform 隧道和运行密钥。请只将隧道关联到自己信任的工作区。隧道提供传输，持有有效指令且能调用工具的人可以访问对应内容。不要让多人共用此配置。
+这是给个人电脑使用的私有 MCP 连接器。阅读器留在本机，ChatGPT 通过 OpenAI Secure MCP Tunnel 默认调用三个受限工具。需要有权添加自定义 MCP 服务器的 ChatGPT 工作区、关联的 Platform 隧道和运行密钥。请只将隧道关联到自己信任的工作区。隧道提供传输，持有有效指令且能调用工具的人可以访问对应内容。不要让多人共用此配置。
 
 ## 1. 启动本地阅读器
 
@@ -29,7 +29,11 @@ tunnel-client run --profile pdf-reader
 
 ## 3. 从阅读器发起
 
-私有连接器不提供 `pdf_chat_reply`。请用「＋ 加入对话」分享选文或截图，在 ChatGPT 中查看回答。回答不会自动出现在 PDF 的页内对话框中。
+默认配置下，请用「＋ 加入对话」分享选文或截图，在 ChatGPT 中查看回答。
+
+**可选的页内回传**。使用本仓库新版连接器时，将上面 `--mcp-command` 的值改为 `"$PWD/.venv/bin/python $PWD/server/chatgpt_mcp.py --enable-chat-reply"`，或在新版 `pdf-reader-chatgpt` 命令后加同一参数。重启连接器，确认工具列表仅新增 `pdf_chat_reply`。阅读器和连接器需使用同一笔记库。
+
+在 PDF 中点击「就地对话」或「对话」，核对后复制指令并粘贴到已连接的私有对话。拥有指令和工具权限的人可在 15 分钟内提交一次回答，无法核验回答者身份。保持阅读器在线，连续 90 秒未查询会使授权失效。回传不创建笔记。「＋ 加入对话」仍只在 ChatGPT 中回答。
 
 | 目标 | 本机操作 | ChatGPT 工具 |
 | --- | --- | --- |
@@ -44,4 +48,4 @@ tunnel-client run --profile pdf-reader
 
 ## English quick guide
 
-Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify that only `pdf_current`, `pdf_add_note` and `pdf_graph_batch` are listed. Use **Add to chat** for selections and crops. The private connector does not expose `pdf_chat_reply`; chat answers stay in ChatGPT. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions contain only the token; the answer is available to the host through the authorized tool call until revocation or expiry. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.
+Use a private single-user workspace and the same local notes directory as the reader. Follow the commands above to run the local reader and the dedicated stdio adapter through [Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels). Set CONTROL_PLANE_API_KEY and TUNNEL_ID locally. In ChatGPT Plugins add a custom MCP server via Tunnel and verify that only `pdf_current`, `pdf_add_note` and `pdf_graph_batch` are listed. Use **Add to chat** for selections and crops. For optional in-page replies, append `--enable-chat-reply` to the adapter command inside `--mcp-command`, restart it and verify that only `pdf_chat_reply` was added. Paste the reviewed in-page instruction in a private chat. Anyone with that instruction and tool access can reply once within 15 minutes. Keep the viewer online as 90 seconds without polling closes the turn. **Add to chat** answers stay in ChatGPT. Paste a reader-generated question, annotation or graph instruction in a connected chat. Selected captures arrive as MCP images, without native composer previews. Graph access includes indexed book text and cached OCR. Review proposals locally. Single-card link or self-check instructions grant access to the reviewed packet for up to 15 minutes. Self-check instructions contain only the token; the answer is available to the host through the authorized tool call until revocation or expiry. Keep instructions private; book tokens last up to 24 hours. Stop the tunnel client to disconnect.

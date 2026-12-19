@@ -61,7 +61,7 @@
    - 即使只勾一项，回答也只留在对话里，不会额外生成页边批注，也不会在未发送的宿主输入框中插入缩略图。
    - 请勿转发指令：持有任务/交接引用且可访问 PDF Reader MCP 的会话最多在 24 小时内读取该次冻结快照；仅批注任务可以保存阅读器批注。
    - **页内对话**：选中文字后点「就地对话」，在选区旁提问，发送前可核对或移除选文。也可以从 PDF 右下角打开「对话」，默认只发送问题。需要引用本页时，点击「＋ 第 N 页文字」，核对最多 4,000 字的文字层节选。不会自动 OCR，也不附带整页截图、历史对话或笔记。
-   - 不限 Agent 品牌。请使用私有对话，并确保 MCP 服务连接的是当前阅读器的同一本地笔记库。宿主提供当前对话 ID 和 `sendMessage` 时可以直发；否则需要把指令粘贴到**同一个**已连接 MCP 的对话。拥有指令和 MCP 权限的人，可在 15 分钟内通过 `pdf_chat_reply` 回答一次。ChatGPT 私有连接器等不提供该工具的宿主只在聊天中显示回答，不会回传到页内对话框。请保持阅读器连接：连续 90 秒失联，回答权限即失效。「停止等待」不能撤回已发送的内容。
+   - 不限 Agent 品牌。请使用私有对话，并确保 MCP 服务连接的是当前阅读器的同一本地笔记库。宿主提供当前对话 ID 和 `sendMessage` 时可以直发；否则需要把指令粘贴到**同一个**已连接 MCP 的对话。拥有指令和 MCP 权限的人，可在 15 分钟内通过 `pdf_chat_reply` 回答一次。[ChatGPT 私有连接器](integrations/chatgpt/README.md) 需加 `--enable-chat-reply` 启用回传。宿主缺少该工具时，请在宿主对话中查看回答。请保持阅读器连接：连续 90 秒失联，回答权限即失效。「停止等待」不能撤回已发送的内容。
    - [对话框](docs/reader-conversation.md)仅在内存中保留最近 20 轮。刷新、切换 PDF 版本或切换已连接的宿主对话会清空此窗口记录，不删除宿主历史。收集栏多材料提问仍在宿主原生对话中回答。
 
 ### 2. 专注阅读、四色批注、分屏写作与完整导出
@@ -202,7 +202,7 @@ bash bin/install.sh --target deepseek-harness
 ```text
 plugin.json / manifest.json / package.json   多宿主清单（Antigravity、Claude Desktop .mcpb、dsh）
 bin/mcp-launcher.mjs & bin/install.sh        跨平台 Python/uv 自动探测启动器与统一安装脚本
-server/mcp_server.py & chatgpt_mcp.py        通用 FastMCP 服务端（19 项）与 ChatGPT 私有连接器（3 项）
+server/mcp_server.py & chatgpt_mcp.py        通用 FastMCP 服务端（19 项）与 ChatGPT 私有连接器（默认 3 项，可选页内回传）
 server/pdf_store.py & pdf_db.py              纯标准库单一存储内核、SQLite 数据库、Markdown 合并与 stdio RPC
 server/pdf_layout.py & pdf_ocr_mac.py        双栏重排、BM25 检索、原生批注读取与 macOS Vision 本地 OCR
 server/pdf_export.py & pdf_appendix.py       单文件带批注 PDF 副本、可打印汇总附录与知识卡片排版

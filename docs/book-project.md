@@ -36,7 +36,7 @@
   - `pdf_memory_read` 与 `pdf_current` 为纯只读接口，调用时不创建任何文件或目录。
   - `pdf_memory_write` 只做原子创建、追加或按标题更新小节，绝不删除文件或覆盖用户已编辑的 `AGENTS.md`，也不会改动知识导图的学习掌握度。
   - 从书库移出 PDF（`forget_doc`）时会保留 `Books/<书名>/` 目录；再次打开同一 PDF 时自动重新关联原目录。
-  - 私有 ChatGPT 连接器（`server/chatgpt_mcp.py`）严格保持 3 个令牌隔离工具，不暴露本地项目目录或记忆读写工具。
+  - 私有 ChatGPT 连接器（`server/chatgpt_mcp.py`）默认提供 3 个令牌隔离工具，可选开启单轮页内回传，不暴露本地项目目录或记忆读写工具。
 
 ## 写入中断、重试和冲突
 

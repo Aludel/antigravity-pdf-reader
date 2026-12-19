@@ -3067,6 +3067,36 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertRegex(log.output[0], r"OSError at .*test_chatgpt_private_diagnostics:")
         self.assertNotIn("secret", log.output[0] + str(error.exception))
 
+    def test_chatgpt_opt_in_reply_stdio(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        params = StdioServerParameters(
+            command=sys.executable, args=[str(SERVER_DIR / "chatgpt_mcp.py"), "--enable-chat-reply"],
+            env={k: os.environ[k] for k in self._orig_env})
+        turn = self._chat_slot()
+
+        async def exercise():
+            async with stdio_client(params) as streams, ClientSession(*streams) as client:
+                await client.initialize()
+                tools = {t.name: t for t in (await client.list_tools()).tools}
+                self.assertEqual(set(tools), {"pdf_current", "pdf_add_note", "pdf_graph_batch", "pdf_chat_reply"})
+                self.assertFalse(tools["pdf_chat_reply"].annotations.readOnlyHint)
+                for token, answer, rejected in [
+                    ("ho_" + "a" * 64, "Wrong scope", True),
+                    (turn["token"], "页内回答", False),
+                    (turn["token"], "页内回答", False),
+                    (turn["token"], "Overwrite", True),
+                ]:
+                    result = await client.call_tool("pdf_chat_reply", {"token": token, "answer": answer})
+                    self.assertEqual(result.isError, rejected)
+                    self.assertNotIn(token, result.content[0].text)
+                    self.assertNotIn(answer, result.content[0].text)
+                self.assertEqual(self.store._dispatch_rpc("reader_chat", dict(turn, op="status"))["answer"], "页内回答")
+                self.assertFalse(self.store.load_items(self.doc_a["id"]))
+
+        asyncio.run(exercise())
+
     def test_chatgpt_private_stdio(self):
         import base64
         import fitz

@@ -61,7 +61,7 @@ Choose where the answer belongs ([two-flow design](docs/question-flows.md)):
    - Answers stay in the chat thread—even for a single item—without creating side notes or injecting image thumbnails into an unsent composer.
    - Keep task/handoff references private: anyone with the reference and PDF Reader MCP access can retrieve the frozen snapshot for up to 24 hours. Only an annotation task can save a reader annotation.
    - **Chat over the PDF**: select text and choose **Chat here** to ask beside the passage, or open **Chat** in the lower-right corner for a question without an excerpt. Review or remove the attached selection before sending. Optionally add the current page’s text layer (up to 4,000 characters) and review the exact excerpt first. No automatic OCR, page image, previous transcript, or note is attached.
-   - Any Agent with the reply tool can participate. Use a private conversation whose MCP server shares this reader’s local notes library. A host with an active conversation ID and `sendMessage` supports direct handoff; otherwise, copy the instruction into the **same** MCP-connected conversation. Anyone with the instruction and MCP access can submit one answer within 15 minutes via `pdf_chat_reply`. With the private ChatGPT connector or any host without this tool, read the answer in the host chat, not the PDF pane. Keep the reader open: 90 seconds without a live connection closes the reply window. **Stop waiting** cannot recall a sent message.
+   - Any Agent with the reply tool can participate. Use a private conversation whose MCP server shares this reader’s local notes library. A host with an active conversation ID and `sendMessage` supports direct handoff; otherwise, copy the instruction into the **same** MCP-connected conversation. Anyone with the instruction and MCP access can submit one answer within 15 minutes via `pdf_chat_reply`. The [private ChatGPT connector](integrations/chatgpt/README.md) requires `--enable-chat-reply` for in-page answers. Without the tool, read replies in the host chat. Keep the reader open: 90 seconds without a live connection closes the reply window. **Stop waiting** cannot recall a sent message.
    - The [pane](docs/reader-conversation.md) shows the most recent 20 turns in memory only. Reloading or switching PDF edition or connected conversation clears this local view, not the host’s own chat. The tray still sends collected materials to the native chat.
 
 ### 2. Focused Reading, 4-Color Annotations, Split Writing & Complete Export
@@ -202,7 +202,7 @@ The knowledge-map interface loads on first use, not on PDF open. Turn off **Know
 ```text
 plugin.json / manifest.json / package.json   Host manifests (Antigravity, Claude Desktop .mcpb, dsh)
 bin/mcp-launcher.mjs & bin/install.sh        Cross-platform Python/uv auto-discovery launcher & unified installer
-server/mcp_server.py & chatgpt_mcp.py        19-tool FastMCP server & 3-tool ChatGPT private connector
+server/mcp_server.py & chatgpt_mcp.py        19-tool FastMCP server & ChatGPT private connector (3 tools + optional reply)
 server/pdf_store.py & pdf_db.py              Pure-stdlib storage kernel, SQLite store, Markdown merge & stdio RPC
 server/pdf_layout.py & pdf_ocr_mac.py        Dual-column reorder, BM25 search, native annotations & macOS Vision OCR
 server/pdf_export.py & pdf_appendix.py       Single-file annotated PDF copy, printable summary & knowledge cards
