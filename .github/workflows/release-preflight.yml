@@ -1,0 +1,69 @@
+name: Release preflight
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Intended package version without v (for example 3.0.3)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      validate_tag:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Build and smoke-test release artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Test the release gate
+        run: python -m unittest discover -s tests -p test_release_version.py
+
+      - name: Check release version
+        id: version
+        env:
+          EXPECTED_VERSION: ${{ inputs.version }}
+          REQUIRE_RELEASE_TAG: ${{ inputs.validate_tag }}
+        run: |
+          args=()
+          if [[ "$REQUIRE_RELEASE_TAG" == true ]]; then
+            args+=(--ref "$GITHUB_REF")
+          elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            args+=(--version "$EXPECTED_VERSION")
+          fi
+          version=$(python bin/check-release.py "${args[@]}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Build Python and plugin distributions
+        run: |
+          python -m pip install build
+          python -m build
+          bash bin/build-release-bundles.sh dist
+
+      - name: Install and smoke-test exact artifacts
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash tests/check_release_artifacts.sh "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
