@@ -1,0 +1,2 @@
+# Release tooling only, not a PDF Reader runtime requirement.
+tomli>=2; python_version < "3.11"

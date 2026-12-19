@@ -121,13 +121,48 @@ NODE_PATH="$work/browser/node_modules" node tests/reader_browser.mjs
 
 Use the regular PR workflow for cloud verification. Record the tested commit and report which real hosts were tested separately. Do not open a second PR that adds a temporary verification workflow.
 
-## Release verification
-
-Publish from a version tag matching all package manifests. The PyPI workflow runs CI on that revision, builds the distributions, checks installed assets and passes only the verified files to the upload job. For a manual publication, select the matching tag. Record the separate ZIP and MCPB installation checks in the release notes.
-
 ## Submitting Changes
 
 1. Fork the repository and create a topic branch from `main`.
 2. Follow the [Pull Request Standards](#pull-request-standards): keep every PR strictly focused on one single goal and title it as `<type>: <description>`.
 3. Do not commit runtime state (`run/`), `__pycache__/`, `.DS_Store`, or personal PDFs/notes.
 4. Update both `README.md` and `README.zh-CN.md` if user-facing tools, shortcuts, or installation steps change.
+
+## Release preflight
+
+Before creating the next stable tag, choose an unused version (check GitHub
+tags and PyPI). Update `pyproject.toml`, `package.json`, `plugin.json`,
+`.claude-plugin/plugin.json`, `manifest.json`, and both version fields and
+the versioned MCPB URL in `server.json`. Review both READMEs and release notes
+for any version or download references. Then run (the dependency install is
+only needed with Python 3.10):
+
+~~~bash
+python3 -m pip install -r scripts/release-requirements.txt
+python3 scripts/check-release.py --version 3.0.3  # substitute the intended version
+~~~
+
+**Release preflight** runs on PRs and can also be dispatched on a branch
+with the intended version. It does not publish. It builds a wheel, source
+distribution, Claude Desktop `.mcpb` and Antigravity `.zip` from the
+checked-out commit, then installs or extracts them into disposable directories.
+The smoke test starts each artifact over MCP stdio and reads a synthetic PDF;
+it is not a test of either desktop host UI.
+
+Download the preflight artifacts for the final commit and attach the tested
+`.mcpb` and `.zip` to the GitHub release (the auto-generated source archives are
+not installers). You can attach these files to a draft before publishing.
+The tag must point to the checked commit. Before updating the MCP registry,
+record the SHA-256 of the actual uploaded MCPB in `server.json` and verify the
+download matches `SHA256SUMS`. Do not rebuild or move the tag for the registry
+checksum update.
+
+Publishing a stable release on GitHub triggers PyPI publication only after
+the same preflight builds the exact event commit and normal CI passes. Publication
+also checks that the remote tag still points to that commit immediately before
+upload. If an upload fails partway through, rerun only the failed publish job
+to reuse the tested artifacts. It checks existing PyPI filenames and SHA-256
+digests, uploads only missing files, and refuses to proceed on a mismatch.
+Do not rerun successful build jobs to recover a partial upload: rebuilt files
+may differ. If the tag, version, or published artifacts were wrong, correct
+the source and use a new version; don't move the existing public tag.
