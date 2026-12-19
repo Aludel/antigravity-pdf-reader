@@ -592,14 +592,52 @@ function readReaderPref(key, legacy = {}) {
   return prior;
 }
 
-function loadPrefs() {
+const preferenceWrites = new Map();
+let lastPreferenceRevision = 0;
+async function loadPrefs() {
   const legacy = legacyReaderPrefs();
-  for (const key of Object.keys(READER_DEFAULTS)) S[key] = readReaderPref(key, legacy);
+  const seed = {}, initial = {};
+  for (const key of Object.keys(READER_DEFAULTS)) {
+    S[key] = readReaderPref(key, legacy);
+    initial[key] = readLocalJson(READER_PREF_PREFIX + key);
+    if (validReaderPref(key, initial[key]) || validReaderPref(key, readLocalJson(READER_PREF_IMPORT + key))) {
+      seed[key] = S[key];
+    }
+  }
+  let booting = true, timer;
+  const restore = api('/api/preferences', { seed }).then(({ preferences }) => {
+    for (const key of Object.keys(READER_DEFAULTS)) {
+      const value = preferences?.[key];
+      if (!validReaderPref(key, value) || preferenceWrites.has(key)) continue;
+      const latest = readLocalJson(READER_PREF_PREFIX + key);
+      if (latest !== initial[key]) continue;
+      if (booting || key === 'defaultZoom') S[key] = value;
+      else if (key === 'color') setColor(value);
+      else applyReaderSetting(key, value);
+      writeLocalJson(READER_PREF_PREFIX + key, value);
+    }
+  }).catch(() => {}); // Older gateways still work with the browser cache.
+  await Promise.race([restore, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+  clearTimeout(timer);
+  booting = false; // A slow response can still update the UI without blocking PDF open.
   S.zoomMode = S.defaultZoom;
 }
 
-function saveReaderPref(key, value) {
-  return writeLocalJson(READER_PREF_PREFIX + key, value);
+async function saveReaderPref(key, value) {
+  writeLocalJson(READER_PREF_PREFIX + key, value);
+  // Capture the user action time before transport. A stalled request cannot queue
+  // subsequent actions behind it, even when the host cannot abort a request.
+  const revision = Math.max(lastPreferenceRevision + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
+  lastPreferenceRevision = revision;
+  let timer;
+  const write = Promise.race([
+    api('/api/preferences', { key, value, revision }, { keepalive: true }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timeout')), 5000); }),
+  ]).catch(() => {
+    if (preferenceWrites.get(key) === write) toast(S.lang === 'zh' ? '设置未能保存到笔记库' : 'Could not save settings to the notes library.');
+  }).finally(() => clearTimeout(timer));
+  preferenceWrites.set(key, write);
+  await write;
 }
 
 function validDocZoom(value) {
@@ -874,6 +912,7 @@ function applyI18n() {
 
 function post(path, payload = {}, options = {}) {
   const init = { method: 'POST', body: JSON.stringify(payload) };
+  if (options.keepalive && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.keepalive = true;
   // Only browser fetch and the standalone preload accept AbortSignal.
   // Embedded hosts may serialize it to {}; callers still reject stale results.
   if (options.signal && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.signal = options.signal;
@@ -3692,6 +3731,21 @@ $('btn-settings').addEventListener('click', () => {
   $('settings-title').focus({ preventScroll: true });
 });
 
+readerSettings.querySelector('form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const done = $('settings-done');
+  if (done.disabled) return;
+  done.disabled = true;
+  readerSettings.querySelector('.reader-settings-content').inert = true;
+  try {
+    await Promise.all(preferenceWrites.values());
+    if (readerSettings.open) readerSettings.close('done');
+  } finally {
+    readerSettings.querySelector('.reader-settings-content').inert = false;
+    done.disabled = false;
+  }
+});
+
 readerSettings.addEventListener('close', () => {
   if (!document.querySelector('dialog:modal')) $('btn-settings').focus({ preventScroll: true });
 });
@@ -5153,7 +5207,7 @@ async function boot() {
       }
     },
   };
-  loadPrefs();
+  await loadPrefs();
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);
   syncResponsiveLayout();

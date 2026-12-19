@@ -29,14 +29,17 @@ try {
     '    book[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(72, 90, 240, 130), "page": 1, "to": pymupdf.Point(0, 0)})',
     '    book.save(filename)',
   ].join('\n'), ...paths]);
-  gateway = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
-    env: { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
-      PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_AI_PROVIDER: 'disabled',
-      OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  const [chunk] = await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
-  const origin = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  async function launch(port) {
+    gateway = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
+      env: { ...process.env, PDF_READER_PORT: String(port), PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
+        PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_AI_PROVIDER: 'disabled',
+        OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const [chunk] = await once(gateway.stdout, 'data', { signal: AbortSignal.timeout(10_000) });
+    return String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  }
+  const origin = await launch(18765);
   const url = path => origin + '/?file=' + encodeURIComponent(path);
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1240, height: 820 }, locale: 'en-US' });
@@ -109,6 +112,10 @@ try {
   const zoom = page => page.locator('#btn-zoom-mode').innerText();
   const opt = (page, id) => page.locator('#settings-' + id);
 
+  const seeded = await a.evaluate(async () => (await window.sidecar.fetch('/api/preferences',
+    { method: 'POST', body: '{}' })).json());
+  assert.equal(seeded.preferences.color, 'red');
+  assert.equal(seeded.preferences.knowledgeEnabled, false);
   assert.equal(await zoom(a), 'Page');
   assert.equal(await zoom(b), 'Page');
   await openSettings(a);
@@ -233,6 +240,8 @@ try {
       return setItem.call(this, name, value);
     };
   }, { key: importKey, legacyKey });
+  // Simulate migration on an older gateway with no library preferences endpoint.
+  await migrating.route('**/api/preferences', route => route.fulfill({ status: 404 }));
   await migrating.goto(url(paths[0]));
   await ready(migrating);
   assert.equal(await migrating.locator('#btn-knowledge').isVisible(), true);
@@ -254,6 +263,53 @@ try {
   }, zoomKey);
   await a.locator('#btn-zoom-in').click();
   await a.waitForFunction(prefix => Object.keys(localStorage).filter(key => key.startsWith(prefix)).length === 60, zoomKey);
+  // No shared storage or process memory after switching ports and browser profiles.
+  // Hold the first update until the next one has committed, then deliver
+  // the stale request. The later intent must win even across gateways.
+  await openSettings(a);
+  let releaseWrite, held;
+  const gate = new Promise(resolve => { releaseWrite = resolve; });
+  const intercepted = new Promise(resolve => { held = resolve; });
+  await a.route('**/api/preferences', async route => {
+    held();
+    await gate;
+    await route.continue();
+  }, { times: 1 });
+  const stale = a.waitForResponse(r => r.url().endsWith('/api/preferences')
+    && r.request().postDataJSON().value === false);
+  await opt(a, 'night').uncheck();
+  await intercepted;
+  const saved = a.waitForResponse(r => r.url().endsWith('/api/preferences')
+    && r.request().postDataJSON().value === true);
+  await opt(a, 'night').check();
+  assert.equal((await (await saved).json()).preferences.night, true);
+  releaseWrite();
+  assert.equal((await (await stale).json()).preferences.night, true);
+  await opt(a, 'lang').selectOption('zh');
+  await closeSettings(a);
+  await a.locator('#reader-settings').waitFor({ state: 'hidden' });
+  await context.close();
+  const stopped = once(gateway, 'exit');
+  gateway.kill();
+  await stopped;
+  const next = await launch(Number(new URL(origin).port) + 1);
+  const fresh = await browser.newPage({ locale: 'en-US' });
+  let releaseRead;
+  const slowRead = new Promise(resolve => { releaseRead = resolve; });
+  await fresh.route('**/api/preferences', async route => {
+    await slowRead;
+    await route.continue();
+  }, { times: 1 });
+  await fresh.goto(next + '/?file=' + encodeURIComponent(paths[0]));
+  await ready(fresh);
+  await openSettings(fresh);
+  assert.equal(await opt(fresh, 'lang').inputValue(), 'en');
+  releaseRead();
+  await fresh.waitForFunction(() => document.querySelector('#settings-lang').value === 'zh');
+  assert.equal(await opt(fresh, 'lang').inputValue(), 'zh');
+  assert.equal(await opt(fresh, 'night').isChecked(), true);
+  assert.equal(await opt(fresh, 'autohide').isChecked(), true);
+  assert.equal(await opt(fresh, 'map').isChecked(), false);
   assert.deepEqual(errors, []);
   console.log('Independent reader preferences, legacy overwrite, migration, and per-book zoom passed.');
 } finally {

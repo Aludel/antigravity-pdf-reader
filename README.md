@@ -167,7 +167,7 @@ bash bin/install.sh --target deepseek-harness
 | Reader settings | **Settings** (gear): language, dark PDF pages, auto-hide, and optional features |
 | Initialize PDF / Typora / Export PDF / Book Project | `⋯` menu (**Initialize PDF**, **Open Notes in Typora**, **Export Annotated PDF**, **Open Book Project Folder**) |
 
-The knowledge-map interface loads on first use, not on PDF open. Turn off **Knowledge map and PDF initialization** to hide those entry points without deleting maps or local indexes. Loaded modules remain until a normal reload. Turning off link previews clears their image canvas; turning off the list of embedded annotations stops the separate reader extraction and clears its results. Navigation, PDF contents, and your own notes are unchanged. Preferences are saved in this reader's browser storage.
+The knowledge-map interface loads on first use, not on PDF open. Turn off **Knowledge map and PDF initialization** to hide those entry points without deleting maps or local indexes. Loaded modules remain until a normal reload. Turning off link previews clears their image canvas; turning off the list of embedded annotations stops the separate reader extraction and clears its results. Navigation, PDF contents, and your own notes are unchanged. Changes to reader settings, pen color and default zoom are saved in the local notes library under `.pdfnotes/preferences.json` and cached in the browser. They apply across browser profiles using that library. Per-book zoom stays in browser storage.
 
 ---
 

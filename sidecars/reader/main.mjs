@@ -748,6 +748,8 @@ api('/api/health', () => ({
   channel: INSTALL_CHANNEL,
 }));
 
+api('/api/preferences', data => worker.call('reader_preferences', data));
+
 api('/api/update/check', async () => {
   try {
     const res = await fetch(LATEST_RELEASE_API, {

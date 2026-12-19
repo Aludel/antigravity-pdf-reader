@@ -288,6 +288,8 @@ book.save(sys.argv[1])
   await phone.goto(url + '&page=1');
   await phone.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
 
+  await phone.locator('.page[data-page-number="1"] canvas').first().waitFor();
+
   // A long printed page label and both history directions used to push
   // Settings and More outside the clipped toolbar just above 390px.
   for (const n of [2, 3]) {
@@ -314,6 +316,12 @@ book.save(sys.argv[1])
     await phone.locator('#settings-done').tap();
   }
   await phone.setViewportSize({ width: 390, height: 720 });
+  // The library's explicit language takes precedence over a fresh profile's locale.
+  await phone.locator('#btn-settings').tap();
+  assert.equal(await phone.locator('#settings-lang').inputValue(), 'en');
+  await phone.locator('#settings-lang').selectOption('zh');
+  await phone.locator('#settings-done').tap();
+
   await phone.getByRole('button', { name: '设置', exact: true }).tap();
   const narrow = phone.getByRole('dialog', { name: '阅读器设置', exact: true });
   await narrow.waitFor();

@@ -3916,8 +3916,50 @@ def _verified_book(doc):
     return True
 
 
+_PREFERENCE_VALUES = {
+    "color": ("yellow", "red", "green", "blue"), "defaultZoom": ("page-width", "page-fit"),
+    "lang": ("zh", "en"), "night": (True, False), "autoHideBar": (True, False),
+    "showNativeAnnots": (True, False), "linkPreviews": (True, False), "knowledgeEnabled": (True, False),
+}
+
+
+def _reader_preferences(params: dict) -> dict:
+    """Serialize gateways and ignore delayed writes that predate a newer choice."""
+    def valid(key, value):
+        return isinstance(key, str) and any(type(value) is type(v) and value == v
+                                            for v in _PREFERENCE_VALUES.get(key, ()))
+
+    changes = params.get("seed", {})
+    revision = 0  # Initial migration must never overwrite an explicit choice.
+    if "key" in params:
+        key, value, revision = params["key"], params.get("value"), params.get("revision")
+        if not valid(key, value) or type(revision) is not int or not 0 < revision <= time.time_ns() // 1000 + 60000000:
+            raise PdfError("Invalid reader preference")
+        changes = {key: value}
+    elif not isinstance(changes, dict) or any(not valid(k, v) for k, v in changes.items()):
+        raise PdfError("Invalid reader preferences")
+
+    path = DATA_DIR / "preferences.json"
+    with FileLock(path, timeout=2):
+        records = read_json(path, {})
+        if not isinstance(records, dict):
+            raise PdfError("Invalid preferences file")
+        dirty = False
+        for k, v in changes.items():
+            if k not in records or revision > records[k]["revision"]:
+                records[k] = {"value": v, "revision": revision}
+                dirty = True
+        if dirty:
+            write_json_atomic(path, records)
+        return {"ok": True, "preferences": {k: r["value"] for k, r in records.items()
+                                            if isinstance(r, dict) and valid(k, r.get("value"))}}
+
+
 def _dispatch_rpc(method: str, params: dict) -> Any:
     p = params if isinstance(params, dict) else {}
+
+    if method == "reader_preferences":
+        return _reader_preferences(p)
 
     if method == "reader_chat":
         import pdf_chat
