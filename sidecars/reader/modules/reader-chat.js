@@ -1,5 +1,6 @@
 /* A local view of host Agent replies. Never put a question or transcript in the
  * shared reader state. Only the reviewed instruction goes to the host. */
+import { mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { apiPost } from './api.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
@@ -64,9 +65,15 @@ function positionChat() {
     if (onscreen && Math.max(before, after) >= w) {
       placement = after >= before ? 'right' : 'left';
       x = placement === 'right' ? a.right + gap : a.left - gap - w;
+      // Short headings often end before the paragraph below them. Leave room
+      // for nearby lines when the far half of the viewport has space.
+      if (!pane.hidden) {
+        const middle = (left + right) / 2;
+        x += placement === 'right' ? clamp(middle - x, 0, 200) : -clamp(x + w - middle, 0, 200);
+      }
       y = a.top;
     } else {
-      const chrome = pane.hidden ? launch.offsetHeight : $('compose').offsetHeight + $('status').offsetHeight
+      const chrome = pane.hidden ? launch.offsetHeight : $('compose').offsetHeight + $('status').parentElement.offsetHeight
         + pane.querySelector('header').offsetHeight + ($('scroll').hidden ? 12 : 65);
       // A compact prompt prefers above the excerpt. Once it grows, choose a
       // side with room and constrain the transcript before covering the source.
@@ -110,6 +117,7 @@ export function readerChatInUse() {
 }
 
 function status(text = '') {
+  $('status').classList.toggle('sr-only', Boolean(pending?.view.chat && text && text === pending.initialWaiting));
   $('status').hidden = !text;
   $('status').textContent = text;
 }
@@ -120,40 +128,69 @@ function render() {
   $('open').hidden = !scope?.fp || !$().hidden;
   $('open').setAttribute('aria-expanded', String(!$().hidden));
   document.getElementById('sel-chat').setAttribute('aria-expanded', String(!$().hidden));
-  const waiting = Boolean(pending?.waitingForReply);
-  $('light').hidden = $('open').querySelector('.reader-chat-light').hidden = !waiting;
+  const waiting = Boolean(pending?.waitingForReply || pending?.copyPrompt);
+  $().classList.toggle('chat-waiting', waiting);
+  const brand = resolveAgentBrand(null, M1State.aiConfig);
+  for (const light of [$('light'), $('open').querySelector('.reader-chat-light')]) {
+    light.hidden = !waiting;
+    if (!waiting) continue;
+    if (brand.id === 'generic') {
+      light.replaceChildren('…');
+      delete light.dataset.beaconKey;
+      light.dataset.agent = 'generic';
+    } else {
+      mountAgentBeacon(light, brand, { size: 24, breathing: false });
+    }
+    light.title = brand.name;
+  }
+  $().classList.toggle('chat-empty', !hasHistory);
+  $().classList.toggle('chat-direct', Boolean(scope?.chat));
   $('scroll').hidden = selectionDraft;
   $().classList.toggle('chat-selection-draft', selectionDraft);
   $('label').textContent = $('open').classList.contains('unread') ? tr('New reply', '新回答')
+    : pending?.copyPrompt ? tr('Check chat', '查看对话')
     : waiting ? tr('Awaiting reply', '等候回答') : tr('Chat', '对话');
-  $('title').textContent = tr('PDF chat', 'PDF 对话');
+  const source = excerpt?.selected ? excerpt : null;
+  $('title').textContent = source ? tr('Page ' + source.page, '第 ' + source.page + ' 页') : tr('Chat', '就地对话');
   $('collapse').title = tr('Collapse chat', '收起对话');
   $('collapse').setAttribute('aria-label', $('collapse').title);
-  $('clear').textContent = tr('Clear view', '清空此窗口');
+  $('clear').setAttribute('aria-label', tr('Clear view', '清空此窗口'));
   $('clear').title = tr('Only clears this view, not the host chat', '仅清空此窗口，不删除宿主中的聊天记录');
   $('clear').hidden = !hasHistory || busy || selectionDraft;
-  $('empty').hidden = hasHistory;
+  $('empty').hidden = hasHistory || selectionDraft;
+  if ($('empty').hidden) $('question').removeAttribute('aria-describedby');
+  else $('question').setAttribute('aria-describedby', 'reader-chat-help');
   $('welcome').textContent = tr('Ask while you read', '边读边问');
   $('help').textContent = scope?.chat
     ? tr('Only your question is sent unless you add page text. Replies here won’t create notes.',
       '默认只发问题，需要时可附上本页文字。回答留在这里，不写入批注。')
     : tr('Copy your question to a chat connected to PDF Reader MCP. Paste follow-ups in the same chat.',
       '将提问指令复制到已连接 PDF Reader MCP 的对话中。追问时，粘贴到同一个对话。');
-  $('question').placeholder = hasHistory ? tr('Ask a follow-up…', '继续追问…') : tr('Ask a question…', '输入问题…');
+  $('question').placeholder = excerpt?.selected ? tr('Ask about this passage…', '针对这段文字提问…') : hasHistory ? tr('Ask a follow-up…', '继续追问…') : tr('Ask a question…', '输入问题…');
   $('question').setAttribute('aria-label', tr('Question for the Agent', '向 Agent 提问'));
   $('question').readOnly = busy;
   $('question').rows = selectionDraft ? 1 : 2;
-  $('page').textContent = excerpt?.selected ? tr('Selected text ×', '已选文字 ×') : loading ? tr('Reading…', '读取中…') : excerpt
+  const pageLabel = excerpt?.selected ? tr('Selected text ×', '已选文字 ×') : loading ? tr('Reading…', '读取中…') : excerpt
     ? tr('Page ' + excerpt.page + ' text ×', '第 ' + excerpt.page + ' 页文字 ×')
     : tr('+ Page ' + M1State.page + ' text', '＋ 第 ' + M1State.page + ' 页文字');
+  $('page').setAttribute('aria-label', pageLabel);
+  $('quote').textContent = excerpt ? excerpt.text.replace(/\s+/g, ' ').trim() : '+';
   $('page').setAttribute('aria-pressed', String(Boolean(excerpt)));
   $('page').disabled = busy;
-  $('page').title = excerpt ? tr('Remove excerpt', '移除节选') : tr('Review up to 4,000 characters before sending', '发送前核对最多 4,000 字的节选');
-  $('send').textContent = scope?.chat ? tr('Send', '发送') : tr('Copy for Agent', '复制提问指令');
+  $('page').hidden = waiting;
+  $('recopy').hidden = !pending?.copyPrompt;
+  $('recopy').textContent = tr('Copy again', '重新复制指令');
+  $('page').title = excerpt ? tr('Remove excerpt', '移除节选') : pageLabel;
+  $('send').classList.toggle('direct', Boolean(scope?.chat));
+  $('send').title = scope?.chat
+    ? tr('Use the current Agent conversation’s model', '使用当前 Agent 对话的模型')
+    : tr('Paste into an Agent conversation to use its model', '粘贴到 Agent 对话后使用该对话的模型');
+  $('send').querySelector('span').textContent = scope?.chat ? tr('Send', '发送') : tr('Copy for Agent', '复制提问指令');
   $('send').disabled = busy || !scope?.fp || !$('question').value.trim();
   $('send').hidden = Boolean(pending);
   $('stop').hidden = !pending;
-  $('stop').textContent = tr('Stop waiting', '停止等待');
+  $('stop').title = tr('Stop waiting', '停止等待');
+  $('stop').setAttribute('aria-label', $('stop').title);
   schedulePosition();
 }
 
@@ -282,7 +319,12 @@ async function receive(turn) {
       return;
     }
     if (result.status !== 'pending') throw new Error('Reply unavailable');
-    if (turn.failures) status(turn.waiting);
+    if (turn.helpAt && performance.now() >= turn.helpAt) {
+      turn.helpAt = null;
+      turn.waiting = tr('Still waiting. Check the host chat. Replies here require pdf_chat_reply and the same notes library.',
+        '仍在等候，请查看宿主对话。页内回传需要宿主支持 pdf_chat_reply 并连接同一笔记库。');
+      status(turn.waiting);
+    } else if (turn.failures) status(turn.waiting);
     turn.failures = 0;
   } catch {
     if (!current(turn)) return syncReaderChat();
@@ -373,7 +415,13 @@ async function submit() {
     const bubble = document.createElement('div');
     bubble.className = 'reader-chat-ask';
     bubble.dir = 'auto';
-    bubble.textContent = (excerpt ? tr('Page ' + excerpt.page, '第 ' + excerpt.page + ' 页') + '\n' : '') + question;
+    if (excerpt && !excerpt.selected) {
+      const citation = document.createElement('div');
+      citation.className = 'chat-citation';
+      citation.textContent = tr('p. ' + excerpt.page, '第 ' + excerpt.page + ' 页') + ' · ' + excerpt.text.replace(/\s+/g, ' ').trim();
+      bubble.append(citation);
+    }
+    bubble.append(question);
     turn.card.append(bubble);
     selectionDraft = false;
     $('log').append(turn.card);
@@ -382,8 +430,10 @@ async function submit() {
     excerpt = null;
     render();
     $('scroll').scrollTop = $('scroll').scrollHeight;
-    turn.waiting = chat ? tr('Waiting for the Agent…', '正在等候 Agent 回答…')
-      : tr('Paste the instruction in your host chat to receive a reply.', '请把指令粘贴到宿主对话，以接收回答。');
+    turn.waiting = chat ? tr('Waiting for the Agent…', '正在等待回答…')
+      : tr('Paste in your Agent chat to get a reply.', '请将指令粘贴到对话中，等待回传。');
+    turn.initialWaiting = turn.waiting;
+    turn.helpAt = started + 30_000;
     turn.until = started + Math.min(grant.ttl, 900) * 1000;
     turn.failures = 0;
     status(turn.waiting);
@@ -396,11 +446,15 @@ async function submit() {
       const sent = await deadline(Promise.resolve(chat.send.call(chat.agent, prompt, chat.id)));
       if (sent === false || sent?.ok === false) throw new Error('Unconfirmed delivery');
     } else {
-      await deadline(copyChatPrompt(prompt, () => current(turn), tr('Copied. Paste into your Agent chat.', '已复制，请粘贴到 Agent 对话。')));
+      turn.copyPrompt = () => copyChatPrompt(prompt, () => current(turn),
+        tr('Copied. Paste into your Agent chat.', '已复制，请粘贴到 Agent 对话。'));
+      render();
+      await deadline(turn.copyPrompt());
     }
   } catch {
     if (!current(turn)) return syncReaderChat();
     if (!turn.card) return finish(turn, tr('Not sent. Check the reader and MCP, then retry.', '未发送。请检查阅读器和 MCP 后重试。'));
+    turn.helpAt = null;
     turn.waiting = tr('Delivery unconfirmed. Check the host chat before retrying.', '未确认送达。重试前请先检查宿主对话。');
     turn.waitingForReply = false;
     status(turn.waiting);
@@ -454,6 +508,7 @@ export function initReaderChat() {
   $('collapse').onclick = () => toggle(false);
   $('page').onclick = attachPage;
   $('send').onclick = submit;
+  $('recopy').onclick = () => pending?.copyPrompt?.();
   $('stop').onclick = () => {
     if (!pending) return;
     finish(pending, tr('Stopped waiting. A message already sent cannot be recalled.', '已停止等待。发出的消息无法撤回。'));
@@ -486,6 +541,7 @@ export function initReaderChat() {
     render();
   });
   on('state:lang', render);
+  on('state:ai-config', render);
   const shell = $().parentElement;
   shell.querySelector('#viewer-container').addEventListener('scroll', schedulePosition, { passive: true });
   window.visualViewport?.addEventListener('resize', schedulePosition, { passive: true });

@@ -183,26 +183,29 @@
         </button>
         <section id="reader-chat" aria-labelledby="reader-chat-title" hidden>
           <header>
-            <h2 id="reader-chat-title"></h2>
-            <i id="reader-chat-light" class="reader-chat-light" aria-hidden="true" hidden></i>
-            <button id="reader-chat-clear" type="button" class="tbtn"></button>
+            <h2 id="reader-chat-title" class="sr-only"></h2>
+            <button id="reader-chat-clear" type="button" class="icon-btn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M10 14l1-4 8-8 3 3-8 8-4 1Z"/></svg></button>
             <button id="reader-chat-collapse" type="button" class="icon-btn">
               <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 9 7 7 7-7"/></svg>
             </button>
           </header>
+          <div id="reader-chat-empty" class="sr-only">
+            <strong id="reader-chat-welcome"></strong>
+            <p id="reader-chat-help"></p>
+          </div>
           <div id="reader-chat-scroll">
-            <div id="reader-chat-empty">
-              <strong id="reader-chat-welcome"></strong>
-              <p id="reader-chat-help"></p>
-            </div>
             <div id="reader-chat-log" role="log" aria-live="polite" aria-labelledby="reader-chat-title"></div>
           </div>
-          <p id="reader-chat-status" role="status" hidden></p>
+          <div class="chat-feedback">
+            <i id="reader-chat-light" class="reader-chat-light" aria-hidden="true" hidden></i>
+            <p id="reader-chat-status" role="status" hidden></p>
+          </div>
           <div id="reader-chat-compose">
+            <button id="reader-chat-page" type="button" aria-pressed="false"><span id="reader-chat-quote" dir="auto"></span></button>
             <textarea id="reader-chat-question" rows="2" maxlength="4000" dir="auto" autocomplete="off" spellcheck="false"></textarea>
             <div>
-              <button id="reader-chat-page" type="button" aria-pressed="false"></button>
-              <button id="reader-chat-send" type="button" class="primary-btn small"></button>
+              <button id="reader-chat-send" type="button"><span></span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+              <button id="reader-chat-recopy" type="button" class="tbtn" hidden></button>
               <button id="reader-chat-stop" type="button" class="tbtn" hidden></button>
             </div>
           </div>
@@ -301,7 +304,8 @@
             <button type="button" class="tbtn" data-act="comment" id="sel-comment">Note</button>
             <button type="button" class="tbtn strong" data-act="annotate" id="sel-annotate" title="Answer as an annotation at this selection"><svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.5 7.5L3 20.5l1.5-5A8.5 8.5 0 1 1 21 11.5Z"/><path class="ico-fill" d="M12 8.1Q12.6 11.4 15.9 12Q12.6 12.6 12 15.9Q11.4 12.6 8.1 12Q11.4 11.4 12 8.1Z"/></svg><span class="btn-lbl">Ask &amp; annotate</span></button>
             <button type="button" class="tbtn" data-act="chat" id="sel-chat" aria-controls="reader-chat" hidden>
-              <svg class="ico ico-xs" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a8 8 0 0 1-11 7l-6 2 2-6a8 8 0 1 1 15-3Z"/><path d="M9 10h7m-7 3h4"/></svg><span>Chat here</span>
+              <span>Chat here</span>
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
             </button>
             <button type="button" class="tbtn" data-act="tray" id="sel-tray" title="Collect this selection for a chat question">＋ Add to chat</button>
             <button type="button" class="tbtn" data-act="copy" id="sel-copy">Copy</button>

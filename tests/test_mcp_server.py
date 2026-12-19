@@ -2896,6 +2896,11 @@ class TestM1Pr2TrayAiTasksAndNotesDrafts(unittest.TestCase):
         self.assertEqual(slot["ttl"], 900)
         return dict(data, token=slot["token"])
 
+    def test_codex_thread_precedes_stale_sidecar_state(self):
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "test-thread"}, clear=True), \
+                patch.object(self.srv, "reader_state", side_effect=AssertionError("stale state consulted")):
+            self.assertFalse(self.srv._is_antigravity_host())
+
     def test_reader_chat_scoped_encrypted_and_repeatable(self):
         import pdf_chat
         def notes_snapshot():

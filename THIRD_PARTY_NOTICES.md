@@ -15,4 +15,4 @@ The reader bundles KaTeX 0.16.21 JavaScript, CSS and WOFF2 fonts from the [KaTeX
 
 ## LobeHub Icons (`@lobehub/icons-static-svg`)
 
-Official brand SVG icons (`claude-color`, `antigravity-color`, `gemini-color`, `openai`, `deepseek-color`) embedded in `sidecars/reader/modules/agent-beacon.js` are sourced from [@lobehub/icons-static-svg](https://github.com/lobehub/lobe-icons) under the MIT License (Copyright (c) 2023 LobeHub). All trademarks and brand marks belong to their respective owners.
+Brand SVG icons (`claude-color`, `antigravity-color`, `gemini-color`, `openai`, `deepseek-color`) embedded in `sidecars/reader/modules/agent-beacon.js` are sourced from [@lobehub/icons-static-svg 1.107.0](https://www.npmjs.com/package/@lobehub/icons-static-svg/v/1.107.0) under the MIT License (Copyright (c) 2023 LobeHub). All trademarks and brand marks belong to their respective owners.
