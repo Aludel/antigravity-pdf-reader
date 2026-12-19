@@ -19,7 +19,9 @@ done
 
 unzip -q "$root/dist/pdf-reader-v$version.mcpb" -d "$work/mcpb"
 unzip -q "$root/dist/pdf-reader-v$version.zip" -d "$work/zip"
-py="$work/wheel/bin/python"
+python -m venv "$work/plugins"
+py="$work/plugins/bin/python"
+"$py" -m pip install -r "$work/mcpb/requirements.txt" -r "$work/zip/pdf-reader/requirements.txt"
 "$py" "$smoke" mcpb "$version" "$root/manifest.json" "$work/mcpb"
 "$py" "$smoke" zip "$version" "$root/manifest.json" "$work/zip/pdf-reader"
 (
