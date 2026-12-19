@@ -44,7 +44,7 @@ jobs:
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             args+=(--version "$EXPECTED_VERSION")
           fi
-          version=$(python bin/check-release.py "${args[@]}")
+          version=$(python scripts/check-release.py "${args[@]}")
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v6
@@ -55,7 +55,7 @@ jobs:
         run: |
           python -m pip install build
           python -m build
-          bash bin/build-release-bundles.sh dist
+          bash scripts/build-release-bundles.sh dist
 
       - name: Install and smoke-test exact artifacts
         env:

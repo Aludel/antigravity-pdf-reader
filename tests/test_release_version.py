@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("check_release", ROOT / "bin" / "check-release.py")
+SPEC = importlib.util.spec_from_file_location("check_release", ROOT / "scripts" / "check-release.py")
 RELEASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(RELEASE)
 

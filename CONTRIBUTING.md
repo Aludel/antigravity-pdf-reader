@@ -141,7 +141,7 @@ the versioned MCPB URL in `server.json`. Review both READMEs and release notes
 for any version or download references. Then run:
 
 ~~~bash
-python3 bin/check-release.py --version 3.0.3  # substitute the intended version
+python3 scripts/check-release.py --version 3.0.3  # substitute the intended version
 ~~~
 
 **Release preflight** runs on PRs and can also be dispatched on a branch

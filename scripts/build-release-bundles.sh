@@ -6,7 +6,7 @@ if [[ $# != 1 ]]; then
   echo "Usage: $0 OUTPUT_DIRECTORY" >&2
   exit 2
 fi
-version=$(python3 bin/check-release.py)
+version=$(python3 scripts/check-release.py)
 out=$1
 mkdir -p "$out"
 files=(
