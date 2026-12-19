@@ -963,6 +963,9 @@ test('host delivery timeout does not retry or accept a late acknowledgement', as
   accept();
   await Promise.resolve();
   assert.equal(calls, 1);
+  for (const result of [false, { ok: false }]) {
+    assert.equal(await sendQuestionToChat({ ...chat, send: async () => result }, 'test question'), false);
+  }
   assert.equal(await sendQuestionToChat({ ...chat, send: () => undefined }, 'test question'), true);
   assert.equal(await sendQuestionToChat({ ...chat, send: () => Promise.reject(new Error('offline')) }, 'test question'), false);
 });

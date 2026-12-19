@@ -4,7 +4,7 @@ import { mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { apiPost } from './api.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
-import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter } from './question-delivery.js';
+import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter, sendToAgent } from './question-delivery.js';
 import { M1State, tr } from './state.js';
 import { copyChatPrompt } from './tray.js';
 
@@ -443,8 +443,15 @@ async function submit() {
     if (chat) {
       turn.waitingForReply = true;
       render();
-      const sent = await deadline(Promise.resolve(chat.send.call(chat.agent, prompt, chat.id)));
-      if (sent === false || sent?.ok === false) throw new Error('Unconfirmed delivery');
+      // A timeout only changes the status. A later explicit decline still
+      // closes this exact turn, unless it already ended or changed views.
+      const delivery = Promise.resolve(sendToAgent(chat, prompt)).then(sent => {
+        if (current(turn) && (sent === false || sent?.ok === false)) {
+          finish(turn, tr('The host declined delivery. Check your chat before retrying.',
+            '宿主拒绝发送，已恢复草稿。请检查对话后重试。'));
+        }
+      });
+      await deadline(delivery);
     } else {
       turn.copyPrompt = () => copyChatPrompt(prompt, () => current(turn),
         tr('Copied. Paste into your Agent chat.', '已复制，请粘贴到 Agent 对话。'));
