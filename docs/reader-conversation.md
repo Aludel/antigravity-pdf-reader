@@ -16,7 +16,7 @@ There are still two intents: **ask & annotate** a selected passage or crop, and 
 | --- | --- | --- |
 | An active conversation ID and Agent `sendMessage`, plus the full PDF Reader MCP server with `pdf_chat_reply` | Confirm **Send to chat** | The Agent calls `pdf_chat_reply`; the reader displays the answer. The send API return value is not a reply. |
 | A host with the full MCP reply tool but no direct send, such as a standalone reader paired with Claude Desktop, DeepSeek Harness or Codex | Choose **Copy for Agent** and paste into the same connected chat | The same reply tool returns the answer. If copying is blocked, copy manually from the dialog. |
-| The private ChatGPT connector (only `pdf_current`, `pdf_add_note` and `pdf_graph_batch`) | Use **Add to chat** for selections and crops | Read the answer in ChatGPT. This connector intentionally has no in-page reply tool. |
+| The private ChatGPT connector | By default use **Add to chat**. For in-page replies, start the adapter with `--enable-chat-reply` and paste the reviewed in-page instruction. | Only the opt-in tool can return an answer to the pane. Tray answers stay in ChatGPT. |
 | No reply tool, different notes directory, or a stale build | Use the host chat to check delivery; update the reader and MCP from the same revision | Answers do not automatically appear in the pane. Stop waiting before deliberately retrying. |
 
 These are capability requirements, not claims of live deployment testing. Use one private host conversation. The Agent’s MCP server and the running reader gateway must access the same local PDF Reader notes library (including its SQLite database). The viewer does not start an Agent or require a specific provider.

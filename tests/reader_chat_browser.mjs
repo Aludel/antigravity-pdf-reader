@@ -47,7 +47,8 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 async def run():
-    params = StdioServerParameters(command=sys.executable, args=['server/mcp_server.py'],
+    args = ['server/chatgpt_mcp.py', '--enable-chat-reply'] if '--chatgpt' in sys.argv else ['server/mcp_server.py']
+    params = StdioServerParameters(command=sys.executable, args=args,
         env={key: val for key, val in os.environ.items() if key.startswith("PDF_READER_")})
     async with stdio_client(params) as streams, ClientSession(*streams) as client:
         await client.initialize()
@@ -56,7 +57,7 @@ async def run():
             reply = await client.call_tool("pdf_chat_reply", json.loads(line))
             print("rejected" if reply.isError else "accepted")
 asyncio.run(run())
-`], { env, stdio: ['pipe', 'pipe', 'inherit'] });
+`, ...process.argv.slice(2)], { env, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = createInterface({ input: mcp.stdout });
   const checkInstruction = (text, question, excerptKey) => {
     // Inspect the JSON payload without including the reply token in diagnostics.
