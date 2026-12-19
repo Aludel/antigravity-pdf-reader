@@ -138,9 +138,11 @@ Before creating the next stable tag, choose an unused version (check GitHub
 tags and PyPI). Update `pyproject.toml`, `package.json`, `plugin.json`,
 `.claude-plugin/plugin.json`, `manifest.json`, and both version fields and
 the versioned MCPB URL in `server.json`. Review both READMEs and release notes
-for any version or download references. Then run:
+for any version or download references. Then run (the dependency install is
+only needed with Python 3.10):
 
 ~~~bash
+python3 -m pip install -r scripts/release-requirements.txt
 python3 scripts/check-release.py --version 3.0.3  # substitute the intended version
 ~~~
 
@@ -160,7 +162,11 @@ download matches `SHA256SUMS`. Do not rebuild or move the tag for the registry
 checksum update.
 
 Publishing the GitHub release triggers PyPI publication only after the same
-preflight verifies the actual tag and the normal CI passes. If publication
-fails transiently, rerun failed jobs on that release run. If the tag or package
-version was wrong, fix the manifests and use a new version; don't move the
-existing public tag.
+preflight builds the exact event commit and normal CI passes. Publication
+also checks that the remote tag still points to that commit immediately before
+upload. If an upload fails partway through, rerun only the failed publish job
+to reuse the tested artifacts. It checks existing PyPI filenames and SHA-256
+digests, uploads only missing files, and refuses to proceed on a mismatch.
+Do not rerun successful build jobs to recover a partial upload: rebuilt files
+may differ. If the tag, version, or published artifacts were wrong, correct
+the source and use a new version; don't move the existing public tag.

@@ -25,12 +25,24 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+      - name: Test the release gate on Python 3.10
+        run: |
+          python -m pip install -r scripts/release-requirements.txt
+          python -m unittest discover -s scripts -p 'test_release*.py'
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
       - name: Test the release gate
-        run: python -m unittest discover -s tests -p test_release_version.py
+        run: python -m unittest discover -s scripts -p 'test_release*.py'
 
       - name: Check release version
         id: version
@@ -40,6 +52,7 @@ jobs:
         run: |
           args=()
           if [[ "$REQUIRE_RELEASE_TAG" == true ]]; then
+            test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
             args+=(--ref "$GITHUB_REF")
           elif [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             args+=(--version "$EXPECTED_VERSION")

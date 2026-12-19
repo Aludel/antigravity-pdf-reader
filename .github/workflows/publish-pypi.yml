@@ -20,15 +20,29 @@ jobs:
     needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - uses: actions/download-artifact@v4
         with:
           name: distributions
           path: artifacts/
-      - name: Select only Python distributions
+      - name: Stage only missing, verified Python distributions
+        id: stage
         run: |
-          mkdir dist
-          cp artifacts/*.whl artifacts/*.tar.gz dist/
+          version=$(python scripts/check-release.py --ref "$GITHUB_REF")
+          count=$(python scripts/stage-pypi.py "$version" artifacts dist)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "$count Python distribution(s) remain to upload."
+      - name: Verify that the release tag still names the event commit
+        run: bash scripts/check-tag-commit.sh "$GITHUB_REF" "$GITHUB_SHA"
       - name: Publish package distributions to PyPI
+        if: steps.stage.outputs.count != '0'
         uses: pypa/gh-action-pypi-publish@release/v1

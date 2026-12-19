@@ -19,11 +19,14 @@ done
 
 unzip -q "$root/dist/pdf-reader-v$version.mcpb" -d "$work/mcpb"
 unzip -q "$root/dist/pdf-reader-v$version.zip" -d "$work/zip"
-python -m venv "$work/plugins"
-py="$work/plugins/bin/python"
-"$py" -m pip install -r "$work/mcpb/requirements.txt" -r "$work/zip/pdf-reader/requirements.txt"
-"$py" "$smoke" mcpb "$version" "$root/manifest.json" "$work/mcpb"
-"$py" "$smoke" zip "$version" "$root/manifest.json" "$work/zip/pdf-reader"
+for spec in "mcpb:$work/mcpb" "zip:$work/zip/pdf-reader"; do
+  kind=${spec%%:*}
+  bundle=${spec#*:}
+  python -m venv "$work/${kind}-venv"
+  py="$work/${kind}-venv/bin/python"
+  "$py" -m pip install -r "$bundle/requirements.txt"
+  "$py" "$smoke" "$kind" "$version" "$root/manifest.json" "$bundle"
+done
 (
   cd "$root/dist"
   sha256sum "antigravity_pdf_reader-$version"-* "antigravity_pdf_reader-$version.tar.gz" \
