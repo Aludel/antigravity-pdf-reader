@@ -3,7 +3,7 @@
 import { apiPost } from './api.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
-import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter } from './question-delivery.js';
+import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter, sendToAgent } from './question-delivery.js';
 import { M1State, tr } from './state.js';
 import { copyChatPrompt } from './tray.js';
 
@@ -393,8 +393,11 @@ async function submit() {
     if (chat) {
       turn.waitingForReply = true;
       render();
-      const sent = await deadline(Promise.resolve(chat.send.call(chat.agent, prompt, chat.id)));
-      if (sent === false || sent?.ok === false) throw new Error('Unconfirmed delivery');
+      const sent = await deadline(Promise.resolve(sendToAgent(chat, prompt)));
+      if (current(turn) && (sent === false || sent?.ok === false)) {
+        return finish(turn, tr('The host declined delivery. Check your chat before retrying.',
+          '宿主拒绝发送，已恢复草稿。请检查对话后重试。'));
+      }
     } else {
       await deadline(copyChatPrompt(prompt, () => current(turn), tr('Copied. Paste into your Agent chat.', '已复制，请粘贴到 Agent 对话。')));
     }

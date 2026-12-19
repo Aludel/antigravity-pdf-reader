@@ -269,8 +269,9 @@ asyncio.run(run())
   await page.evaluate(() => {
     window.messages = [];
     window.sidecar.conversationId = 'host-reader';
-    window.sidecar.agent = { sendMessage: async (text, id) => {
-      window.messages.push({ text, id });
+    window.sidecar.agent = { model: 'host-model-a', async sendMessage(text, id, ...options) {
+      if (window.decline) return { ok: false };
+      window.messages.push({ text, id, model: this.model, options });
       return { text: 'Not an MCP reply' };
     } };
     window.__pdfReaderM1.refreshQuestionDestinations();
@@ -346,6 +347,8 @@ asyncio.run(run())
   await page.locator('.reader-chat-answer .katex').first().waitFor();
   assert.equal(await page.locator('#reader-chat-log').getByText('Not an MCP reply').count(), 0);
 
+  // The user switches the model in the host without changing conversations.
+  await page.evaluate(() => { window.sidecar.agent.model = 'host-model-b'; });
   await page.locator('#reader-chat-page').click();
   await page.locator('#reader-chat-page[aria-pressed="true"]').waitFor();
   await q.fill('What happens if it is too large?');
@@ -355,7 +358,10 @@ asyncio.run(run())
   assert.doesNotMatch(preview, /Unshared annotation/);
   await page.locator('#handoff-confirm').click();
   await page.waitForFunction(() => window.messages.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.messages.map(({ id, model, options }) => [id, model, options])),
+    [['host-reader', 'host-model-a', []], ['host-reader', 'host-model-b', []]]);
   const second = await page.evaluate(() => window.messages[1].text);
+  assert.ok(!/host-model-[ab]/.test(first + second), 'no model selection embedded in the prompts');
   const withPage = checkInstruction(second, 'What happens if it is too large?', 'page_excerpt');
   assert.match(withPage.page_excerpt, /Gradient descent/);
   assert.ok(second.includes('For a clear follow-up, use the last in-page answer here only to clarify meaning, never as PDF evidence.'));
@@ -432,6 +438,9 @@ asyncio.run(run())
   });
   await q.fill('Do not re-route my question');
   await q.press('Enter');
+  // A queued close event from the previous review must not resolve this one.
+  await page.locator('#handoff-review[open]').dispatchEvent('close');
+  assert.equal(await page.locator('#reader-chat-preview').isVisible(), true);
   await page.locator('#handoff-confirm').click();
   await page.waitForFunction(() => Boolean(window.releaseGrant));
   const revoked = page.waitForResponse(r => r.url().endsWith('/api/reader-chat') && r.request().postDataJSON().op === 'cancel');
@@ -443,6 +452,15 @@ asyncio.run(run())
   await revoked;
   assert.equal(await page.evaluate(() => window.messages.length), 4);
   assert.equal(await q.inputValue(), '');
+
+  await page.evaluate(() => { window.decline = true; });
+  await q.fill('Declined question');
+  await q.press('Enter');
+  await page.locator('#handoff-confirm').click();
+  await page.locator('#reader-chat-status').filter({ hasText: 'declined' }).waitFor();
+  assert.equal(await q.inputValue(), 'Declined question');
+  assert.equal(await q.isEditable(), true);
+  await page.evaluate(() => { window.decline = false; });
 
   const switching = await submit('Clear on book switch', 5);
   // A real versioned open request is consumed by the running viewer's poll.
