@@ -9,14 +9,17 @@ permissions:
 
 jobs:
   verify:
+    if: github.event.release.prerelease == false
     uses: ./.github/workflows/ci.yml
 
   build:
+    if: github.event.release.prerelease == false
     uses: ./.github/workflows/release-preflight.yml
     with:
       validate_tag: true
 
   pypi-publish:
+    if: github.event.release.prerelease == false
     needs: [verify, build]
     runs-on: ubuntu-latest
     permissions:

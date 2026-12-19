@@ -161,7 +161,7 @@ record the SHA-256 of the actual uploaded MCPB in `server.json` and verify the
 download matches `SHA256SUMS`. Do not rebuild or move the tag for the registry
 checksum update.
 
-Publishing the GitHub release triggers PyPI publication only after the same
+Publishing a non-prerelease on GitHub triggers PyPI publication only after the same
 preflight builds the exact event commit and normal CI passes. Publication
 also checks that the remote tag still points to that commit immediately before
 upload. If an upload fails partway through, rerun only the failed publish job
