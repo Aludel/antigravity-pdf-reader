@@ -393,11 +393,15 @@ async function submit() {
     if (chat) {
       turn.waitingForReply = true;
       render();
-      const sent = await deadline(Promise.resolve(sendToAgent(chat, prompt)));
-      if (current(turn) && (sent === false || sent?.ok === false)) {
-        return finish(turn, tr('The host declined delivery. Check your chat before retrying.',
-          '宿主拒绝发送，已恢复草稿。请检查对话后重试。'));
-      }
+      // A timeout only changes the status. A later explicit decline still
+      // closes this exact turn, unless it already ended or changed views.
+      const delivery = Promise.resolve(sendToAgent(chat, prompt)).then(sent => {
+        if (current(turn) && (sent === false || sent?.ok === false)) {
+          finish(turn, tr('The host declined delivery. Check your chat before retrying.',
+            '宿主拒绝发送，已恢复草稿。请检查对话后重试。'));
+        }
+      });
+      await deadline(delivery);
     } else {
       await deadline(copyChatPrompt(prompt, () => current(turn), tr('Copied. Paste into your Agent chat.', '已复制，请粘贴到 Agent 对话。')));
     }

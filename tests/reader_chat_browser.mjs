@@ -270,7 +270,7 @@ asyncio.run(run())
     window.messages = [];
     window.sidecar.conversationId = 'host-reader';
     window.sidecar.agent = { model: 'host-model-a', async sendMessage(text, id, ...options) {
-      if (window.decline) return { ok: false };
+      if (window.decline) return new Promise(resolve => { window.rejectSend = () => resolve({ ok: false }); });
       window.messages.push({ text, id, model: this.model, options });
       return { text: 'Not an MCP reply' };
     } };
@@ -457,6 +457,8 @@ asyncio.run(run())
   await q.fill('Declined question');
   await q.press('Enter');
   await page.locator('#handoff-confirm').click();
+  await page.locator('#reader-chat-status').filter({ hasText: 'Delivery unconfirmed' }).waitFor({ timeout: 20000 });
+  await page.evaluate(() => window.rejectSend());
   await page.locator('#reader-chat-status').filter({ hasText: 'declined' }).waitFor();
   assert.equal(await q.inputValue(), 'Declined question');
   assert.equal(await q.isEditable(), true);
