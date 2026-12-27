@@ -178,7 +178,7 @@ function httpRequest(port, path, headers, payload = null) {
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf-8') }));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf-8') }));
       },
     );
     req.on('error', reject);
@@ -388,6 +388,95 @@ test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test',
     assert.deepEqual(readdirSync(run).sort(), [live, unrelated, 'library-scope'].sort());
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('standalone reader HTTP server blocks framing via response headers and Fetch Metadata', async (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'pdf-reader-framing-'));
+  let child = null;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+      child.kill('SIGTERM');
+      await exited;
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  child = spawn(process.execPath, [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone'], {
+    env: {
+      ...process.env,
+      PDF_READER_NOTES_DIR: join(tmp, 'notes'),
+      PDF_READER_RUN_DIR: join(tmp, 'run'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const url = await new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    const timer = setTimeout(() => reject(new Error(`Timed out waiting for standalone server.\nstdout=${stdout}\nstderr=${stderr}`)), 10000);
+    child.stdout.on('data', (chunk) => {
+      stdout += chunk.toString('utf-8');
+      const m = stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[0]);
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk.toString('utf-8');
+    });
+    child.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`standalone server exited early (${code}): ${stderr}`));
+    });
+  });
+
+  const port = Number(new URL(url).port);
+  const assertAntiFramingHeaders = (res, label) => {
+    assert.equal(res.headers['cross-origin-resource-policy'], 'same-origin', `${label}: CORP`);
+    assert.equal(res.headers['x-frame-options'], 'DENY', `${label}: X-Frame-Options`);
+    assert.equal(res.headers['content-security-policy'], "frame-ancestors 'none'", `${label}: CSP`);
+  };
+
+  const page = await httpRequest(port, '/', { 'Sec-Fetch-Dest': 'document' });
+  assert.equal(page.status, 200);
+  assertAntiFramingHeaders(page, 'GET /');
+
+  const preload = await httpRequest(port, '/preload.js', { 'Sec-Fetch-Dest': 'script' });
+  assert.equal(preload.status, 200);
+  assertAntiFramingHeaders(preload, 'GET /preload.js');
+  const tokenMatch = preload.body.match(/'x-pdf-reader-token': '([a-f0-9]+)'/);
+  assert.ok(tokenMatch, 'Expected x-pdf-reader-token in /preload.js');
+
+  const healthz = await httpRequest(port, '/healthz', {});
+  assert.equal(healthz.status, 200);
+  assertAntiFramingHeaders(healthz, 'GET /healthz');
+
+  const missing = await httpRequest(port, '/does-not-exist', {});
+  assert.equal(missing.status, 404);
+  assertAntiFramingHeaders(missing, 'GET 404');
+
+  const apiUnauth = await httpRequest(port, '/api/health', { Origin: url }, {});
+  assert.equal(apiUnauth.status, 403);
+  assertAntiFramingHeaders(apiUnauth, 'POST /api/health unauth');
+
+  const apiAuth = await httpRequest(port, '/api/health', { 'x-pdf-reader-token': tokenMatch[1], Origin: url }, {});
+  assert.equal(apiAuth.status, 200);
+  assertAntiFramingHeaders(apiAuth, 'POST /api/health auth');
+
+  const badOrigin = await httpRequest(port, '/api/health', { 'x-pdf-reader-token': tokenMatch[1], Origin: 'https://evil.example' }, {});
+  assert.equal(badOrigin.status, 403);
+  assertAntiFramingHeaders(badOrigin, 'bad Origin');
+
+  for (const dest of ['iframe', 'frame', 'fencedframe', 'embed', 'object', 'IFRAME', 'document, iframe']) {
+    for (const path of ['/', '/preload.js', '/healthz']) {
+      const framed = await httpRequest(port, path, { 'Sec-Fetch-Dest': dest });
+      assert.equal(framed.status, 403, `${path} with Sec-Fetch-Dest: ${dest}`);
+      assert.equal(framed.body, '', `${path} with Sec-Fetch-Dest: ${dest} must not return content`);
+      assertAntiFramingHeaders(framed, `${path} framed (${dest})`);
+    }
   }
 });
 

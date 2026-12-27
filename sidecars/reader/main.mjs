@@ -1714,6 +1714,14 @@ function sendHttp(res, out) {
   res.end(json);
 }
 
+const STANDALONE_FRAME_DESTS = new Set(['frame', 'iframe', 'fencedframe', 'embed', 'object']);
+
+function isFramedRequest(req) {
+  const raw = req.headers['sec-fetch-dest'];
+  const values = Array.isArray(raw) ? raw : (typeof raw === 'string' ? [raw] : []);
+  return values.some((v) => v.split(',').some((token) => STANDALONE_FRAME_DESTS.has(token.trim().toLowerCase())));
+}
+
 function startStandaloneServer() {
   const basePort = parseInt(process.env.PDF_READER_PORT || '18765', 10) || 18765;
   const server = http.createServer(async (req, res) => {
@@ -1721,7 +1729,9 @@ function startStandaloneServer() {
       const host = `127.0.0.1:${req.socket.localPort}`;
       const origin = req.headers.origin;
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-      if (req.headers.host !== host || (origin !== undefined && origin !== `http://${host}`)) {
+      res.setHeader('X-Frame-Options', 'DENY');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+      if (req.headers.host !== host || (origin !== undefined && origin !== `http://${host}`) || isFramedRequest(req)) {
         res.writeHead(403).end();
         return;
       }
