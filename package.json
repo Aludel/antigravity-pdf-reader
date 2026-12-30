@@ -46,7 +46,7 @@
     "server.json"
   ],
   "scripts": {
-    "test": "node --test tests/mcp_tools.test.mjs tests/notes_split.test.mjs tests/direct_stream.test.mjs"
+    "test": "node --test tests/mcp_tools.test.mjs tests/notes_split.test.mjs tests/direct_stream.test.mjs tests/reader_modules.test.mjs"
   },
   "publishConfig": {
     "access": "public"

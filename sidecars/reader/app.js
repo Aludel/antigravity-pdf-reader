@@ -12,6 +12,12 @@
  *
  * Loaded by loader.js from a blob: URL; loader.js has already put pdf.js on globalThis.
  */
+import { I18N } from './modules/i18n.js';
+import { COLORS, createReaderPreferences } from './modules/prefs.js';
+import { clamp, mergeRects, quarterTurnRect, selectionRect, unionRects } from './modules/geometry.js';
+import { cleanQuote, matchQuote } from './modules/quotes.js';
+import { createReaderMenus } from './modules/menus.js';
+
 const { pdfjsLib, pdfjsViewer } = globalThis;
 
 const asset = (path) => new URL(path, location.href).href;
@@ -29,7 +35,6 @@ const DOC_OPTIONS = {
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const COLORS = ['yellow', 'red', 'green', 'blue'];
 const SWATCH = { yellow: '#facc15', red: '#fb7185', green: '#34d399', blue: '#60a5fa' };
 const PEN_SELECT = {
   yellow: 'rgba(255, 221, 40, 0.5)',
@@ -38,379 +43,26 @@ const PEN_SELECT = {
   blue: 'rgba(96, 160, 255, 0.4)',
 };
 
-// ---------------------------------------------------------------------------
-// i18n (zh-CN / en, auto-detected from navigator.language, editable in Settings)
-// ---------------------------------------------------------------------------
-
-const I18N = {
-  zh: {
-    openPdf: '打开 PDF',
-    recentPdfs: '最近打开',
-    openLocalPdf: '打开本地 PDF…',
-    openNotesFolder: '打开笔记目录',
-    noRecent: '暂无最近打开的 PDF',
-    emptyTitle: '打开一份 PDF 开始阅读',
-    emptyDesc: '将 PDF 拖到这里，或用下方按钮打开。',
-    emptyHint: '也可以在对话中请助手打开本地 PDF。',
-    dropLabel: '松开鼠标打开 PDF',
-    opening: (n) => `正在打开 ${n}…`,
-    rangeReadFailed: '无法读取这份 PDF 的一部分。请重新打开 PDF 后继续阅读。',
-    rangeReadTimeout: '读取 PDF 数据超时。',
-    rangeReadShort: 'PDF 数据不完整。请确认文件未被移动或替换。',
-    rangeReopen: '重新打开 PDF',
-    importing: (n) => `正在导入 ${n}…`,
-    width: '适宽',
-    pageFit: '整页',
-    toc: '目录',
-    notes: '笔记',
-    all: '全部',
-    yellow: '重点',
-    red: '难点',
-    green: '概念',
-    blue: '疑问',
-    areaChip: '框选',
-    noteChip: '页笔记',
-    qaChip: '历史问答',
-    nativeChip: 'PDF 原生',
-    addNoteChip: '写本页笔记',
-    addNoteTitle: '打开笔记编辑器编写当前页笔记 (N)',
-    noteBtn: '批注',
-    annotateBtn: '提问并批注',
-    annotateTitle: '回答写在这处选区旁，不修改源 PDF',
-    addTrayBtn: '＋ 加入对话',
-    addTrayTitle: '收集这处材料，与其他文字或截图一起在对话中提问',
-    askCrossPage: '批注需锚定同一页。跨页材料可用「加入对话」。',
-    captureUnavailable: '无法读取这张截图，请重新框选。',
-    legacyAnnotationPending: '旧版自动批注尚未确认关闭。正在重试，不会继续续期。',
-    copyBtn: '复制',
-    copyImgBtn: '复制图片',
-    copied: '已复制',
-    copyFailed: '无法自动复制，请手动复制。',
-    copiedImg: '已复制截图到剪贴板',
-    copyImgFail: '复制图片失败。可在阅读器内提问，或加入对话。',
-    highlighted: '✓ 已标注',
-    addComment: '写批注',
-    undo: '撤销',
-    undone: '已撤销',
-    redone: '已重做',
-    nothingUndo: '没有可撤销的操作',
-    nothingRedo: '没有可重做的操作',
-    deletedUndo: '已删除（⌘Z 撤销）',
-    openFirst: '请先打开一个 PDF',
-    penOn: '荧光笔已开启（拖选即高亮，Esc 退出）',
-    penOff: '荧光笔已关闭',
-    areaOn: '框选模式已开启（拖拽拉框，Esc 退出）',
-    areaOff: '框选模式已关闭',
-    areaPillText: '框选模式 · 拖拽截取区域',
-    exitPen: '退出荧光笔 (Esc)',
-    exitArea: '退出框选模式 (Esc)',
-    areaSaved: '已保存区域截图笔记',
-    areaOutside: '框选区域不在页面内',
-    mhView: '视图与工具',
-    mhExport: '导出与文件',
-    settings: '设置',
-    settingsMapBusy: '请先关闭导图。如正在索引，请等待完成或暂停，再打开设置。',
-    settingsLabels: {
-      'settings-title': '阅读器设置',
-      'settings-intro': '设置在此阅读器中立即生效，不会更改 PDF 或笔记。',
-      'settings-reading': '阅读与外观',
-      'settings-lang-label': '界面语言',
-      'settings-night-label': '深色 PDF 页面',
-      'settings-autohide-label': '自动隐藏顶栏',
-      'settings-features': '可选功能',
-      'settings-map-label': '知识导图与 PDF 初始化',
-      'settings-map-help': '首次打开时才加载。关闭会隐藏入口，保留卡片与索引；已加载的模块在重载阅读器后释放。',
-      'settings-previews-label': '悬停预览 PDF 内部链接',
-      'settings-previews-help': '关闭后不渲染预览图，链接仍可点击跳转。',
-      'settings-native-label': '列出 PDF 内嵌批注',
-      'settings-native-help': '关闭后阅读器不提取内嵌批注到列表或辅助标记，不影响原 PDF、链接及你的笔记。',
-      'settings-done': '完成',
-    },
-    openTypora: '在 Typora 打开笔记',
-    openMd: '打开 Markdown 笔记',
-    exportPdf: '导出带批注 PDF',
-    exportPdfShort: '导出 PDF',
-    showFinder: '在 Finder 显示 PDF',
-    openExternal: '用默认应用打开',
-    menuTip: (map) => `H 荧光笔 · A/⌥拖拽 框选 · N 笔记${map ? ' · K 导图' : ''} · ⌘F 搜索`,
-    findPlaceholder: '在文档中搜索…',
-    findPrev: '上一个匹配',
-    findNext: '下一个匹配',
-    noResults: '0 结果',
-    cropHint: '拖拽框选公式、图表或任意区域（Esc 取消）',
-    commentPlaceholder: '添加批注…（⌘Enter 保存，Esc 取消）',
-    cancel: '取消',
-    save: '保存',
-    apply: '应用',
-    resetZero: '重置为 0',
-    offsetTitle: '印刷书页码映射',
-    offsetPrefix: (p) => `当前物理第 ${p} 页 = 书本第`,
-    offsetHintZero: '当前无页码偏移（物理页 = 书本页）',
-    offsetHintVal: (off) => `当前偏移 ${off}（书页 = 物理页 ${off > 0 ? `- ${off}` : `+ ${-off}`}）`,
-    offsetSaved: (off) => (off ? `已保存书页偏移（${off}）` : '已重置书页偏移'),
-    pageInputLabel: '页码',
-    setOffsetTitle: '设置印刷书页码偏移',
-    zoomOutTitle: '缩小 (⌘-)',
-    zoomModeTitle: '切换适宽 / 整页 (⌘0)',
-    zoomInTitle: '放大 (⌘+)',
-    penTitle: '荧光笔 (H)',
-    areaTitle: '区域框选 (A 或 Option+拖拽)',
-    findTitle: '文档内搜索 (⌘F)',
-    moreTitle: '更多选项',
-    closeEsc: '关闭 (Esc)',
-    cancelEsc: '取消 (Esc)',
-    deleteNote: '删除批注',
-    backTitle: (p, shortcut = true) => (p ? '返回第 ' + p + ' 页' : '跳转后退') + (shortcut ? ' (⌘[)' : ''),
-    fwdTitle: (p, shortcut = true) => (p ? '前进到第 ' + p + ' 页' : '跳转前进') + (shortcut ? ' (⌘])' : ''),
-    linkPeekCta: '点击跳转',
-    linkPeekPage: (p) => `预览 · ${p}`,
-    tocLoading: '正在加载目录…',
-    tocEmpty: '没有可跳转到本 PDF 页面的书签。点击页段可跳到该段首页。',
-    noDoc: '尚未打开 PDF',
-    notesEmpty: '暂无笔记。拖选文字高亮、按 H 用荧光笔，或按 A / Option+拖拽 框选公式图表。',
-    notesCatEmpty: '此分类下暂无笔记',
-    pageLabel: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp} (PDF p.${p})` : `第 ${p} 页`),
-    shortPage: (p, bp) => (bp && bp !== String(p) ? `书 p.${bp}` : `p.${p}`),
-    jump: '跳转',
-    copy: '复制',
-    copyAns: '复制回答',
-    del: '删除',
-    showMore: '展开',
-    showLess: '收起',
-    pageNoteBadge: '页笔记',
-    aiNoteBadge: 'AI 笔记',
-    areaBadge: '区域摘录',
-    qaBadge: '历史问答',
-    nativeBadge: 'PDF 原生',
-    agentBadge: '智能体',
-    byAgent: '· 智能体',
-    addCommentHint: '点击添加批注…',
-    unanchorable: '⚠️ 无法在页面精准定位原文，已保存在笔记中',
-    exportTyporaOk: '已在 Typora 中打开笔记',
-    exportTyporaPending: '已在 Typora 打开原文件（尚有未合并草稿，请在笔记面板查看合并稿）',
-    exportDefaultOk: '未检测到 Typora，已用默认应用打开',
-    exportDefaultPending: '已用默认应用打开原文件（尚有未合并草稿，请在笔记面板查看合并稿）',
-    exportPdfOk: (name) => `已导出带批注 PDF: ${name}`,
-    onlyPdfSupported: '仅支持打开 PDF 文件',
-    fileTooLarge: '文件过大（超过 300 MB）',
-    startupErr: (m) => `启动失败：${m}`,
-    fileMoved: '原文件已移动或删除，请重新打开',
-    rotated: (deg) => `已旋转至 ${deg}°`,
-    pwPrompt: '此 PDF 已加密，请输入密码',
-    pwRetry: '密码错误，请重试',
-    ok: '确定',
-    close: '关闭',
-    justNow: '刚刚',
-    mAgo: (n) => `${n}分钟前`,
-    hAgo: (n) => `${n}小时前`,
-    dAgo: (n) => `${n}天前`,
-    checkUpdates: (v) => `v${v} · 检查更新`,
-    checkingUpdates: '正在检查更新…',
-    upToDate: (v) => `已是最新版本 (v${v})`,
-    updateAvailTitle: '发现新版本',
-    updateFailTitle: '检查更新失败',
-    updateFailHint: (err) => `无法获取最新版本信息（${err}）。你也可以直接打开 GitHub 发布页查看。`,
-    copyCmd: '复制命令',
-    copiedCmd: '已复制更新命令',
-    openRelease: '打开发布页',
-    antigravityRefreshNote: '更新后请在宿主 MCP 设置中刷新 MCP 服务使其生效。',
-    standaloneMcpbNote: '也可直接从发布页下载最新 .mcpb 安装包。',
+let settingsReady = false;
+const preferences = createReaderPreferences({
+  api,
+  language: navigator.language,
+  onChange(key, value) {
+    // The initial render applies all settings together. A slow library
+    // response or a change in another tab updates only its affected field.
+    if (!settingsReady) S[key] = value;
+    else if (key === 'color') setColor(value);
+    else if (key === 'defaultZoom') S.defaultZoom = value;
+    else applyReaderSetting(key, value);
   },
-  en: {
-    openPdf: 'Open PDF',
-    recentPdfs: 'Recent PDFs',
-    openLocalPdf: 'Open Local PDF…',
-    openNotesFolder: 'Open Notes Folder',
-    noRecent: 'No recent PDFs yet',
-    emptyTitle: 'Open a PDF to start reading',
-    emptyDesc: 'Drop a PDF here or use the button below.',
-    emptyHint: 'You can also ask the assistant in chat to open a local PDF.',
-    dropLabel: 'Drop PDF to Open',
-    opening: (n) => `Opening ${n}…`,
-    rangeReadFailed: 'Part of this PDF could not be read. Reopen the PDF to continue.',
-    rangeReadTimeout: 'Timed out reading PDF data.',
-    rangeReadShort: 'Incomplete PDF data. Check that the file has not moved or changed.',
-    rangeReopen: 'Reopen PDF',
-    importing: (n) => `Importing ${n}…`,
-    width: 'Width',
-    pageFit: 'Page',
-    toc: 'Contents',
-    notes: 'Notes',
-    all: 'All',
-    yellow: 'Key',
-    red: 'Hard',
-    green: 'Concept',
-    blue: 'Question',
-    areaChip: 'Area',
-    noteChip: 'Notes',
-    qaChip: 'Q&A',
-    nativeChip: 'PDF Native',
-    addNoteChip: 'Edit Page Note',
-    addNoteTitle: 'Open Notes editor for the current page (N)',
-    noteBtn: 'Note',
-    annotateBtn: 'Ask & annotate',
-    annotateTitle: 'Save the answer beside this selection without changing the PDF',
-    addTrayBtn: '＋ Add to chat',
-    addTrayTitle: 'Collect this material to ask in chat with other text or crops',
-    askCrossPage: 'An annotation needs one page. Use Add to chat for cross-page selections.',
-    captureUnavailable: 'Could not read this image. Select the area again.',
-    legacyAnnotationPending: 'Legacy automatic annotations have not been confirmed off. Retrying without renewing access.',
-    copyBtn: 'Copy',
-    copyImgBtn: 'Copy Image',
-    copied: 'Copied',
-    copyFailed: 'Could not copy automatically. Copy the text manually.',
-    copiedImg: 'Image copied to clipboard',
-    copyImgFail: 'Could not copy the image. You can still ask about it here or add it to chat.',
-    highlighted: '✓ Highlighted',
-    addComment: 'Add Note',
-    undo: 'Undo',
-    undone: 'Undone',
-    redone: 'Redone',
-    nothingUndo: 'Nothing to undo',
-    nothingRedo: 'Nothing to redo',
-    deletedUndo: 'Deleted (⌘Z to undo)',
-    openFirst: 'Open a PDF first',
-    penOn: 'Highlighter pen ON (drag to highlight, Esc to exit)',
-    penOff: 'Highlighter pen OFF',
-    areaOn: 'Area marquee ON (drag to crop, Esc to exit)',
-    areaOff: 'Area marquee OFF',
-    areaPillText: 'Area Marquee · Drag to crop',
-    exitPen: 'Exit pen (Esc)',
-    exitArea: 'Exit area mode (Esc)',
-    areaSaved: 'Saved area capture note',
-    areaOutside: 'Selected area is outside the page',
-    mhView: 'View & Tools',
-    mhExport: 'Export & Files',
-    settings: 'Settings',
-    settingsMapBusy: 'Close the map or finish or pause indexing, then reopen Settings.',
-    settingsLabels: {
-      'settings-title': 'Reader settings',
-      'settings-intro': 'Changes apply immediately in this reader. Your PDF and notes stay unchanged.',
-      'settings-reading': 'Reading and appearance',
-      'settings-lang-label': 'Interface language',
-      'settings-night-label': 'Dark PDF pages',
-      'settings-autohide-label': 'Auto-hide top bar',
-      'settings-features': 'Optional features',
-      'settings-map-label': 'Knowledge map and PDF initialization',
-      'settings-map-help': 'Loads on first use. Turning it off hides the entry points and keeps saved maps and indexes. Loaded modules stay until you reload.',
-      'settings-previews-label': 'Preview internal PDF links on hover',
-      'settings-previews-help': 'Turn off thumbnail rendering without changing where links go.',
-      'settings-native-label': 'List annotations embedded in the PDF',
-      'settings-native-help': 'Turn off the separate extraction for the notes list and reader overlays. PDF content, links, and your own notes are unaffected.',
-      'settings-done': 'Done',
-    },
-    openTypora: 'Open Notes in Typora',
-    openMd: 'Open Markdown Notes',
-    exportPdf: 'Export Annotated PDF',
-    exportPdfShort: 'Export PDF',
-    showFinder: 'Show PDF in Finder',
-    openExternal: 'Open in Default App',
-    menuTip: (map) => `H Pen · A/⌥Drag Area · N Notes${map ? ' · K Map' : ''} · ⌘F Find`,
-    findPlaceholder: 'Find in document…',
-    findPrev: 'Previous match',
-    findNext: 'Next match',
-    noResults: '0 results',
-    cropHint: 'Drag to select an equation, figure, or region (Esc to cancel)',
-    commentPlaceholder: 'Add a comment… (⌘Enter to save, Esc to cancel)',
-    cancel: 'Cancel',
-    save: 'Save',
-    apply: 'Apply',
-    resetZero: 'Reset (0)',
-    offsetTitle: 'Book Page Numbering',
-    offsetPrefix: (p) => `Physical p. ${p} = Book p.`,
-    offsetHintZero: 'No offset (physical page = book page)',
-    offsetHintVal: (off) => `Current offset: ${off} (book = physical ${off > 0 ? `- ${off}` : `+ ${-off}`})`,
-    offsetSaved: (off) => (off ? `Saved book page offset (${off})` : 'Reset book page offset'),
-    pageInputLabel: 'Page number',
-    setOffsetTitle: 'Set book page offset',
-    zoomOutTitle: 'Zoom out (⌘-)',
-    zoomModeTitle: 'Toggle Fit Width / Fit Page (⌘0)',
-    zoomInTitle: 'Zoom in (⌘+)',
-    penTitle: 'Highlighter Pen (H)',
-    areaTitle: 'Area Marquee (A or Option+Drag)',
-    findTitle: 'Find in document (⌘F)',
-    moreTitle: 'More options',
-    closeEsc: 'Close (Esc)',
-    cancelEsc: 'Cancel (Esc)',
-    deleteNote: 'Delete note',
-    backTitle: (p, shortcut = true) => (p ? 'Back to p. ' + p : 'Jump back') + (shortcut ? ' (⌘[)' : ''),
-    fwdTitle: (p, shortcut = true) => (p ? 'Forward to p. ' + p : 'Jump forward') + (shortcut ? ' (⌘])' : ''),
-    linkPeekCta: 'Click to jump',
-    linkPeekPage: (p) => `Peek · ${p}`,
-    tocLoading: 'Loading table of contents…',
-    tocEmpty: 'No bookmarks go to a page in this PDF. Select a range to jump to its first page.',
-    noDoc: 'No PDF open yet',
-    notesEmpty: 'No notes yet. Select text to highlight, press H for Pen, or A / Option+drag to crop an area.',
-    notesCatEmpty: 'No notes in this category',
-    pageLabel: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp} (PDF p.${p})` : `Page ${p}`),
-    shortPage: (p, bp) => (bp && bp !== String(p) ? `Book p.${bp}` : `p.${p}`),
-    jump: 'Jump',
-    copy: 'Copy',
-    copyAns: 'Copy Answer',
-    del: 'Delete',
-    showMore: 'Show more',
-    showLess: 'Show less',
-    pageNoteBadge: 'Page Note',
-    aiNoteBadge: 'AI Note',
-    areaBadge: 'Area',
-    qaBadge: 'Q&A',
-    nativeBadge: 'PDF',
-    agentBadge: 'Agent',
-    byAgent: '· Agent',
-    addCommentHint: 'Add comment…',
-    unanchorable: '⚠️ Quote could not be anchored on page; saved in notes only',
-    exportTyporaOk: 'Opened notes in Typora',
-    exportTyporaPending: 'Opened original file in Typora (unmerged draft pending in Notes)',
-    exportDefaultOk: 'Typora not found; opened in default app',
-    exportDefaultPending: 'Opened original file in default app (unmerged draft pending in Notes)',
-    exportPdfOk: (name) => `Exported annotated PDF: ${name}`,
-    onlyPdfSupported: 'Only PDF files are supported',
-    fileTooLarge: 'File too large (over 300 MB)',
-    startupErr: (m) => `Startup error: ${m}`,
-    fileMoved: 'Original PDF file was moved or deleted; please reopen it',
-    rotated: (deg) => `Rotated to ${deg}°`,
-    pwPrompt: 'This PDF is password-protected',
-    pwRetry: 'Incorrect password, please try again',
-    ok: 'OK',
-    close: 'Close',
-    justNow: 'just now',
-    mAgo: (n) => `${n}m ago`,
-    hAgo: (n) => `${n}h ago`,
-    dAgo: (n) => `${n}d ago`,
-    checkUpdates: (v) => `v${v} · Check for Updates`,
-    checkingUpdates: 'Checking for updates…',
-    upToDate: (v) => `You're up to date (v${v})`,
-    updateAvailTitle: 'Update Available',
-    updateFailTitle: 'Update Check Failed',
-    updateFailHint: (err) => `Could not check for updates (${err}). You can still open the GitHub Releases page manually.`,
-    copyCmd: 'Copy Command',
-    copiedCmd: 'Update command copied',
-    openRelease: 'Open Release Page',
-    antigravityRefreshNote: 'After updating, refresh the MCP server in Antigravity MCP settings to apply.',
-    standaloneMcpbNote: 'Or download the latest .mcpb package directly from the release page.',
+  onWriteError() {
+    toast(S.lang === 'zh' ? '设置未能保存到笔记库' : 'Could not save settings to the notes library.');
   },
-};
-
-// Older panes still write the whole legacy object. Never write to it here.
-const LEGACY_READER_PREFS = 'pdf-reader-prefs';
-const READER_PREF_PREFIX = LEGACY_READER_PREFS + ':v2:';
-const READER_PREF_IMPORT = READER_PREF_PREFIX + 'import:';
-const ZOOM_PREFS = READER_PREF_PREFIX + 'zoom:';
-const ZOOM_PRESETS = ['page-width', 'page-fit'];
-const READER_DEFAULTS = {
-  color: 'yellow',
-  defaultZoom: 'page-width',
-  lang: (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en',
-  night: false,
-  autoHideBar: false,
-  showNativeAnnots: false,
-  linkPreviews: true,
-  knowledgeEnabled: true,
-};
+});
 
 const S = {
   cid: currentConversation(),
-  ...READER_DEFAULTS,
+  ...preferences.initial,
   version: '3.0.0',
   channel: '',
   doc: null,
@@ -504,10 +156,6 @@ function setIconLabel(node, iconName, text) {
   else node.replaceChildren(lbl);
 }
 
-function clamp(v, lo, hi) {
-  return Math.min(hi, Math.max(lo, v));
-}
-
 function debounce(fn, ms) {
   let t;
   return (...args) => {
@@ -553,164 +201,6 @@ function bookPageFor(pdfPage) {
   const lbl = S.pageLabels?.[p - 1];
   if (lbl && String(lbl).trim()) return String(lbl).trim();
   return String(p);
-}
-
-function readLocalJson(key) {
-  try { return JSON.parse(localStorage.getItem(key)); }
-  catch { return undefined; }
-}
-
-function writeLocalJson(key, value) {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-    return true;
-  } catch { return false; }
-}
-
-function legacyReaderPrefs() {
-  const prefs = readLocalJson(LEGACY_READER_PREFS);
-  return prefs && typeof prefs === 'object' && !Array.isArray(prefs) ? prefs : {};
-}
-
-function validReaderPref(key, value) {
-  if (key === 'color') return COLORS.includes(value);
-  if (key === 'defaultZoom') return ZOOM_PRESETS.includes(value);
-  if (key === 'lang') return value === 'en' || value === 'zh';
-  return typeof READER_DEFAULTS[key] === 'boolean' && typeof value === 'boolean';
-}
-
-function readReaderPref(key, legacy = {}) {
-  const explicit = readLocalJson(READER_PREF_PREFIX + key);
-  if (validReaderPref(key, explicit)) return explicit;
-  const imported = readLocalJson(READER_PREF_IMPORT + key);
-  if (validReaderPref(key, imported)) return imported;
-  const prior = key === 'defaultZoom' && !validReaderPref(key, legacy.defaultZoom) ? legacy.zoomMode : legacy[key];
-  if (!validReaderPref(key, prior)) return READER_DEFAULTS[key];
-  // Import into a separate fallback key. An in-flight migration from a stale
-  // tab can never overwrite an independent field explicitly saved by the user.
-  writeLocalJson(READER_PREF_IMPORT + key, prior);
-  return prior;
-}
-
-const preferenceWrites = new Map();
-let lastPreferenceRevision = 0;
-async function loadPrefs() {
-  const legacy = legacyReaderPrefs();
-  const seed = {}, initial = {};
-  for (const key of Object.keys(READER_DEFAULTS)) {
-    S[key] = readReaderPref(key, legacy);
-    initial[key] = readLocalJson(READER_PREF_PREFIX + key);
-    if (validReaderPref(key, initial[key]) || validReaderPref(key, readLocalJson(READER_PREF_IMPORT + key))) {
-      seed[key] = S[key];
-    }
-  }
-  let booting = true, timer;
-  const restore = api('/api/preferences', { seed }).then(({ preferences }) => {
-    for (const key of Object.keys(READER_DEFAULTS)) {
-      const value = preferences?.[key];
-      if (!validReaderPref(key, value) || preferenceWrites.has(key)) continue;
-      const latest = readLocalJson(READER_PREF_PREFIX + key);
-      if (latest !== initial[key]) continue;
-      if (booting || key === 'defaultZoom') S[key] = value;
-      else if (key === 'color') setColor(value);
-      else applyReaderSetting(key, value);
-      writeLocalJson(READER_PREF_PREFIX + key, value);
-    }
-  }).catch(() => {}); // Older gateways still work with the browser cache.
-  await Promise.race([restore, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
-  clearTimeout(timer);
-  booting = false; // A slow response can still update the UI without blocking PDF open.
-  S.zoomMode = S.defaultZoom;
-}
-
-async function saveReaderPref(key, value) {
-  writeLocalJson(READER_PREF_PREFIX + key, value);
-  // Capture the user action time before transport. A stalled request cannot queue
-  // subsequent actions behind it, even when the host cannot abort a request.
-  const revision = Math.max(lastPreferenceRevision + 1, Math.round((performance.timeOrigin + performance.now()) * 1000));
-  lastPreferenceRevision = revision;
-  let timer;
-  const write = Promise.race([
-    api('/api/preferences', { key, value, revision }, { keepalive: true }),
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timeout')), 5000); }),
-  ]).catch(() => {
-    if (preferenceWrites.get(key) === write) toast(S.lang === 'zh' ? '设置未能保存到笔记库' : 'Could not save settings to the notes library.');
-  }).finally(() => clearTimeout(timer));
-  preferenceWrites.set(key, write);
-  await write;
-}
-
-function validDocZoom(value) {
-  if (value?.mode === 'custom' && Number.isFinite(value.scale) && value.scale >= 0.1 && value.scale <= 10) {
-    return { mode: value.mode, scale: value.scale };
-  }
-  if (ZOOM_PRESETS.includes(value?.mode)) return { mode: value.mode };
-  return null;
-}
-
-// Zoom records are immutable: cleanup can remove an old version without
-// erasing a concurrent write to that document. Retain the last 60 PDFs,
-// and use a bounded in-memory fallback in views where storage is blocked.
-const MAX_DOC_ZOOM = 60;
-const temporaryDocZoom = new Map();
-let zoomCleanup = null;
-
-function zoomEntries() {
-  const entries = new Map();
-  try {
-    for (let i = 0, size = localStorage.length; i < size; i += 1) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(ZOOM_PREFS)) continue;
-      const [id, generation] = key.slice(ZOOM_PREFS.length).split(':');
-      const version = Number(generation);
-      if (!id || !generation || !Number.isSafeInteger(version) || version < 0) continue;
-      entries.set(key, { key, id, version });
-    }
-  } catch {}
-  return [...entries.values()].sort((a, b) => b.version - a.version || b.key.localeCompare(a.key));
-}
-
-function scheduleZoomCleanup() {
-  if (zoomCleanup !== null) return;
-  zoomCleanup = setTimeout(() => {
-    zoomCleanup = null;
-    const retained = new Set();
-    for (const entry of zoomEntries()) {
-      if (retained.has(entry.id) || retained.size >= MAX_DOC_ZOOM) {
-        try { localStorage.removeItem(entry.key); } catch {}
-      } else {
-        retained.add(entry.id);
-      }
-    }
-  }, 0);
-}
-
-function loadDocZoom(docId) {
-  if (temporaryDocZoom.has(docId)) return temporaryDocZoom.get(docId);
-  const id = encodeURIComponent(docId);
-  for (const entry of zoomEntries()) {
-    if (entry.id !== id) continue;
-    const zoom = validDocZoom(readLocalJson(entry.key));
-    if (zoom) return zoom;
-  }
-  const prior = validDocZoom(legacyReaderPrefs().docZoom?.[docId]);
-  // Version 0 is only an import; it cannot beat an explicit zoom change.
-  if (prior && writeLocalJson(ZOOM_PREFS + id + ':0', prior)) scheduleZoomCleanup();
-  return prior;
-}
-
-function saveDocZoom(docId, zoom) {
-  // Same-document writes may tie only if truly concurrent; the suffix
-  // keeps their records distinct and gives readers a deterministic winner.
-  const version = (zoomEntries()[0]?.version || 0) + 1;
-  const key = ZOOM_PREFS + encodeURIComponent(docId) + ':' + version + ':' + Math.random().toString(36).slice(2);
-  temporaryDocZoom.delete(docId);
-  if (writeLocalJson(key, zoom)) {
-    scheduleZoomCleanup();
-  } else {
-    temporaryDocZoom.set(docId, zoom);
-    if (temporaryDocZoom.size > MAX_DOC_ZOOM) temporaryDocZoom.delete(temporaryDocZoom.keys().next().value);
-  }
 }
 
 function cleanTitle(name) {
@@ -1311,11 +801,8 @@ function updateZoomLabel(scale = pdfViewer.currentScale, preset = pdfViewer.curr
 
 function setZoomMode(mode) {
   S.zoomMode = mode;
-  if (ZOOM_PRESETS.includes(mode)) {
-    S.defaultZoom = mode;
-    saveReaderPref('defaultZoom', mode);
-  }
-  if (S.doc) saveDocZoom(S.doc.id, { mode });
+  if (preferences.save('defaultZoom', mode)) S.defaultZoom = mode;
+  if (S.doc) preferences.saveDocZoom(S.doc.id, { mode });
   if (S.pdf) pdfViewer.currentScaleValue = mode;
 }
 
@@ -1327,7 +814,7 @@ function zoomBy(factor, origin) {
   // Only explicit zoom interactions update the document's setting.
   const scale = pdfViewer.currentScale;
   if (S.doc && Number.isFinite(scale) && scale >= 0.1 && scale <= 10) {
-    saveDocZoom(S.doc.id, { mode: 'custom', scale: Math.round(scale * 10000) / 10000 });
+    preferences.saveDocZoom(S.doc.id, { mode: 'custom', scale: Math.round(scale * 10000) / 10000 });
   }
 }
 
@@ -2078,15 +1565,9 @@ async function openDoc(doc, page, attempt) {
   const resumePage = action > savedAction || (action === savedAction && view > savedView)
     ? localPosition.page : doc.last_page;
   attempt.load = null; // Ownership moves from the pending attempt to the viewer.
-  const dz = loadDocZoom(doc.id);
-  if (dz?.mode === 'custom' && Number.isFinite(dz.scale) && dz.scale >= 0.1 && dz.scale <= 10) {
-    S.zoomMode = 'custom';
-    S.customScale = dz.scale;
-  } else if (dz?.mode === 'page-width' || dz?.mode === 'page-fit') {
-    S.zoomMode = dz.mode;
-  } else {
-    S.zoomMode = S.defaultZoom;
-  }
+  const zoom = preferences.loadDocZoom(doc.id);
+  S.zoomMode = zoom?.mode ?? S.defaultZoom;
+  if (zoom?.mode === 'custom') S.customScale = zoom.scale;
   Object.assign(S, {
     pdf,
     pdfLoad: load,
@@ -2547,19 +2028,6 @@ function showSpotlight(pageNum, rects) {
 
 // ---- geometry ----
 
-// Persistent boxes are normalized in the PDF's default view, including
-// each page's own /Rotate entry. Only turn the temporary reader rotation
-// here. Server extraction, crop tools and annotated export use the same
-// default view and must not apply the reader turn a second time.
-function quarterTurnRect(rect, rotation) {
-  const [x, y, w, h] = rect;
-  switch ((rotation + 360) % 360) {
-    case 90: return [1 - y - h, x, h, w];
-    case 180: return [1 - x - w, 1 - y - h, w, h];
-    case 270: return [y, 1 - x - w, h, w];
-    default: return rect;
-  }
-}
 const displayedRect = rect => quarterTurnRect(rect, pdfViewer.pagesRotation || 0);
 const documentRect = rect => quarterTurnRect(rect, -(pdfViewer.pagesRotation || 0));
 
@@ -2572,28 +2040,6 @@ function textNodesUnder(root) {
     out.push(n);
   }
   return out;
-}
-
-function mergeRects(rects) {
-  rects.sort((a, b) => (a[1] + a[3] / 2) - (b[1] + b[3] / 2) || a[0] - b[0]);
-  const out = [];
-  for (const r of rects) {
-    const last = out[out.length - 1];
-    if (last) {
-      const overlap = Math.min(last[1] + last[3], r[1] + r[3]) - Math.max(last[1], r[1]);
-      const gap = r[0] - (last[0] + last[2]);
-      if (overlap > Math.min(last[3], r[3]) * 0.55 && gap < 0.015 && r[0] + r[2] > last[0] - 0.015) {
-        const x0 = Math.min(last[0], r[0]);
-        const y0 = Math.min(last[1], r[1]);
-        const x1 = Math.max(last[0] + last[2], r[0] + r[2]);
-        const y1 = Math.max(last[1] + last[3], r[1] + r[3]);
-        out[out.length - 1] = [x0, y0, x1 - x0, y1 - y0];
-        continue;
-      }
-    }
-    out.push(r);
-  }
-  return out.map((r) => r.map((v) => Math.round(v * 10000) / 10000));
 }
 
 function rangeRects(range, pageDiv) {
@@ -2612,37 +2058,11 @@ function rangeRects(range, pageDiv) {
     r.setEnd(n, n === range.endContainer ? range.endOffset : n.length);
     if (r.collapsed) continue;
     for (const c of r.getClientRects()) {
-      if (c.width < 0.5 || c.height < 0.5) continue;
-      const x0 = clamp((c.left - pr.left) / pr.width, 0, 1);
-      const y0 = clamp((c.top - pr.top) / pr.height, 0, 1);
-      const x1 = clamp((c.right - pr.left) / pr.width, 0, 1);
-      const y1 = clamp((c.bottom - pr.top) / pr.height, 0, 1);
-      const w = x1 - x0, h = y1 - y0;
-      if (w <= 0 || h <= 0 || Math.min(w, h) > 0.25) continue;
-      rects.push(documentRect([x0, y0, w, h]));
+      const box = selectionRect(c, pr, pdfViewer.pagesRotation);
+      if (box) rects.push(box);
     }
   }
   return mergeRects(rects);
-}
-
-const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
-function cleanQuote(s) {
-  const lines = String(s || '').replace(/\r\n?/g, '\n').split('\n')
-    .map((l) => l.replace(/[ \t\u00a0]+/g, ' ').trim())
-    .filter(Boolean);
-  let out = '';
-  for (const l of lines) {
-    if (!out) {
-      out = l;
-      continue;
-    }
-    const a = out.slice(-1);
-    const b = l[0];
-    if (CJK.test(a) || CJK.test(b)) out += l;
-    else if (a === '-' && /[a-z]/.test(b)) out = out.slice(0, -1) + l;
-    else out += ` ${l}`;
-  }
-  return out.slice(0, 4000);
 }
 
 function pageTextLayer(div, range = null) {
@@ -2710,55 +2130,13 @@ function captureSelection() {
 
 // ---- lazy anchoring of agent-made highlights ----
 
-const SKIP_CHAR = /[\s\u00ad\u2010\u2011-]/;
-function compactStr(s) {
-  let out = '';
-  for (let i = 0; i < s.length; i += 1) {
-    if (SKIP_CHAR.test(s[i])) continue;
-    for (const c of s[i].normalize('NFKC').toLowerCase()) if (!SKIP_CHAR.test(c)) out += c;
-  }
-  return out;
-}
-
 function locateQuote(tl, pageDiv, quote) {
   const nodes = textNodesUnder(tl);
-  if (!nodes.length) return null;
-  let text = '';
-  const atNode = [];
-  const atOff = [];
-  for (const node of nodes) {
-    const s = node.nodeValue || '';
-    for (let i = 0; i < s.length; i += 1) {
-      if (SKIP_CHAR.test(s[i])) continue;
-      for (const c of s[i].normalize('NFKC').toLowerCase()) {
-        if (SKIP_CHAR.test(c)) continue;
-        text += c;
-        atNode.push(node);
-        atOff.push(i);
-      }
-    }
-  }
-  const q = compactStr(String(quote || ''));
-  if (!q) return null;
-  let start = text.indexOf(q);
-  let end = start >= 0 ? start + q.length - 1 : -1;
-  if (start < 0 && q.length >= 18) {
-    const k = Math.min(16, Math.floor(q.length / 3));
-    const head = q.slice(0, k);
-    const tail = q.slice(-k);
-    for (let s = text.indexOf(head); s >= 0; s = text.indexOf(head, s + 1)) {
-      const e = text.indexOf(tail, s + k);
-      if (e >= 0 && e + k - s <= q.length * 1.5 + 8) {
-        start = s;
-        end = e + k - 1;
-        break;
-      }
-    }
-  }
-  if (start < 0) return null;
+  const match = matchQuote(nodes.map(node => node.nodeValue || ''), quote);
+  if (!match) return null;
   const range = document.createRange();
-  range.setStart(atNode[start], atOff[start]);
-  range.setEnd(atNode[end], Math.min(atOff[end] + 1, atNode[end].length));
+  range.setStart(nodes[match.startNode], match.startOffset);
+  range.setEnd(nodes[match.endNode], match.endOffset);
   const rects = rangeRects(range, pageDiv);
   return rects.length ? rects : null;
 }
@@ -3032,7 +2410,7 @@ function setColor(c, { save = false } = {}) {
   for (const b of document.querySelectorAll('.palette .swatch')) b.classList.toggle('active', b.dataset.color === c);
   document.documentElement.style.setProperty('--pen-select', PEN_SELECT[c]);
   document.documentElement.style.setProperty('--pen-dot', SWATCH[c]);
-  if (save) saveReaderPref('color', c);
+  if (save) preferences.save('color', c);
 }
 
 function togglePen() {
@@ -3633,35 +3011,6 @@ $('pop-delete').addEventListener('click', () => {
   if (id) deleteItems([id]);
 });
 
-function questionBbox(rect) {
-  if (!rect) return null;
-  const [x, y, w, h] = rect;
-  const width = Math.min(w, 1 - x);
-  const height = Math.min(h, 1 - y);
-  return width > 0 && height > 0 ? [x, y, width, height] : null;
-}
-
-function unionRects(rects) {
-  if (!Array.isArray(rects) || !rects.length) return null;
-  if (rects.length === 1) return questionBbox(rects[0]);
-  let x0 = 1;
-  let y0 = 1;
-  let x1 = 0;
-  let y1 = 0;
-  for (const r of rects) {
-    if (!Array.isArray(r) || r.length !== 4) continue;
-    x0 = Math.min(x0, clamp(r[0], 0, 1));
-    y0 = Math.min(y0, clamp(r[1], 0, 1));
-    x1 = Math.max(x1, clamp(r[0] + r[2], 0, 1));
-    y1 = Math.max(y1, clamp(r[1] + r[3], 0, 1));
-  }
-  const rx = Math.round(x0 * 10000) / 10000;
-  const ry = Math.round(y0 * 10000) / 10000;
-  const rw = Math.round((x1 - x0) * 10000) / 10000;
-  const rh = Math.round((y1 - y0) * 10000) / 10000;
-  return questionBbox([rx, ry, rw, rh]);
-}
-
 function itemCanBecomeQuestion(it) {
   return Boolean(it && isEditableAnchor(it) && (it.quote?.trim() || (it.image && unionRects(it.rects))));
 }
@@ -3814,7 +3163,7 @@ function libraryButton(d) {
   return b;
 }
 
-const menus = window.__pdfReaderM1.createReaderMenus({
+const menus = createReaderMenus({
   beforeOpen: closePageOverlays,
   prepareOffset,
   library: () => S.library,
@@ -3873,7 +3222,7 @@ readerSettings.querySelector('form').addEventListener('submit', async event => {
   done.disabled = true;
   readerSettings.querySelector('.reader-settings-content').inert = true;
   try {
-    await Promise.all(preferenceWrites.values());
+    await preferences.flush();
     if (readerSettings.open) readerSettings.close('done');
   } finally {
     readerSettings.querySelector('.reader-settings-content').inert = false;
@@ -3936,25 +3285,10 @@ readerSettings.addEventListener('change', ({ target }) => {
   if (!key) return;
   if (key === 'knowledgeEnabled' && window.__pdfReaderM1?.knowledgeInUse?.()) return syncReaderSettings();
   const value = key === 'lang' ? target.value : target.checked;
-  if (!validReaderPref(key, value)) return;
-  saveReaderPref(key, value);
-  applyReaderSetting(key, value);
+  if (preferences.save(key, value)) applyReaderSetting(key, value);
 });
 
-window.addEventListener('storage', event => {
-  if (!event.key?.startsWith(READER_PREF_PREFIX)) return;
-  try { if (event.storageArea !== localStorage) return; }
-  catch { return; }
-  const key = event.key.startsWith(READER_PREF_IMPORT)
-    ? event.key.slice(READER_PREF_IMPORT.length)
-    : event.key.slice(READER_PREF_PREFIX.length);
-  if (!Object.prototype.hasOwnProperty.call(READER_DEFAULTS, key)) return;
-  // Read the current scoped value, not an older queued storage event.
-  const value = readReaderPref(key, legacyReaderPrefs());
-  if (key === 'color') setColor(value);
-  else if (key === 'defaultZoom') S.defaultZoom = value;
-  else applyReaderSetting(key, value);
-});
+window.addEventListener('storage', preferences.handleStorage);
 
 $('btn-pick').addEventListener('click', pickAndOpen);
 $('btn-empty-open').addEventListener('click', pickAndOpen);
@@ -5410,7 +4744,9 @@ async function boot() {
       }
     },
   };
-  await loadPrefs();
+  await preferences.restore();
+  settingsReady = true;
+  S.zoomMode = S.defaultZoom;
   setColor(S.color);
   document.body.classList.toggle('night-pages', S.night);
   syncResponsiveLayout();
