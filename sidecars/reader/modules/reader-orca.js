@@ -1,7 +1,8 @@
 // Standalone, explicitly selected, single-question Orca delivery.
 // Only the gateway knows the CLI, credentials and conversation identifiers.
 import {
-  describeTarget, discoveryNotice, displayName, effortName, modelOptions, requestOrca as request, sameTarget,
+  describeTarget, discoveryNotice, displayName, effortName, modelOptions,
+  requestOrca as request, sameTarget, validWorkspaceName,
 } from './question-delivery.js';
 import { tr } from './state.js';
 
@@ -302,7 +303,7 @@ export function createCatalog({ prefix, active, onChoice }) {
         info.textContent = message(data.code);
         return;
       }
-      if (!displayName(data.workspace, '') || /[\\/]/.test(data.workspace)) {
+      if (!validWorkspaceName(data.workspace)) {
         info.textContent = message('workspace');
         return;
       }

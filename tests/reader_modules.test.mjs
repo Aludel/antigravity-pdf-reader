@@ -241,6 +241,20 @@ test('a conflicting or lost save requires a fresh read and is never retried', as
   }
 });
 
+test('saved workspace names preserve punctuation but reject private or misleading text', async () => {
+  const read = workspace => createDefaultStore(async () => ({
+    ...savedDefault, target: { ...savedDefault.target, workspace },
+  })).read();
+  for (const name of ['Research & Notes', "Alice's workspace", '.worktree', '研究/笔记', 'x'.repeat(512)]) {
+    assert.equal((await read(name)).target?.workspace, name);
+  }
+  for (const name of ['', ' name', '-flag', 'x'.repeat(513), '/', 'C:\\', 'path /private/file', 'a\nb',
+    'a\u009fb', 'a\u2028b', 'a\u200eb', 'a\u202eb', 'a\u2066b', 'orca_session_id:sample',
+    'rc_' + 'a'.repeat(64), 'Bearer ' + 'x'.repeat(12), 'sk-' + 'x'.repeat(12)]) {
+    assert.equal((await read(name)).code, 'storage', name);
+  }
+});
+
 test('a malformed saved record cannot arm a target and a no-effort default stays unambiguous', async () => {
   const noEffort = { ...savedDefault.target, effort: null, effortLabel: null };
   for (const broken of [

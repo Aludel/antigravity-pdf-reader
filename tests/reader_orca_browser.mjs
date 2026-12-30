@@ -194,7 +194,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   }
   await page.setViewportSize({ width: 320, height: 330 });
   await chooseAgent('dsh', true);
-  assert.match(await chat('channel-popover').innerText(), /Test reader/);
+  assert.match(await chat('channel-popover').innerText(), /Research & Notes/);
   assert.ok(await agent.locator('option[value="claude-agent-teams"]').isDisabled());
   await model.selectOption(official);
   const options = await model.evaluate(el => Object.fromEntries([...el.options].map(o => [o.value, o.label])));
@@ -657,7 +657,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
     for (const detail of details) assert.match(text, detail);
     await readableTarget();
   }
-  const accountShown = () => destination('DeepSeek Flash', /Account/, /\blow\b/i, /default/i, /DeepSeek Harness|DSH/i, /Test reader/);
+  const accountShown = () => destination('DeepSeek Flash', /Account/, /\blow\b/i, /default/i, /DeepSeek Harness|DSH/i, /Research & Notes/);
   async function sendAndHold(text, target, version) {
     assert.deepEqual(deliveries(), expected);
     await hold('ready', text);
@@ -721,7 +721,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   await editDefault(page, saved);
   const first = await saveDefault(page, saved, null);
   const summaryText = await ai('group').innerText();
-  for (const detail of [/DeepSeek Flash/, /DeepSeek Harness|DSH/i, /Account/, /\blow\b/i, /Test reader/]) assert.match(summaryText, detail);
+  for (const detail of [/DeepSeek Flash/, /DeepSeek Harness|DSH/i, /Account/, /\blow\b/i, /Research & Notes/]) assert.match(summaryText, detail);
   assert.doesNotMatch(summaryText, /deepseek-(?:official|account|flash)/i);
   await closeSettings();
 
@@ -794,7 +794,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
 
   await fresh();
   await chat('open').click();
-  await destination('Orchestrator', /default/i, /Antigravity/i, /Test reader/);
+  await destination('Orchestrator', /default/i, /Antigravity/i, /Research & Notes/);
   await sendAndHold('NO-EFFORT-DEFAULT-CANARY', next, second.version);
   await receiveHeld();
 

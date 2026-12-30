@@ -2,7 +2,9 @@
  * a model directory. The server owns the active library and workspace. */
 import { emit, on } from './bus.js';
 import { tr } from './state.js';
-import { currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca } from './question-delivery.js';
+import {
+  currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca, validWorkspaceName,
+} from './question-delivery.js';
 
 function decodeRecord(data) {
   if (data?.ok !== true || data.status) return null;
@@ -13,7 +15,7 @@ function decodeRecord(data) {
   if (version === null || !target) return null;
   const { agent, agentName, model, modelLabel, effort, effortLabel, workspace } = target;
   if (typeof agent !== 'string' || !agent || typeof model !== 'string' || !model
-      || !displayName(agentName, '') || !displayName(modelLabel, '') || !displayName(workspace, '') || /[\\/]/.test(workspace)
+      || !displayName(agentName, '') || !displayName(modelLabel, '') || !validWorkspaceName(workspace)
       || (effort === null ? effortLabel !== null : typeof effort !== 'string' || !effort || !displayName(effortLabel, ''))) return null;
   const [row] = modelOptions([{ id: model, label: modelLabel }]);
   const level = effort === null ? null : { value: effort, label: effortLabel };

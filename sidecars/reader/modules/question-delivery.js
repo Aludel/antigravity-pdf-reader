@@ -19,6 +19,15 @@ export function discoveryNotice() {
     '查找模型可能开启临时会话，实际可用性取决于登录。');
 }
 
+// Use orca-cli.mjs publicText with extra checks for path roots, line breaks and bidi controls.
+export function validWorkspaceName(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value
+    && !/^[-/\\]|^[a-z]:[/\\]/i.test(value)
+    && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)
+    && !/(?:^|[\s"'(:=])(?:[/\\]|[a-z]:[/\\]|~\/)\S/i.test(value)
+    && !/orca_session_id:|rc_[a-f0-9]{64}|\b(?:bearer\s|sk-)\S{12,}/i.test(value);
+}
+
 // The displayed label may describe a model on several accounts. Extract a
 // human-readable channel for the picker only. Never rebuild the request ID.
 export function displayName(value, fallback) {

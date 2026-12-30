@@ -12,7 +12,7 @@ const option = name => args.includes(name) ? args[args.indexOf(name) + 1] : null
 assert.equal(option('--environment'), 'local');
 assert.ok(args.includes('--json'));
 const worktree = {
-  id: 'fixture::' + path, path, hostId: 'local', displayName: 'Test reader',
+  id: 'fixture::' + path, path, hostId: 'local', displayName: 'Research & Notes',
   identity: { executionHostId: 'local', key: 'wt2:local:fixture' }, environment: { id: 'local' },
 };
 const calls = readFileSync('calls.jsonl', 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
