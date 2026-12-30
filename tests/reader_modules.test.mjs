@@ -28,13 +28,26 @@ test('ticket loss or malformed replies cannot authorize preparation', async () =
     { ...issued, ticket: 'A'.repeat(32) }, { ...issued, ticket: 'ab' }, { ...issued, ticket: [issued.ticket] },
   ]) {
     const calls = [];
-    await runTurn(localTurn(), async body => {
+    const result = await runTurn(localTurn(), async body => {
       calls.push(body.op);
       if (!reply) throw new Error('lost ticket');
       return reply;
     }, tick);
     assert.deepEqual(calls, ['issue']);
+    if (!reply) assert.equal(result.code, 'not_sent');
   }
+});
+
+test('a stale result after commit still invalidates the target and warns before retry', async t => {
+  t.after(() => setLang('en'));
+  const calls = [];
+  const replies = [issued, { status: 'prepared' }, { status: 'pending' }, { status: 'error', code: 'stale' }];
+  const result = await runTurn(localTurn(), async ({ op }) => { calls.push(op); return replies.shift(); }, tick);
+  assert.deepEqual(calls, ['issue', 'prepare', 'commit', 'status']);
+  assert.equal(result.code, 'stale');
+  assert.match(message(result.code, result.committed), /PDF.*may have been sent.*check Orca/i);
+  setLang('zh');
+  assert.match(message(result.code, result.committed), /PDF.*可能已发.*先.*Orca/);
 });
 
 test('a lost prepare or commit acknowledgement only causes status reads, never a second send', async () => {
@@ -125,6 +138,7 @@ test('balance, invalid choice, unsupported route and unknown delivery have disti
     setLang(lang);
     const errors = ['balance', 'invalid', 'unsupported', 'unavailable', 'uncertain', 'failed'];
     assert.equal(new Set(errors.map(message)).size, errors.length);
+    assert.match(message('not_sent'), lang === 'zh' ? /未发送/ : /not sent/i);
     assert.match(message('balance'), lang === 'zh' ? /余额不足.*未重发/ : /insufficient balance.*not resent/i);
     assert.equal(message('private error details'), message('failed'));
   }

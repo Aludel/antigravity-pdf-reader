@@ -301,6 +301,21 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   // when switching agents, so the new page shortcut is safe to use.
   await chat('reference').click();
   assert.match(await question.inputValue(), /SYNTHETIC-ANSWER-2/);
+  // Losing the ticket response must leave a quote-only draft with its original account.
+  const quoteOnly = await question.inputValue();
+  await page.evaluate(() => {
+    const send = window.sidecar.fetch;
+    window.sidecar.fetch = async function(path, init) {
+      if (path !== '/api/reader-orca' || JSON.parse(init.body).op !== 'issue') return send.call(this, path, init);
+      window.sidecar.fetch = send;
+      throw new Error('Lost ticket response');
+    };
+  });
+  await chat('send').click();
+  await chat('status').filter({ hasText: /Question not sent/ }).waitFor();
+  assert.equal(await question.inputValue(), quoteOnly);
+  assert.equal(await page.locator('.reader-chat-answer').count(), 1);
+  assert.match(await chat().innerText(), /Account/);
   checkTurnCount(2);
   await page.setViewportSize({ width: 390, height: 760 });
   await chooseAgent('antigravity');
