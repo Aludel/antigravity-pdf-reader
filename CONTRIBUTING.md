@@ -76,6 +76,8 @@ All Pull Requests targeting `main` are protected by [`.github/CODEOWNERS`](.gith
 
 ## Local Development Setup
 
+For a change-specific test guide, point your coding agent at [the PDF Reader development skill](dev/skills/pdf-reader-development/SKILL.md). It maps reader actions to their owning modules and tests. It stays outside the skills distributed to PDF readers.
+
 Use Node 24 and Python 3.12 to match CI. A clean checkout needs no runtime npm install. In a POSIX shell, create an isolated environment outside the checkout and run the reader with disposable data.
 
 ~~~bash

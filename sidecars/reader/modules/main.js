@@ -10,7 +10,6 @@ import { renderMdMath, renderMdMathInto, mountDualModeEditor } from './md-math.j
 import { createAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { choosePdfExport, pdfExportInfo } from './pdf-export.js';
 import { pdfPageGroups } from './page-groups.js';
-import { createReaderMenus } from './menus.js';
 import { initTray, refreshTray, addToTray, renderChatAction, getTrayDraftState } from './tray.js';
 import { initAiAnnot, syncActiveTasksFromPoll } from './ai-annot.js';
 import { initQuestion, openAnnotationQuestion, renderQuestionDestination } from './question.js';
@@ -152,7 +151,6 @@ export function initM1() {
     openNotesSplit,
     openKnowledge,
     pdfPageGroups,
-    createReaderMenus,
     closeKnowledge() { cancelKnowledgeOpen(); knowledge?.closeKnowledge(); },
     cancelKnowledgeOpen,
     cancelKnowledgeInteraction: () => knowledge?.cancelKnowledgeInteraction() || false,

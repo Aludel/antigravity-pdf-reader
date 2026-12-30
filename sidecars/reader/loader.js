@@ -33,6 +33,10 @@
     'notes-split.js',
     'page-groups.js',
     'menus.js',
+    'i18n.js',
+    'prefs.js',
+    'geometry.js',
+    'quotes.js',
     'pdf-export.js',
     'main.js',
   ];
@@ -170,12 +174,9 @@
   }
 
   function rewriteImports(code, blobMap) {
-    return code
-      .replace(/(from\s+['"])\.\/([A-Za-z0-9_.-]+\.js)(['"])/g, function (m, pre, file, post) {
-        var mapped = blobMap.get(file);
-        return mapped ? pre + mapped + post : m;
-      })
-      .replace(/(import\s+['"])\.\/([A-Za-z0-9_.-]+\.js)(['"])/g, function (m, pre, file, post) {
+    // app.js imports ./modules/name.js. The flat modules import ./name.js.
+    return code.replace(/((?:from|import)\s+['"])\.\/(?:modules\/)?([A-Za-z0-9_.-]+\.js)(['"])/g,
+      function (m, pre, file, post) {
         var mapped = blobMap.get(file);
         return mapped ? pre + mapped + post : m;
       });
@@ -317,7 +318,7 @@
         globalThis.__pdfReaderWorkerUrl = blobUrl(pdfWorkerSrc);
         return import(blobMap.get('main.js'));
       }).then(function () {
-        return import(blobUrl(appSrc));
+        return import(blobUrl(rewriteImports(appSrc, blobMap)));
       });
     });
   }).catch(showFatal);
