@@ -30,7 +30,9 @@ function selection(data) {
   const saving = data.op === 'default_set';
   const saved = !saving && Object.hasOwn(data, 'defaultVersion');
   const key = saved ? 'defaultVersion' : 'revision';
-  fields(data, [...(saving ? ['op', 'version'] : baseKeys), 'agent', 'model', 'effort', key]);
+  const keys = saving ? ['op', 'version'] : [...baseKeys, 'ticket'];
+  fields(data, [...keys, 'agent', 'model', 'effort', key]);
+  if (!saving) requireOrca(typeof data.ticket === 'string' && /^[a-f0-9]{32}$/.test(data.ticket), 'invalid');
   const { agent, model, effort } = data;
   requireOrca([agent, model, data[key]].every(s => typeof s === 'string' && s)
     && (!saved || versionId(data[key])) && (effort === null || typeof effort === 'string'), 'invalid');
@@ -61,7 +63,7 @@ function instruction(snapshot) {
 
 export function createOrcaAsk(client, verifyDoc, { now = Date.now, storeDefault } = {}) {
   let active;
-  const recent = new Map();
+  const recent = new Map(); // Pending ticket hashes and completed turns share the same bound.
 
   async function storage(params) {
     let result;
@@ -162,27 +164,38 @@ export function createOrcaAsk(client, verifyDoc, { now = Date.now, storeDefault 
     const target = op === 'prepare' ? selection(data) : null;
     const snapshot = op === 'commit' ? content(data) : null;
     if (!target && !snapshot) {
-      requireOrca(['status', 'cancel', 'ack'].includes(op), 'invalid');
+      requireOrca(['issue', 'status', 'cancel', 'ack'].includes(op), 'invalid');
       fields(data, baseKeys);
     }
     if (active) live(active);
-    for (const [key, old] of recent) if (old.until <= now()) recent.delete(key);
+    const at = now();
+    for (const [key, old] of recent) if (old.until <= at) recent.delete(key);
     const previous = recent.get(turn);
     if (previous) {
       requireOrca(previous.owner === owner, 'invalid');
-      return previous.result;
+      if (previous.result) return previous.result;
     }
     const item = active?.turn === turn ? active : null;
     if (item) requireOrca(item.owner === owner, 'invalid');
-    if (op === 'cancel') {
-      if (!item && recent.size >= 512) return error('busy');
+    if (op === 'issue' || op === 'cancel') {
+      if (!previous && !item && recent.size + (active ? 1 : 0) >= 512) return error('busy');
+      if (op === 'issue') {
+        if (active) return error('busy');
+        // Rotate a lost ticket without extending its original lease.
+        const ticket = randomBytes(16).toString('hex');
+        recent.set(turn, { owner, permit: digest(ticket), until: previous?.until ?? at + LEASE });
+        return { ticket };
+      }
       finish(item || { owner, turn }, { status: 'closed' });
       return { status: 'closed' };
     }
+    const preparation = target && digest([target, data.ticket]);
     if (target && !item) {
-      if (active || recent.size >= 512) return error('busy');
-      // Reserve before the first await, including before any storage or CLI work.
-      const next = active = { owner, turn, target, doc: data.doc, fp: data.fp,
+      requireOrca(previous?.permit === digest(data.ticket), 'stale');
+      if (active) return error('busy');
+      // Consume the grant and reserve the turn before the first await.
+      recent.delete(turn);
+      const next = active = { owner, turn, preparation, doc: data.doc, fp: data.fp,
         deadline: now() + LIFETIME, controller: new AbortController() };
       return start(next, 'preparing', async () => {
         await checkBook(next);
@@ -191,7 +204,7 @@ export function createOrcaAsk(client, verifyDoc, { now = Date.now, storeDefault 
       });
     }
     if (!item) return { status: 'closed' };
-    if (target) requireOrca(digest(item.target) === digest(target), 'invalid');
+    if (target) requireOrca(item.preparation === preparation, 'invalid');
     if (op === 'ack') {
       requireOrca(item.result.status === 'ready', 'invalid');
       finish(item, { status: 'collected' });

@@ -52,6 +52,8 @@ const label = (value, fallback) => publicText(value) ? value : fallback;
 const digest = values => createHash('sha256').update(JSON.stringify(values)).digest('hex');
 
 export function configuredOrca(env = process.env) {
+  const isolated = env.PDF_READER_ORCA_ISOLATED_AGENTS;
+  if (typeof isolated !== 'string') return null;
   const root = env.PDF_READER_ORCA_WORKTREE;
   const exe = env.PDF_READER_ORCA_BIN || env.ORCA_CLI_COMMAND ||
     (process.platform === 'darwin' ? '/Applications/Orca.app/Contents/Resources/bin/orca' : '');
@@ -83,7 +85,7 @@ export function configuredOrca(env = process.env) {
       process.once('exit', stop);
       child.once('close', () => process.off('exit', stop));
       child.stdin?.end();
-    }));
+    }), isolated.split(','));
   } catch {
     return null;
   }
@@ -177,7 +179,14 @@ function waitForDiscovery(signal, start) {
   return Promise.race([pending, cancelled]).finally(() => signal.removeEventListener('abort', abort));
 }
 
-export function createOrcaClient(cwd, run, now = Date.now) {
+export function createOrcaClient(cwd, run, isolatedAgents, now = Date.now) {
+  // This snapshots the operator's list. Only the host can isolate tools and enforce a single writer.
+  if (!Array.isArray(isolatedAgents) || !isolatedAgents.every(agentId)) return null;
+  const allowed = new Set(isolatedAgents);
+  if (allowed.size !== isolatedAgents.length) return null;
+  allowed.delete('claude-agent-teams');
+  if (!allowed.size) return null;
+
   const scope = digest(['local-worktree-v1', cwd]);
   const secret = randomBytes(32);
   const sessions = new Set();
@@ -243,7 +252,7 @@ export function createOrcaClient(cwd, run, now = Date.now) {
       const agents = unique(result.agents, 'id', row => {
         requireOrca(agentId(row.id));
         return { id: row.id, name: label(row.name, row.id), default: row.default === true,
-          supported: row.id !== 'claude-agent-teams' };
+          supported: allowed.has(row.id) };
       });
       return { workspace: workspace.name, agents };
     });
@@ -256,6 +265,7 @@ export function createOrcaClient(cwd, run, now = Date.now) {
 
   async function models(agent, refresh) {
     requireOrca(agentId(agent), 'invalid');
+    requireOrca(allowed.has(agent), 'unsupported');
     const installed = await agents(false);
     const provider = installed.agents.find(a => a.id === agent && a.supported);
     requireOrca(provider, 'unsupported');
@@ -269,6 +279,7 @@ export function createOrcaClient(cwd, run, now = Date.now) {
 
   function checkSelection(target, { missing = 'invalid', allowExpired = false } = {}) {
     const { agent, model, effort, revision } = target;
+    requireOrca(allowed.has(agent), 'unsupported');
     const lookup = allowExpired ? key => cache.get(key)?.value : fresh;
     const provider = lookup('installed')?.agents.find(a => a.id === agent && a.supported);
     const catalog = lookup('models:' + agent);
@@ -322,6 +333,7 @@ export function createOrcaClient(cwd, run, now = Date.now) {
 
   async function restoreDefault(saved, signal) {
     const { agent, model, effort } = saved.target;
+    requireOrca(allowed.has(agent), 'unsupported');
     await verifyWorkspace(signal);
     requireOrca(workspace.identity === saved.identity && workspace.name === saved.target.workspace, 'workspace');
     // A stored version survives a restart. A catalog revision never does.
@@ -404,8 +416,12 @@ export function createOrcaClient(cwd, run, now = Date.now) {
       signal, renew: true,
       verify: async () => {
         await verifyWorkspace(signal);
+        // A slow history read can overlap a book change, and the edition
+        // check can itself overlap input. The host must still exclude other
+        // writers because the CLI cannot make a conditional send.
         requireOrca((await read(sessionId, target, signal)).length === 0, 'stale');
         await verifyEdition();
+        requireOrca((await read(sessionId, target, signal)).length === 0, 'stale');
       },
       proceed: () => deliver(sessionId, target, prompt, signal),
     });

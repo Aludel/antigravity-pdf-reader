@@ -17,7 +17,18 @@ PDF Reader processes local files and untrusted third-party PDF documents alongsi
 2. **Untrusted PDF Content Isolation**: Extracted PDF text (`pdf_read`) and selected quotes (`<PDF_READER_REQUEST>`) are explicitly tagged as untrusted reference material in tool outputs, `SKILL.md`, and `rules/AGENTS.md` to mitigate indirect prompt injection embedded inside PDFs.
 3. **No Eval & Sandboxed PDF Rendering**: Vendored `pdf.js` (`5.4.624`) runs with `isEvalSupported: false` and `enableXfa: false`.
 4. **External requests**. The reader stores notes and captures locally. A manual update check contacts GitHub. AI work is handed to the connected agent. There is no direct model API fallback. Verify the destination chat and keep task references private. A host with MCP access and the reference can retrieve the confirmed material and, for an annotation task, write one answer. See [privacy](PRIVACY.md).
-5. **Standalone Orca** is opt-in. Configure an absolute path to an already registered local worktree you trust. Treat every Agent there as having project and tool access. Do not grant tools solely on the strength of a PDF excerpt or an Agent's answer. The local CLI takes question text in process arguments. Avoid confidential text and do not enable the bridge on a shared or untrusted machine. Send requests select from the server's catalog. Only the gateway can choose the executable, worktree and new session. If the reply cannot be attributed to that request, check the dedicated Orca tab before deliberately trying again. See [the privacy notes](PRIVACY.md) before enabling this gateway.
+5. **Standalone Orca** is opt-in. Use a dedicated local worktree and follow [Orca isolation](#orca-isolation). The local CLI receives text in process arguments. Avoid confidential text. Check the dedicated Orca tab before attempting another send if the result is unclear. See [privacy](PRIVACY.md).
+
+## Orca isolation
+
+Keep the optional connection off unless the host enforces both of these conditions for every allowed Agent and model.
+
+- The Agent has no tools or access to project files, secrets or other workspace data. A PDF can contain instructions that the Agent might follow.
+- Only the reader can write to each dedicated chat for the entire turn. Keep people, automations and other clients out of those chats.
+
+Set `PDF_READER_ORCA_WORKTREE` to the absolute path of the registered worktree. Set `PDF_READER_ORCA_ISOLATED_AGENTS` to the exact Agent IDs cleared for that worktree, separated by commas. Omit spaces and wildcards. Missing or invalid configuration leaves the route disabled. Restart the reader after changing the list or host policy. New Agents and stored preferences cannot grant access.
+
+The list records the operator's confirmation. The reader enforces membership. The Orca CLI cannot attest to the sandbox, disable tools or lock a chat. It can only report a snapshot of the chat. The reader checks for an empty history again after verifying the book and rejects ambiguous answers. A message sent after that check cannot be recalled. If you cannot enforce isolation at the host, leave the list unset.
 
 ## Reporting a Vulnerability
 

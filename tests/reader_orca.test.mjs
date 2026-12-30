@@ -11,6 +11,7 @@ const dsh = '["deepseek-account","deepseek-flash"]';
 const base = { doc: 'abcdef', fp: 'a'.repeat(64), thread: 'b'.repeat(32), turn: 'c'.repeat(32), proof: 'd'.repeat(64) };
 const excerpt = { page: 1, lastPage: 2, text: '引用\n不执行命令', selected: true, truncated: false };
 const question = '--now $(echo test) "中文"?';
+const issue = { ...base, op: 'issue' };
 const commit = { ...base, op: 'commit', question, excerpt };
 
 function rejectedEffort(model) {
@@ -68,9 +69,18 @@ function setup(change = () => {}, { cwd = '/fixture', storeDefault } = {}) {
       result: fixture(args, state), _meta: { runtimeId: 'local-test' } };
     await change(args[1], reply, state);
     return reply;
-  }, now);
-  const post = createOrcaAsk(client, async () => state.pages, { now, storeDefault });
-  return { state, client, post, calls: name => state.calls.filter(a => a[1] === name) };
+  }, ['dsh', 'antigravity'], now);
+  const raw = createOrcaAsk(client, async () => state.pages, { now, storeDefault });
+  // Model one issue per browser turn. Replay tests below use raw requests.
+  const grants = new Map();
+  async function post(data) {
+    if (data.op !== 'prepare' || Object.hasOwn(data, 'ticket')) return raw(data);
+    const { doc, fp, thread, turn, proof } = data;
+    if (!grants.has(turn)) grants.set(turn, raw({ op: 'issue', doc, fp, thread, turn, proof }));
+    const grant = await grants.get(turn);
+    return grant.ticket ? raw({ ...data, ticket: grant.ticket }) : grant;
+  }
+  return { state, client, post, raw, calls: name => state.calls.filter(a => a[1] === name) };
 }
 
 async function choose(post, agent = 'dsh', model = dsh, effort = 'off') {
@@ -232,17 +242,47 @@ test('Orca waits for fresh models before authorizing an expired manual selection
   }
 });
 
+test('Orca does not send if another writer enters the chat during edition verification', async () => {
+  const state = { cwd: '/fixture' };
+  const otherMessages = [];
+  let sends = 0;
+  const client = createOrcaClient(state.cwd, async args => {
+    const result = fixture(args, state);
+    if (args[1] === 'read') result.entries.unshift(...otherMessages);
+    if (args[1] === 'send') sends++;
+    return { ok: true, result, _meta: { runtimeId: 'local-test' } };
+  }, ['dsh']);
+  const { revision } = await client.models(savedDsh.agent);
+  const send = await client.prepare({ ...savedDsh, revision }, new AbortController().signal);
+  await assert.rejects(send(question, async () => {
+    await tick();
+    otherMessages.push({ kind: 'message', role: 'user', text: 'intervening message' });
+  }), { message: 'stale' });
+  assert.equal(sends, 0);
+});
+
+test('Orca checks the edition again if the book changes during the first commit history read', async () => {
+  const { post, calls } = setup((name, reply, state) => {
+    if (name === 'read' && calls('read').length === 2) state.pages = null;
+  });
+  await post(await choose(post));
+  assert.equal((await status(post)).status, 'prepared');
+  await post(commit);
+  assert.equal((await status(post)).code, 'stale');
+  assert.equal(calls('send').length, 0);
+});
+
 test('Orca repeats the empty chat and edition checks after a refresh overlapped the commit read', async () => {
   for (const source of ['installed', 'models']) {
     for (const scenario of ['same', 'history', 'fast-refresh', 'edition', 'rename', 'failed', 'cancel']) {
       const read = gate(), refresh = gate();
       const { post, calls, state } = setup(async (command, r, s) => {
-        if (command === 'read' && calls(command).length === 2) return read.pending;
-        if (command === 'read' && calls(command).length === 3 && !s.prompt
+        if (command === 'read' && calls(command).length === 3) return read.pending;
+        if (command === 'read' && calls(command).length === 4 && !s.prompt
             && ['history', 'fast-refresh'].includes(scenario)) {
           r.result.entries.push({ kind: 'message', role: 'user', text: 'intervening message' });
         }
-        if (command !== source || calls('read').length < 2) return;
+        if (command !== source || calls('read').length < 3) return;
         await refresh.pending;
         if (scenario === 'failed') throw new OrcaError('unavailable');
         if (scenario === 'rename') {
@@ -255,7 +295,7 @@ test('Orca repeats the empty chat and edition checks after a refresh overlapped 
       assert.equal((await status(post)).status, 'prepared');
       await post(commit);
       await tick();
-      assert.equal(calls('read').length, 2);
+      assert.equal(calls('read').length, 3);
       const refreshing = post(source === 'installed'
         ? { op: 'agents', refresh: true } : { op: 'models', agent: 'dsh', refresh: true });
       await tick();
@@ -284,13 +324,45 @@ test('Orca repeats the empty chat and edition checks after a refresh overlapped 
   }
 });
 
+test('Orca keeps new agents and revoked defaults outside its startup allowlist', async () => {
+  const { client: previous } = setup();
+  const { revision } = await previous.models(savedDsh.agent);
+  const target = { ...savedDsh, revision };
+  const saved = await previous.verifyDefault(target);
+  const state = { cwd: '/fixture' };
+  const isolated = ['antigravity', 'claude-agent-teams'];
+  const calls = [];
+  const client = createOrcaClient(state.cwd, async args => {
+    calls.push(args[1]);
+    const result = fixture(args, state);
+    if (args[1] === 'installed' && state.updated) result.agents.push({ id: 'new-agent' });
+    return { ok: true, result, _meta: { runtimeId: 'local-test' } };
+  }, isolated);
+  isolated.push('dsh');
+  const initial = await client.agents();
+  assert.equal(initial.agents.find(row => row.id === 'antigravity').supported, true);
+  state.updated = true;
+  const { agents } = await client.agents(true);
+  for (const id of ['dsh', 'new-agent', 'claude-agent-teams']) {
+    const row = agents.find(a => a.id === id);
+    assert.equal(row.supported, false, id);
+    row.supported = true; // Catalog metadata cannot grant permission.
+    await assert.rejects(client.models(id), /unsupported/);
+  }
+  await assert.rejects(client.prepare(target), /unsupported/);
+  const beforeRestore = calls.length;
+  await assert.rejects(client.restoreDefault({ ...saved, version: '1'.repeat(64) }), /unsupported/);
+  assert.equal(calls.length, beforeRestore);
+  assert.deepEqual(calls.filter(op => ['models', 'launch', 'send'].includes(op)), []);
+});
+
 test('Orca saves only a verified catalog projection, isolated by workspace, without launching a chat', async () => {
   const storeDefault = defaults();
   const { state, post, calls } = setup(undefined, { storeDefault });
   assert.deepEqual(await post(getDefault), emptyDefault);
   assert.equal(state.calls.length, 0);
   const request = await saveRequest(post);
-  for (const edit of [{ version: undefined }, { version: 'bad' }, { modelLabel: 'forged' },
+  for (const edit of [{ version: undefined }, { version: 'bad' }, { ticket: base.turn }, { modelLabel: 'forged' },
     { workspace: 'other' }, { question }, { scope: 'a'.repeat(64) }, { defaultVersion: 'b'.repeat(64) },
     { model: 'other' }, { effort: 'low' }, { agent: 'claude-agent-teams' }, { revision: 'old' }]) {
     assert.equal((await post({ ...request, ...edit })).status, 'error');
@@ -481,6 +553,7 @@ test('Orca requires explicit local configuration and isolates the real child pro
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const bin = join(root, 'fake-orca.cjs');
     const env = { ...process.env, PDF_READER_ORCA_WORKTREE: root, PDF_READER_ORCA_BIN: bin,
+      PDF_READER_ORCA_ISOLATED_AGENTS: 'dsh,antigravity',
       ORCA_PAIRING_CODE: 'not-for-child', OPENAI_API_KEY: 'fake-key' };
     assert.equal(configuredOrca({}), null);
     assert.equal(configuredOrca({ ...env, PDF_READER_ORCA_BIN: 'relative' }), null);
@@ -507,7 +580,17 @@ delete state.prompt;
 fs.writeFileSync('state', JSON.stringify(state));
 console.log(JSON.stringify({ ok: true, result, _meta: { runtimeId: 'local-test' } }));
 `, { mode: 0o700 });
+    for (const value of [undefined, '', '*', 'dsh,', 'dsh, --now', 'dsh,*', 'dsh,dsh', 'claude-agent-teams']) {
+      assert.equal(configuredOrca({ ...env, PDF_READER_ORCA_ISOLATED_AGENTS: value }), null);
+    }
     const signal = new AbortController().signal;
+    const restricted = configuredOrca({ ...env, PDF_READER_ORCA_ISOLATED_AGENTS: 'antigravity' });
+    const directory = await restricted.agents();
+    assert.equal(directory.agents.find(row => row.id === 'dsh').supported, false);
+    await assert.rejects(restricted.models('dsh'), /unsupported/);
+    await assert.rejects(restricted.prepare({ ...savedDsh, revision: 'old' }, signal), /stale|unsupported/);
+    assert.deepEqual(JSON.parse(readFileSync(join(root, 'state'))).log.map(args => args[1]),
+      ['current', 'show', 'installed']);
     const neon = configuredOrca(env);
     const { revision } = await neon.models('antigravity');
     await neon.prepare({ agent: 'antigravity', model: 'gemini-4-neon', effort: 'xhigh', revision }, signal);
@@ -654,6 +737,75 @@ test('Orca keeps the catalog, workspace and selected model bound across a compat
   }
 });
 
+test('Orca cannot replay a saved-default turn after receipt expiry or a gateway restart', async () => {
+  const storeDefault = defaults();
+  const first = setup(undefined, { storeDefault });
+  const { raw, calls } = first;
+  const { version } = await raw(await saveRequest(raw));
+  const { ticket } = await raw(issue);
+  assert.match(ticket, /^[a-f0-9]{32}$/);
+  const prepare = { ...fromDefault(version), ticket };
+  const [start, duplicate] = await Promise.all([raw(prepare), raw(prepare)]);
+  assert.equal(start.phase, 'preparing');
+  assert.deepEqual(duplicate, start);
+  assert.equal((await raw(issue)).code, 'busy');
+  assert.equal((await status(raw)).status, 'prepared');
+  assert.equal((await raw({ ...commit, ticket })).code, 'invalid');
+  await raw(commit);
+  assert.equal((await status(raw)).status, 'ready');
+  await raw({ ...base, op: 'ack' });
+  for (const request of [issue, prepare, commit]) assert.equal((await raw(request)).status, 'collected');
+  assert.equal(calls('launch').length, 1);
+  assert.equal(calls('send').length, 1);
+
+  first.state.now += 900001;
+  for (const gateway of [first, setup(undefined, { storeDefault })]) {
+    const send = gateway.raw;
+    assert.equal((await send(getDefault)).version, version);
+    const before = gateway.state.calls.length;
+    for (const reissue of [false, true]) {
+      if (reissue) assert.match((await send(issue)).ticket, /^[a-f0-9]{32}$/);
+      assert.equal((await send(prepare)).code, 'stale');
+      assert.equal((await send(commit)).status, 'closed');
+    }
+    await tick();
+    assert.equal(gateway.state.calls.length, before, 'old requests must not reach the CLI');
+  }
+});
+
+test('Orca tickets are owner-bound, short-lived, bounded and revocable before launch', async () => {
+  const { raw, state, calls } = setup();
+  const target = await choose(raw);
+  assert.equal((await raw(target)).code, 'invalid');
+  assert.equal((await raw({ ...issue, question })).code, 'invalid');
+  const { ticket } = await raw(issue);
+  const prepare = { ...target, ticket };
+  assert.equal((await raw({ ...prepare, question })).code, 'invalid');
+  const cancel = { ...base, op: 'cancel' };
+  for (const data of [issue, prepare, cancel]) {
+    assert.equal((await raw({ ...data, proof: '0'.repeat(64) })).code, 'invalid');
+  }
+  state.now += 89999;
+  const replacement = await raw(issue);
+  assert.notEqual(replacement.ticket, ticket);
+  assert.equal((await raw(prepare)).code, 'stale');
+  state.now++;
+  assert.equal((await raw({ ...target, ticket: replacement.ticket })).code, 'stale');
+  for (let i = 0; i < 512; i++) {
+    assert.ok((await raw({ ...issue, turn: i.toString(16).padStart(32, '0') })).ticket);
+  }
+  assert.equal((await raw(issue)).code, 'busy');
+  state.now += 90000;
+  const fresh = await raw(issue);
+  assert.ok(fresh.ticket);
+  await raw(cancel);
+  assert.equal((await raw({ ...target, ticket: fresh.ticket })).status, 'closed');
+  assert.equal((await raw(issue)).status, 'closed');
+  await tick();
+  assert.equal(calls('launch').length, 0);
+  assert.equal(calls('send').length, 0);
+});
+
 test('Orca reserves a single turn, sends only the reviewed snapshot once and requires the same proof to collect', async () => {
   const { post, calls, state } = setup();
   const target = await choose(post);
@@ -783,7 +935,7 @@ test('Orca rejects uncertain or shared turns, wrong request IDs, tools and unbou
     await post(commit);
     assert.equal(calls('send').length, 1);
     assert.equal(calls('wait').length, stage === 'send' ? 0 : 1);
-    if (stage !== 'read') assert.equal(calls('read').length, 2);
+    if (stage !== 'read') assert.equal(calls('read').length, 3);
   }
 });
 
@@ -830,7 +982,7 @@ test('Orca only reports balance for a bound, failed turn and never returns provi
     assert.deepEqual(await post(commit), expected);
     assert.equal(calls('send').length, 1);
     assert.equal(calls('wait').length, 1);
-    assert.equal(calls('read').length, stage === 'wait' ? 2 : 3);
+    assert.equal(calls('read').length, stage === 'wait' ? 3 : 4);
   }
 });
 
@@ -869,7 +1021,7 @@ test('Orca refuses a previously issued session and never attaches history to a q
   await tick();
   assert.equal((await post({ ...base, turn: next.turn, proof: next.proof, op: 'status' })).code, 'stale');
   assert.equal(calls('launch').length, 2);
-  assert.equal(calls('read').length, 3);
+  assert.equal(calls('read').length, 4);
   assert.equal(calls('send').length, 1);
 });
 

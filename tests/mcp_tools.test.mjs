@@ -612,7 +612,7 @@ test('sidecar gateway serves all reader modules and exits on a store worker upda
     cwd: tmp, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL',
     env: {
       ...process.env, PDF_READER_STANDALONE: '0',
-      PDF_READER_ORCA_BIN: process.execPath, PDF_READER_ORCA_WORKTREE: tmp,
+      PDF_READER_ORCA_BIN: process.execPath, PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_ORCA_ISOLATED_AGENTS: 'dsh',
       PDF_READER_NOTES_DIR: join(tmp, 'notes'), PDF_READER_RUN_DIR: join(tmp, 'run'),
     },
   });
@@ -674,7 +674,7 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
     env: {
       ...process.env,
       PDF_READER_ORCA_BIN: process.platform === 'win32' ? process.execPath : fixture,
-      PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_PYTHON: py,
+      PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_PYTHON: py, PDF_READER_ORCA_ISOLATED_AGENTS: 'dsh',
       PDF_READER_NOTES_DIR: join(tmp, 'notes'),
       PDF_READER_RUN_DIR: join(tmp, 'run'),
     },
@@ -760,6 +760,9 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
       const empty = { ok: true, version: null, target: null };
       assert.deepEqual(await post({ op: 'default_get' }), empty);
       assert.equal(readFileSync(transcript, 'utf8'), '');
+      assert.deepEqual(await post({ op: 'models', agent: 'codex' }),
+        { ok: true, status: 'error', code: 'unsupported' });
+      assert.doesNotMatch(readFileSync(transcript, 'utf8'), /"command":"(?:models|launch|send)"/);
       const { models, revision } = await post({ op: 'models', agent: 'dsh' });
       const request = { op: 'default_set', version: null, agent: 'dsh', model: models[1].id, effort: 'off', revision };
       const saved = await post(request);
@@ -835,6 +838,8 @@ doc.close()`,
         PDF_READER_RUN_DIR: runDir,
         PDF_READER_PYTHON: py,
         PDF_READER_HOST_AGENT: 'claude',
+        PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_ORCA_BIN: process.execPath,
+        PDF_READER_ORCA_ISOLATED_AGENTS: undefined,
         PDF_READER_AI_PROVIDER: 'deepseek',
         OPENAI_API_KEY: 'test-only-openai',
         DEEPSEEK_API_KEY: 'test-only-deepseek',
@@ -878,6 +883,12 @@ doc.close()`,
     const tokenMatch = preloadRes.body.match(/'x-pdf-reader-token': '([a-f0-9]+)'/);
     assert.ok(tokenMatch, 'Expected x-pdf-reader-token in /preload.js');
     const headers = { 'x-pdf-reader-token': tokenMatch[1], Origin: url };
+
+    // A valid workspace and executable alone cannot enable the bridge.
+    const health = JSON.parse((await httpRequest(port, '/api/health', headers, {})).body);
+    assert.equal(health.reader_chat, 1);
+    assert.ok(!health.reader_orca && !health.reader_orca_defaults);
+    assert.equal((await httpRequest(port, '/api/reader-orca', headers, { op: 'agents' })).status, 404);
 
     // 4. Open PDF via HTTP -> triggers lazy pdf_store.py --stdio-worker
     const openRes = await httpRequest(port, '/api/open', headers, { path: pdfPath });
