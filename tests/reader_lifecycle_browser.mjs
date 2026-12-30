@@ -277,6 +277,60 @@ for index, path in enumerate(sys.argv[1:]):
       await held.unroute();
       await page.close();
     },
+    async failedPosition() {
+      const page = await open(alpha, { deferPositionTimer: true });
+      await register(page, beta);
+      const doc = await page.evaluate(() => window.__pdfReaderBridge.doc);
+      const [target, next] = [2, 3, 4].filter(n => n !== doc.last_page);
+      await page.evaluate(() => {
+        const fetch = window.sidecar.fetch;
+        window.positionAttempts = [];
+        window.sidecar.fetch = (path, init) => {
+          const n = path === '/api/doc/meta' && JSON.parse(init.body).last_page;
+          if (n) {
+            const attempt = window.positionAttempts.push([n, init.keepalive]);
+            if (attempt === 1) return new Promise((_, reject) => {
+              window.rejectEarlier = () => reject(new Error('private transport detail'));
+            });
+            if (attempt === 2) return Response.json({ ok: false, error: 'private gateway detail' });
+          }
+          return fetch(path, init);
+        };
+      });
+      const flush = () => page.evaluate(() => {
+        // Exercise the embedded RequestInit path with the authenticated test preload.
+        window.__PDF_READER_STANDALONE__ = false;
+        try { window.dispatchEvent(new PageTransitionEvent('pagehide')); }
+        finally { window.__PDF_READER_STANDALONE__ = true; }
+      });
+      await jump(page, 4);
+      await flush();
+      await jump(page, target);
+      const warning = page.waitForEvent('console', msg =>
+        msg.type() === 'warning' && msg.text().includes('Reading position'));
+      await flush();
+      const message = (await warning).text();
+      for (const detail of ['private', doc.id, doc.fp, doc.path]) assert.ok(!message.includes(detail));
+      await page.evaluate(() => window.rejectEarlier());
+      await flush();
+
+      await choose(page, 'Beta');
+      await current(page, 'Beta');
+      await choose(page, 'Alpha');
+      await current(page, 'Alpha');
+      await page.waitForFunction(n => window.__pdfReaderBridge.page === n, target);
+      assert.equal((await api(page, '/api/doc', { doc: doc.id })).doc.last_page, doc.last_page);
+      assert.deepEqual(await page.evaluate(() => window.positionAttempts), [[4, true], [target, true]],
+        'keep the latest failed turn locally without replaying either uncertain write');
+
+      const saved = page.waitForResponse(response => response.url().endsWith('/api/doc/meta')
+        && response.request().postDataJSON()?.last_page === next);
+      await jump(page, next);
+      await flush();
+      assert.ok((await saved).ok());
+      assert.equal((await api(page, '/api/doc', { doc: doc.id })).doc.last_page, next);
+      await page.close();
+    },
     async crossTabPosition() {
       const older = await open(alpha), newer = await open(alpha);
       const doc = await older.evaluate(() => window.__pdfReaderBridge.doc);

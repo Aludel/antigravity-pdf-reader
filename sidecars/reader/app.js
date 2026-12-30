@@ -918,7 +918,8 @@ function applyI18n() {
 
 function post(path, payload = {}, options = {}) {
   const init = { method: 'POST', body: JSON.stringify(payload) };
-  if (options.keepalive && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.keepalive = true;
+  // The boolean can cross the embedded bridge. Delivery on close still depends on the host.
+  if (options.keepalive) init.keepalive = true;
   // Only browser fetch and the standalone preload accept AbortSignal.
   // Embedded hosts may serialize it to {}; callers still reject stale results.
   if (options.signal && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.signal = options.signal;
@@ -1231,17 +1232,29 @@ function flushLastPage() {
   const previous = lastPageWrites.get(key);
   const write = { page: snapshot.last_page, intent: snapshot.last_page_intent };
   lastPageWrites.set(key, write);
+  function forget() {
+    if (lastPageWrites.get(key) === write) lastPageWrites.delete(key);
+  }
+  function retain() {
+    if (lastPageWrites.get(key) !== write) return;
+    // A lost response may follow a commit. Keep a short-lived, edition-bound
+    // resume hint instead of replaying a write on a possibly older gateway.
+    write.expiry = setTimeout(forget, 5 * 60_000);
+    console.warn('[pdf-reader] Reading position save not confirmed. Keeping a temporary resume point in this tab.');
+  }
   function send() {
     if (lastPageWrites.get(key) !== write) return;
     write.queued = null;
-    write.promise = api('/api/doc/meta', snapshot, { keepalive: true }).catch(() => {}).finally(() => {
-      if (lastPageWrites.get(key) === write) lastPageWrites.delete(key);
-    });
+    write.promise = api('/api/doc/meta', snapshot, { keepalive: true }).then(({ ok, doc }) => {
+      if (ok && doc?.id === snapshot.doc && doc.fp === snapshot.fp) forget();
+      else retain();
+    }, retain);
     return write.promise;
   }
   // Normally wait for the previous save of this edition, retaining only
   // the latest unsent turn. Switching books never waits for a save.
   if (previous) {
+    clearTimeout(previous.expiry);
     write.queued = send;
     write.promise = previous.promise.then(() => write.queued?.());
   } else send();
