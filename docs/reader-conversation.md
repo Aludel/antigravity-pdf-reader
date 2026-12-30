@@ -16,10 +16,14 @@ Choose where the answer belongs. **Ask & annotate** saves an answer beside a pas
 
 在 Orca 注册专用本地工作树。将下方路径和 `<isolated-agent-id>` 换成工作树绝对路径和已隔离的 Agent ID。多个 ID 用英文逗号分隔，不加空格，不支持通配符。请勿在回答完成前往专用对话输入消息。
 
+**常用模型可以保存为默认。** 在「设置」→「AI 问答 · 默认模型」点「选择模型」。小窗口可以先点底部的「问答模型 ↓」。先核对工作区，再选 Agent、模型及可选的推理档位。同名模型可能使用不同账号，请核对 API 或 Account。点「保存为默认」只保存当前笔记库和工作区的选择。保存后，切书或重启阅读器仍可使用。点「清除默认」可移除选择。初次使用没有预设模型。
+
 1. 选中文字，点「就地对话」。也可以从右下角打开「对话」，不附带选文。
-2. 点「选择 AI」，再点 Orca。选 Agent、模型和可用的推理档位，核对工作区和账号来源，点「使用此模型」。查找目录可能会开启临时会话。确认选择不会发送问题。
+2. 查看问答框里的默认模型。未设置时，点「选择 AI」→ Orca，选择并确认本次使用的模型。点模型名可临时切换，再点「恢复默认」可切回。查找目录可能会开启临时会话。确认选择不会发送问题。
 3. 点「解释」「翻译」「归纳」之一或自己输入问题。快捷按钮只填写草稿。没有选文时，本页快捷按钮会取当前页的文字层。展开核对引文，移除后只发送问题。按 Enter 或点「发送」，Shift+Enter 换行。
 4. 回答出现在原文旁。每次通过 Orca 发送都会新建对话。需要接着问时，点「引用上答」，再核对输入框里的文字。更换模型或账号后检查发送范围，原有记录会从阅读器窗口清除。
+
+收起问答框后，等待图标直接显示在页面上，随所选 Agent 变化。系统开启「减少动态效果」后图标静止。界面标明请求的模型和档位，服务商实际使用的模型可能无法核实。其他窗口改默认时，已经发出的请求仍使用原来的目标。旧草稿的目标失效时，请先核对并重选。
 
 First check [Orca isolation](../SECURITY.md#orca-isolation). The host must disable tools and project access and reserve each chat for the reader alone. The list confirms that you have enforced those restrictions. Leave it unset if you cannot enforce them. Never type into the dedicated tab during a turn.
 
@@ -33,7 +37,9 @@ PDF_READER_ORCA_WORKTREE="/absolute/path/to/your/worktree" \
 ```
 
 - Omitting either Orca setting disables the connection. Restart the gateway after changing the list. An unlisted Agent cannot be used through a saved default. If needed, set `PDF_READER_ORCA_BIN` to the absolute path of a trusted Orca CLI at startup. No API key or MCP reply tool is required for this route.
-- Select text and choose **Chat here**, or open **Chat** to ask without a quote. Click **Choose AI** → **Orca**. Pick an Agent, model and optional effort, then confirm with **Use this model**. Check the workspace and account source. Discovery may open a temporary session. The list reflects workspace choices. It cannot establish account access or the model that will actually run. Terminal-only Agents cannot return in-page answers.
+- In **Settings** → **AI questions · Default model**, click **Choose model**. In a small window, **AI model ↓** jumps to this section. Verify the workspace, Agent, source, model and optional effort. **Save as default** stores the choice for this notes library and workspace across books and restarts. There is no initial default. Saving sends no question. **Clear default** removes that preference. Opening Settings reads local data only. Editing the model choice can start discovery.
+- If **Save as default** is unavailable because the name is missing or ambiguous, make a temporary choice in the chat pane and check the displayed account. You can **Change** or **Clear default** on an older entry that the reader can no longer display.
+- Select text and choose **Chat here**, or open **Chat** to ask without a quote. Check the destination shown. To override it, click the model in the pane. Use **Restore default** to return to your saved choice. Without a default, click **Choose AI** → **Orca**. Pick an Agent, model and optional effort, then confirm with **Use this model**. Check the workspace and account source. Discovery may open a temporary session. The list reflects workspace choices. It cannot establish account access or the model that will actually run. Terminal-only Agents cannot return in-page answers.
 - Use the shortcuts to draft an explanation, translation or summary. Attaching a page reads its text layer. Removing the quote leaves just the question. Check the draft, then click **Send** or press Enter. Shift+Enter adds a line. Every question opens a dedicated Orca chat. To continue from a reply, choose **Quote last reply** and review the inserted text. Changing the destination clears this pane's history.
 - **Privacy** · 问题和引文会以本机进程参数传给 Orca。请勿发送机密材料。服务商可能留存对话并收费。隔离配置有误时，Agent 可能访问工作区或使用工具。 Local process monitors may see the text passed to the CLI. Discovery can contact providers. Providers may retain messages and charge for requests. A misconfigured Agent can still read workspace data or use tools. The host must enforce isolation.
 - **Recovery** · A changed edition, missing model or ambiguous receipt can interrupt a turn. If a message may have gone out, check its new Orca chat before trying again. The reader never automatically resends a question, changes its destination or copies a failed request. Stopping the wait does not undo delivery or stop the provider.
@@ -44,6 +50,8 @@ PDF_READER_ORCA_WORKTREE="/absolute/path/to/your/worktree" \
 | --- | --- |
 | 看不到 Orca / No Orca option | 核对隔离名单、工作树、CLI 路径和宿主配置，重启阅读器。 / Check the isolation list, worktree, CLI path and host configuration. Restart the reader. |
 | 找不到模型 / Missing model | 在 Orca 核对工作区、登录状态和对话支持，再点「刷新」。 / Check workspace, sign-in and chat support in Orca, then refresh the catalog. |
+| 默认不可用 / Cannot save a default | 如果模型名无法显示或同一来源下有重名，**保存为默认** 会停用。可在问答框中手动选择，发送前核对账号和模型。旧版保存的名称无法显示时，点 **更改** 或 **清除默认**。 / Choose the model for this chat or change the saved entry. |
+| 原默认已变更 / Default changed | 在原稿中重新选择并核对模型。修改默认不会把已发出的问题转给别的 Agent。 / Review the draft and select the destination again. An active request stays with its original Agent. |
 | 余额不足 / Insufficient balance | 检查所选来源的账号余额，或自行选择其他模型。 / Check the selected account or choose a different model. The reader never switches accounts on its own. |
 | 送达情况不明 / Delivery unconfirmed | 先查看 Orca 新建的对话。遇到无法对应、被截断或包含多条回复的记录，阅读器不会猜测哪条是答案。 / Check the dedicated chat before deciding whether to send again. The reader leaves ambiguous, truncated or multi-reply transcripts in Orca. |
 
@@ -72,4 +80,6 @@ Use synthetic PDFs, the real gateway and MCP dispatcher with a scripted host rep
 
 Select actual PDF text, then choose **Chat here** (**就地对话**) in the selection toolbar. This is the same conversation as the corner Chat button, not a third question mode. It opens a compact composer beside the passage without changing the PDF, saving a highlight, sending a message or opening a model connection. The selected excerpt is detachable and included only in the exact preview that you confirm. **Add to chat** still collects several inputs for a question in the host. **Ask & annotate** still saves an answer at the source selection.
 
-The composer follows the passage through scroll, zoom and reader layout changes. It docks above or below the text when the viewer is narrow. A new reply enlarges the pane only as much as needed, with a scrolling transcript for longer answers. The selection stays local and is forgotten when the document edition or host conversation changes. The configured host logo pulses while a reply window is open, including when collapsed. Codex and ChatGPT use the same OpenAI mark. Unknown hosts use an ellipsis. This indicates waiting, not confirmed generation or sender identity. Clipboard mode also prompts the reader to paste the instruction. Reduced motion keeps the indicator steady.
+The composer follows the passage through scroll, zoom and reader layout changes. It docks above or below the text when the viewer is narrow. A new reply enlarges the pane only as much as needed, with a scrolling transcript for longer answers. The selection stays local and is forgotten when the document edition or host conversation changes.
+
+While waiting, the pane uses the selected Orca Agent’s animation, or the configured host’s icon for host replies. Only one icon animates. Collapse the pane to see it on the page with a transparent background. Codex and ChatGPT use the OpenAI mark. Unknown hosts use an ellipsis. The indicator means the reader is waiting. It cannot confirm generation or sender identity. Clipboard mode still requires pasting the instruction. Reduced motion keeps the indicator steady.

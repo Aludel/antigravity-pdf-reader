@@ -302,6 +302,11 @@ try {
   const chatRequests = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
+    if (path === '/api/reader-orca' && request.method() === 'POST') {
+      const body = request.postDataJSON();
+      // Opening the pane may read the local preference without discovering agents.
+      if (body?.op === 'default_get' && Object.keys(body).length === 1) return;
+    }
     if (path === '/api/reader-orca' || path === '/api/reader-chat') chatRequests.push(path);
   });
   async function hit(locator, checkGutter = false) {

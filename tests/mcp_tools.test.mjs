@@ -768,7 +768,7 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
       const saved = await post(request);
       assert.match(saved.version, /^[a-f0-9]{64}$/);
       assert.deepEqual(saved.target, { agent: 'dsh', model: models[1].id, effort: 'off', agentName: 'DeepSeek Harness',
-        modelLabel: models[1].label, effortLabel: 'off', workspace: 'Test reader' });
+        modelLabel: models[1].label, effortLabel: 'off', workspace: 'Research & Notes' });
       assert.equal((await post(request)).code, 'conflict');
       const calls = readFileSync(transcript, 'utf8');
       assert.doesNotMatch(calls, /"command":"(?:launch|send|wait|read)"/);

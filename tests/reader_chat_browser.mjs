@@ -49,6 +49,47 @@ async function checkLight(page, icon, { collapsed = false, reduced = false } = {
   }
 }
 
+// Standalone Chromium reports the preloaded theme colors in sRGB.
+function contrast(ink, surface) {
+  const luminance = color => {
+    assert.match(color, /^rgb\(/, 'expected an opaque glyph or surface');
+    const [r, g, b] = color.match(/\d+/g).map(n => Number(n) / 255)
+      .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+    return .2126 * r + .7152 * g + .0722 * b + .05;
+  };
+  const a = luminance(ink), b = luminance(surface);
+  return Math.max(a, b) / Math.min(a, b);
+}
+
+async function checkGutterInk(page, icon) {
+  const launcher = page.locator('#reader-chat-open');
+  await launcher.hover();
+  await checkLight(page, icon, { collapsed: true, reduced: true });
+  const result = await launcher.evaluate(button => {
+    const light = button.querySelector('.reader-chat-light');
+    const mark = light.firstElementChild;
+    const css = getComputedStyle(mark), svg = mark instanceof SVGElement;
+    const r = button.getBoundingClientRect();
+    return {
+      inGutter: r.top >= document.getElementById('viewer-container').getBoundingClientRect().bottom
+        && r.right <= document.getElementById('drawer').getBoundingClientRect().left,
+      clear: [light, mark].every(el => {
+        const s = getComputedStyle(el);
+        return s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.backgroundImage === 'none'
+          && s.boxShadow === 'none' && s.textShadow === 'none' && s.filter === 'none';
+      }),
+      ink: svg ? css.fill : css.color,
+      gutter: getComputedStyle(button.closest('#stage')).backgroundColor,
+      edge: svg ? css.stroke : css.webkitTextStrokeColor,
+      edgeWidth: parseFloat(svg ? css.strokeWidth : css.webkitTextStrokeWidth),
+    };
+  });
+  assert.ok(result.inGutter && result.clear, icon + ' must be transparent in the reserved gutter');
+  assert.ok(contrast(result.ink, result.gutter) >= 3, icon + ' needs contrast against the gutter');
+  assert.ok(contrast(result.ink, result.edge) >= 3 && result.edgeWidth > 0 && result.edgeWidth <= 1,
+    icon + ' needs a thin reverse outline');
+}
+
 const root = mkdtempSync(join(tmpdir(), 'reader-chat-'));
 const python = process.env.PDF_READER_PYTHON || 'python3';
 const pdf = join(root, 'Optimization notes.pdf');
@@ -245,6 +286,13 @@ asyncio.run(run())
   await anchored.locator('#reader-chat-light:not([hidden])').waitFor();
   await checkLight(anchored, 'claude');
   await anchored.locator('#reader-chat-light svg.ab-svg-claude').waitFor();
+  async function nightPaper(enabled) {
+    await anchored.locator('#btn-settings').click();
+    await anchored.locator('#settings-night').setChecked(enabled);
+    await anchored.locator('#settings-done').click();
+    await anchored.locator('#reader-settings').waitFor({ state: 'hidden' });
+    assert.equal(await anchored.locator('body').evaluate(el => el.classList.contains('night-pages')), enabled);
+  }
   // Exercise the same waiting turn with each host hint and verify the
   // expanded and collapsed indicators both use a local SVG, including in dark mode.
   for (const [host, icon] of [['dsh', 'deepseek'], ['antigravity', 'antigravity'], ['gemini', 'gemini'],
@@ -272,11 +320,22 @@ asyncio.run(run())
       await anchored.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
       const fill = await launcher.locator('.reader-chat-light > *').evaluate(mark =>
         mark instanceof SVGElement ? getComputedStyle(mark).fill : getComputedStyle(mark).color);
-      const [r, g, b] = fill.match(/\d+/g).map(n => Number(n) / 255)
-        .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
-      assert.ok(1.05 / (.2126 * r + .7152 * g + .0722 * b + .05) >= 3, icon + ' needs contrast on white paper');
+      assert.ok(contrast(fill, 'rgb(255, 255, 255)') >= 3, icon + ' needs contrast on white paper');
     }
     await launcher.click();
+    if (host === 'codex' || host === 'unknown') {
+      const size = anchored.viewportSize();
+      await anchored.setViewportSize({ width: 390, height: 660 });
+      await anchored.locator('#btn-drawer').press('Enter');
+      await checkGutterInk(anchored, icon);
+      await nightPaper(true);
+      await anchored.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+      await anchored.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+      await checkGutterInk(anchored, icon);
+      await nightPaper(false);
+      await launcher.click();
+      await anchored.setViewportSize(size);
+    }
     await anchored.emulateMedia({ colorScheme, reducedMotion: 'no-preference' });
     if (icon === 'generic') {
       assert.ok(await anchored.locator('#reader-chat-light').evaluate(el => {

@@ -4,7 +4,7 @@ import { AGENT_BRANDS, mountAgentBeacon, resolveAgentBrand } from './agent-beaco
 import { apiPost } from './api.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
-import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter, sendToAgent } from './question-delivery.js';
+import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter, sameTarget, sendToAgent } from './question-delivery.js';
 import { selectionExcerpt } from './quotes.js';
 import { M1State, tr } from './state.js';
 import { copyChatPrompt } from './tray.js';
@@ -13,7 +13,7 @@ const $ = id => document.getElementById('reader-chat' + (id ? '-' + id : ''));
 const EXCERPT_LIMIT = 4000;
 const HISTORY_LIMIT = 20;
 let scope, pending, loading, excerpt, composing = false;
-let orca, picker;
+let orca, picker, defaults;
 const hex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)),
   b => b.toString(16).padStart(2, '0')).join('');
 const choosing = () => !$('channel-popover').hidden;
@@ -37,21 +37,28 @@ function positionChat() {
   const box = shell.getBoundingClientRect();
   const viewport = window.visualViewport;
   const tray = document.getElementById('capture-tray');
-  const left = Math.max(8, (viewport?.offsetLeft || 0) - box.left + 8);
-  const right = Math.min(box.width - 8, (viewport ? viewport.offsetLeft + viewport.width - box.left - 8 : Infinity));
-  const top = Math.max(8, tray.offsetHeight ? tray.getBoundingClientRect().bottom - box.top + 8 : 8, (viewport?.offsetTop || 0) - box.top + 8);
-  const bottom = Math.min(box.height - (shell.classList.contains('has-host-ask') ? Math.min(84, innerHeight * .12) : 8),
-    viewport ? viewport.offsetTop + viewport.height - box.top - 8 : Infinity);
-  if (bottom <= top || right <= left) return;
   const getRect = window.__pdfReaderBridge?.chatSelectionRect;
   const rects = (selection || []).map(s => getRect?.(s.page, s.rects)).filter(Boolean);
+  // The PDF viewport fills the shell except for any non-overlay scrollbars.
+  const dock = pane.hidden && rects.length && !launch.querySelector('.reader-chat-light').hidden
+    ? document.getElementById('viewer-container') : null;
+  const left = Math.max((dock?.clientLeft || 0) + 8, (viewport?.offsetLeft || 0) - box.left + 8);
+  const right = Math.min((dock ? dock.clientLeft + dock.clientWidth : box.width) - 8,
+    viewport ? viewport.offsetLeft + viewport.width - box.left - 8 : Infinity);
+  const top = Math.max(8, tray.offsetHeight ? tray.getBoundingClientRect().bottom - box.top + 8 : 8, (viewport?.offsetTop || 0) - box.top + 8);
+  const bottom = Math.min(box.height - (shell.classList.contains('has-host-ask') ? Math.min(84, innerHeight * .12) : 8),
+    dock ? dock.clientTop + dock.clientHeight - 8 : Infinity,
+    viewport ? viewport.offsetTop + viewport.height - box.top - 8 : Infinity);
+  if (bottom <= top || right <= left) return;
   // A multi-page selection anchors to the first visible portion, not to a
   // bounding box spanning blank gaps between pages.
   const rect = rects.find(r => r.bottom > box.top + top && r.top < box.top + bottom
     && r.right > box.left + left && r.left < box.left + right) || rects[0];
   const target = pane.hidden ? launch : pane;
+  // Leave room for both the delivery warning and the next model choice on phones.
+  const compact = box.width <= 480 && !(scope?.invalid && scope.deliveryCode);
   const hLimit = choosing() ? Math.min(480, bottom - top)
-    : Math.min(box.width <= 480 ? 410 : 458, innerHeight * (box.width <= 480 ? .55 : .65), bottom - top);
+    : Math.min(box.width <= 480 ? 410 : 458, innerHeight * (compact ? .55 : .65), bottom - top);
   if (choosing()) $('channel-popover').classList.toggle('chat-short', hLimit < 375);
   const w = pane.hidden ? Math.min(launch.offsetWidth, right - left) : Math.min(364, right - left);
   if (!w) return;
@@ -69,13 +76,19 @@ function positionChat() {
     if (onscreen && Math.max(before, after) >= w) {
       placement = after >= before ? 'right' : 'left';
       x = placement === 'right' ? a.right + gap : a.left - gap - w;
+      y = a.top;
+      if (dock) {
+        // Keep the transparent light in the page margin, centered on the
+        // visible selection rather than extending down over the next line.
+        x = placement === 'right' ? Math.max(x, rect.pageRight - box.left - w) : Math.min(x, rect.pageLeft - box.left);
+        y = (Math.max(a.top, top) + Math.min(a.bottom, bottom) - launch.offsetHeight) / 2;
+      }
       // Short headings often end before the paragraph below them. Leave room
       // for nearby lines when the far half of the viewport has space.
       if (!pane.hidden) {
         const middle = (left + right) / 2;
         x += placement === 'right' ? clamp(middle - x, 0, 200) : -clamp(x + w - middle, 0, 200);
       }
-      y = a.top;
     } else {
       const chrome = pane.hidden ? launch.offsetHeight : $('compose').offsetHeight + $('status').parentElement.offsetHeight
         + ($('scroll').hidden || !$('log').childElementCount ? 4 : 64 + pane.querySelector('header').offsetHeight);
@@ -120,11 +133,49 @@ export function readerChatInUse() {
   return Boolean(pending || loading || choosing() || excerpt || $('question').value || $('log').childElementCount);
 }
 
+// null is a deliberate MCP choice. Only an untouched view can adopt a
+// different saved destination without another explicit selection.
+export function defaultAction(target, next, occupied) {
+  if (target === null || (target && !target.defaultVersion) || sameTarget(target, next)) return 'keep';
+  if (!occupied) return 'apply';
+  return target ? 'stale' : 'keep';
+}
+
+function receiveDefault(saved) {
+  if (!saved || !canChoose() || !sameView(scope)) return;
+  scope.saved = saved.code ? null : saved;
+  if (saved.code) {
+    if (scope.target?.defaultVersion) scope.invalid = saved.code;
+    else if (!readerChatInUse() && scope.target === undefined) status(orca.message('storage'));
+  } else {
+    const next = saved.target || undefined;
+    const occupied = scope.invalid || composing || selectionDraft || readerChatInUse();
+    const action = defaultAction(scope.target, next, occupied);
+    if (action === 'apply') resetThread(next);
+    if (action === 'stale') scope.invalid = 'conflict';
+  }
+  if (choosing()) picker.showDefault();
+  if (!pending) render();
+}
+
+async function readDefault() {
+  const view = scope;
+  if (!defaults || !canChoose() || !view.fp || !sameView(view) || view.readingDefault) return;
+  view.readingDefault = true;
+  const saved = await defaults.read();
+  view.readingDefault = false;
+  if (scope === view && sameView(view)) receiveDefault(saved);
+}
+
 function status(text = '') {
   // A local reply slot can be open before the copied prompt has been pasted.
   if (pending?.copyPrompt && text && text !== pending.initialWaiting) text = pending.initialWaiting + ' ' + text;
   $('status').hidden = !text;
   $('status').textContent = text;
+}
+
+function stoppedNotice() {
+  return tr('Stopped waiting. A message already sent cannot be recalled.', '已停止等待。发出的消息无法撤回。');
 }
 
 // Orca's selected agent owns the turn, regardless of model or host defaults.
@@ -200,7 +251,10 @@ function render() {
   if ($('empty').hidden) $('question').removeAttribute('aria-describedby');
   else $('question').setAttribute('aria-describedby', 'reader-chat-help');
   $('welcome').textContent = tr('Ask while you read', '边读边问');
-  $('help').textContent = canChoose() && scope.target !== null
+  $('help').textContent = defaults && scope.target
+    ? tr('Each question requests the model below in a new Orca chat. Only the shown excerpt is included.',
+      '每次提问都在新 Orca 对话中请求下方模型，只附上可见引用。')
+    : canChoose() && scope.target !== null
     ? tr('Choose an AI. Each question starts a new chat. Only the shown text is included.',
       '选择 AI 后，每次提问新建对话，只附上可见引用。') : scope?.chat
     ? tr('Only your question is sent unless you add page text. Replies here won’t create notes.',
@@ -239,15 +293,18 @@ function render() {
   const target = scope?.target;
   const unchosen = canChoose() && target === undefined;
   const direct = Boolean(scope?.chat || target);
+  const enhanced = defaults && canChoose();
+  const prefix = !enhanced ? '' : target?.defaultVersion ? tr('Default · ', '默认 · ') : tr('This chat · ', '本次 · ');
   $('channel').hidden = !canChoose() || waiting;
   $('channel').disabled = busy;
-  $('channel').classList.toggle('needs-target', Boolean(unchosen && $('question').value.trim()));
-  $('model-name').textContent = target ? target.modelName : unchosen ? tr('Choose AI', '选择 AI') : tr('Copy · MCP', '复制 · MCP');
+  $('channel').classList.toggle('needs-target', Boolean(scope?.invalid || (unchosen && $('question').value.trim())));
+  $('model-name').textContent = target ? target.modelName : unchosen ? tr('Choose AI', '选择 AI') : prefix + tr('Copy · MCP', '复制 · MCP');
   $('model-details').textContent = target ? [target.source, target.levelName].filter(Boolean).map(s => ' · ' + s).join('') : '';
-  $('channel').title = target ? 'Orca · ' + target.label + ' · ' + target.workspace : tr('Choose AI', '选择 AI');
+  $('channel').title = target ? prefix + 'Orca · ' + target.label + ' · ' + target.workspace : tr('Choose AI', '选择 AI');
   $('destination').hidden = Boolean(canChoose() && !target) || waiting;
   $('destination').textContent = scope?.chat ? tr('Current chat', '当前对话')
-    : target ? target.agentName + tr(' · New chat · ', ' · 新对话 · ') + target.workspace : 'MCP';
+    : target ? prefix + target.agentName + tr(' · New chat · ', ' · 新对话 · ') + target.workspace : 'MCP';
+  $('destination').classList.toggle('chat-default-scope', Boolean(enhanced && target));
   $('destination').title = $('destination').textContent;
   $('send').classList.toggle('direct', direct || unchosen);
   $('send').title = scope?.chat ? tr('Use the current Agent conversation’s model', '使用当前 Agent 对话的模型')
@@ -260,7 +317,17 @@ function render() {
     $('destination').hidden ? '' : 'reader-chat-destination',
     excerpt ? 'reader-chat-range' : 'reader-chat-scope',
   ].filter(Boolean).join(' '));
-  $('send').disabled = Boolean(busy || unchosen || !scope?.fp || !$('question').value.trim()
+  if (scope?.invalid && !busy) {
+    // Translate the last turn and the next destination independently on every render.
+    const { invalid, deliveryCode } = scope;
+    const next = target?.defaultVersion && invalid !== 'conflict'
+      ? tr('Default unavailable. Choose a model or change the default in Settings.', '默认模型已不可用，请重新选择或在设置中更改。')
+      : orca.message(invalid);
+    const receipt = deliveryCode === 'stopped' ? stoppedNotice() : deliveryCode && orca.message(deliveryCode);
+    const note = receipt ? target.agentName + ' · ' + receipt + ' ' + next : next;
+    if ($('status').textContent !== note) status(note);
+  }
+  $('send').disabled = Boolean(busy || unchosen || scope?.invalid || !scope?.fp || !$('question').value.trim()
     || $('question').value.length > EXCERPT_LIMIT);
   $('send').hidden = Boolean(pending);
   if ($('reference')) $('reference').disabled = busy || scope.quotedDraft?.hasQuote || $('question').value.length > EXCERPT_LIMIT;
@@ -294,6 +361,10 @@ function toggle(open) {
   (open ? pending ? $('stop') : $('question') : $('open')).focus({ preventScroll: true });
   if (open && pending?.card) $('scroll').scrollTop = $('scroll').scrollHeight;
   if (open && scope.unread) revealAnswer(scope.unread);
+  if (open && defaults && !scope.defaultRead) {
+    scope.defaultRead = true;
+    void readDefault();
+  }
 }
 
 export function quickActions(selected) {
@@ -458,6 +529,7 @@ function finish(turn, message, answer) {
   const restoreFocus = document.activeElement === $('stop') && sameView(turn.view);
   clearTimeout(turn.timer);
   pending = null;
+  scope.deliveryCode = turn.deliveryCode;
   closeCopy(turn);
   if (answer) {
     const node = document.createElement('div');
@@ -478,7 +550,7 @@ function finish(turn, message, answer) {
     excerpt = turn.excerpt;
     selectionDraft = turn.selectionDraft;
   }
-  status(message);
+  if (!scope.invalid) status(message);
   render();
   if (restoreFocus) $('question').focus({ preventScroll: true });
   if (answer && !$().hidden) revealAnswer(scope.unread);
@@ -610,6 +682,8 @@ function discardQuoteHistory(text) {
 function resetThread(target) {
   if (scope.quotedDraft) discardQuoteHistory(scope.quotedDraft.authored);
   scope.target = target;
+  // Clearing the transcript cannot revalidate its destination. Only chooseTarget can.
+  scope.deliveryCode = null;
   scope.thread = hex(16);
   scope.lastAnswer = scope.unread = null;
   $('log').replaceChildren();
@@ -618,7 +692,8 @@ function resetThread(target) {
 
 function chooseTarget(target) {
   if (pending || !sameView(scope)) return;
-  if (!orca.sameTarget(scope.target, target)) resetThread(target);
+  if (!sameTarget(scope.target, target)) resetThread(target);
+  scope.invalid = null;
   status();
   render();
   $('question').focus({ preventScroll: true });
@@ -657,10 +732,12 @@ async function askOrca(question) {
   });
   if (!current(turn)) return syncReaderChat();
   if (result.answer) return finish(turn, '', result.answer);
+  if (['uncertain', 'timeout', 'failed', 'balance'].includes(result.code)) turn.deliveryCode = result.code;
+  if (result.code === 'stale' && result.committed) turn.deliveryCode = 'uncertain';
   finish(turn, result.code === 'changed' ? tr('Draft changed. Review again.', '草稿已变更，请重新核对。')
     : orca.message(result.code, result.committed));
-  if (['stale', 'unsupported', 'workspace', 'unavailable'].includes(result.code)) {
-    resetThread(undefined);
+  if (['stale', 'unsupported', 'workspace', 'unavailable', 'storage', 'conflict'].includes(result.code)) {
+    scope.invalid = result.code;
     picker.reset();
     render();
   }
@@ -671,7 +748,7 @@ async function submit() {
   const question = $('question').value.trim();
   if (!question || !scope?.fp || pending || loading || document.querySelector('dialog:modal')) return;
   if (choosing() || $('question').value.length > EXCERPT_LIMIT) return;
-  if (canChoose() && scope.target === undefined) return $('channel').click();
+  if (canChoose() && (scope.target === undefined || scope.invalid)) return $('channel').click();
   if (scope.target) return askOrca(question);
   const chat = scope.chat;
   const turn = pending = { view: scope, question, excerpt, selectionDraft, slot: {
@@ -759,6 +836,14 @@ export function syncReaderChat() {
   if (!doc?.fp) window.__pdfReaderBridge?.arrangeChatSidebar?.(false);
   $().hidden = !doc?.fp || $().hidden;
   scope = { id: doc?.id, fp: doc?.fp, chat: currentChat(), conversation: conversation(), thread: hex(16) };
+  if (defaults && canChoose() && doc?.fp) {
+    scope.saved = defaults.record;
+    scope.target = scope.saved?.target || undefined;
+    if (!$().hidden) {
+      scope.defaultRead = true;
+      void readDefault();
+    }
+  }
   status(hadHistory ? tr('PDF or conversation changed. The local chat was cleared.', 'PDF 或对话已切换，此窗口的记录已清空。') : '');
   render();
 }
@@ -807,12 +892,19 @@ function bindQuestion(input) {
   };
 }
 
-export function initReaderChat(adapter) {
+export function initReaderChat(adapter, defaultStore, initialDefault) {
   orca = adapter;
+  defaults = defaultStore;
   picker = orca?.createPicker({
-    apply: chooseTarget, resize: positionChat,
+    apply: chooseTarget, resize: positionChat, defaults: Boolean(defaults),
     current: () => canChoose() && !pending && !loading && sameView(scope) && scope,
   });
+  if (defaults) {
+    on('reader:default', receiveDefault);
+    $('channel').addEventListener('click', () => {
+      if (choosing() && scope.invalid) void readDefault();
+    });
+  }
   for (const [id] of quickActions()) $(id).onclick = () => quickQuestion(id);
   $('expand').onclick = () => {
     const open = $('expand').getAttribute('aria-expanded') !== 'true';
@@ -827,7 +919,8 @@ export function initReaderChat(adapter) {
   $('recopy').onclick = () => pending?.copyPrompt?.();
   $('stop').onclick = () => {
     if (!pending) return;
-    finish(pending, tr('Stopped waiting. A message already sent cannot be recalled.', '已停止等待。发出的消息无法撤回。'));
+    if (pending.target) pending.deliveryCode = 'stopped';
+    finish(pending, stoppedNotice());
     $('question').focus();
   };
   $('clear').onclick = () => {
@@ -868,4 +961,8 @@ export function initReaderChat(adapter) {
   const positionObserver = new ResizeObserver(schedulePosition);
   for (const node of [shell, $(), $('open'), document.getElementById('capture-tray')]) positionObserver.observe(node);
   syncReaderChat();
+  if (initialDefault) {
+    scope.defaultRead = true;
+    receiveDefault(initialDefault);
+  }
 }

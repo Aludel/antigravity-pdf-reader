@@ -60,30 +60,40 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   const origin = String(chunk).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
   const url = origin + '/?file=' + encodeURIComponent(pdf);
   browser = await chromium.launch();
-  const page = await browser.newPage({ viewport: { width: 1180, height: 780 }, locale: 'en-US', reducedMotion: 'reduce' });
-  page.setDefaultTimeout(15_000);
+  const context = await browser.newContext({ viewport: { width: 1180, height: 780 }, locale: 'en-US', reducedMotion: 'reduce' });
+  context.setDefaultTimeout(15_000);
+  const page = await context.newPage();
   const requests = [], unexpected = [], errors = [];
   const ops = op => requests.filter(body => body.op === op);
   const endpoint = origin + '/api/reader-orca';
-  const responseFor = op => page.waitForResponse(r => r.url() === endpoint && r.request().postDataJSON().op === op);
+  const responseFor = (op, tab = page) => tab.waitForResponse(r => r.url() === endpoint && r.request().postDataJSON().op === op);
   let orcaLoads = 0;
   page.on('pageerror', err => errors.push(err.message));
-  page.on('console', msg => { logs += msg.text(); });
-  await page.route('**/*', route => {
+  context.on('console', msg => { logs += msg.text(); });
+  await context.route('**/*', route => {
     const target = new URL(route.request().url());
     if (target.origin === origin) return route.continue();
     unexpected.push(target.protocol);
     return route.abort();
   });
-  page.on('request', request => {
+  context.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (request.url() === endpoint) requests.push(request.postDataJSON());
+    if (path === '/api/reader-orca') {
+      if (request.method() !== 'POST' || request.url() !== endpoint) unexpected.push(path);
+      else requests.push(request.postDataJSON());
+    }
     if (path === '/modules/reader-orca.js') orcaLoads++;
     if (/^\/api\/(?:reader-chat|ai\/annotate|annot\/(upsert|delete)|tray\/(?!list)|notes\/my\/(write|confirm)|export|graph\/run)/.test(path)) {
       unexpected.push(path);
     }
   });
-  const ready = () => page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady, null, { timeout: 30_000 });
+  // Only the exact local read is exempt. Also check the CLI transcript: a
+  // correctly shaped request must not start discovery behind the scenes.
+  const localReadsOnly = (start = 0, commands = 0) => {
+    for (const body of requests.slice(start)) assert.deepEqual(body, { op: 'default_get' });
+    assert.equal(calls().length, commands);
+  };
+  const ready = (tab = page) => tab.waitForFunction(() => window.__pdfReaderBridge?.itemsReady, null, { timeout: 30_000 });
   const chat = id => page.locator('#reader-chat' + (id ? '-' + id : ''));
   const question = chat('question');
   const agent = chat('agent'), model = chat('model'), effort = chat('effort');
@@ -95,6 +105,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   };
   await page.goto(url);
   await ready();
+  assert.equal(requests.length, 0);
   assert.equal(orcaLoads, 0);
   assert.equal(calls().length, 0);
   const watchCopies = () => page.evaluate(() => {
@@ -131,12 +142,12 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
     await chat().waitFor();
     assert.match(await chat('quote').textContent(), /EXCERPT-CANARY/);
   }
-  await selectPassage();
   assert.equal(requests.length, 0);
-  assert.equal(calls().length, 0);
+  await selectPassage();
+  localReadsOnly();
   await chat('channel').press('Enter');
   await chat('channel-popover').waitFor();
-  assert.equal(requests.length, 0, 'only choosing Orca may discover installed agents');
+  localReadsOnly();
   await page.keyboard.press('Escape');
   assert.ok(await chat('channel').evaluate(el => document.activeElement === el));
   assert.ok(await chat().isVisible());
@@ -183,7 +194,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   }
   await page.setViewportSize({ width: 320, height: 330 });
   await chooseAgent('dsh', true);
-  assert.match(await chat('channel-popover').innerText(), /Test reader/);
+  assert.match(await chat('channel-popover').innerText(), /Research & Notes/);
   assert.ok(await agent.locator('option[value="claude-agent-teams"]').isDisabled());
   await model.selectOption(official);
   const options = await model.evaluate(el => Object.fromEntries([...el.options].map(o => [o.value, o.label])));
@@ -347,34 +358,49 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   assert.equal(new Set(calls('launch').map(c => c.sessionId)).size, 3);
   await page.setViewportSize({ width: 1180, height: 780 });
 
-  // Delay only delivery of a real gateway response. Both cancellation and
-  // book switching must take effect even if this request later succeeds.
-  async function hold(status, text, extendReply = false) {
-    await page.evaluate(({ status, extendReply }) => {
+  // Delay delivery of a real gateway response. For an ambiguous delivery,
+  // drop that response and subsequent status reads for that same turn only.
+  async function delayResponse({ status, op, extendReply }) {
+    await page.evaluate(({ status, op, extendReply }) => {
       const original = window.sidecar.fetch;
-      window.sidecar.fetch = async function(path, init) {
+      let lostTurn;
+      window.sidecar.fetch = async function gate(path, init) {
         const response = await original.call(this, path, init);
         if (path !== '/api/reader-orca') return response;
-        const data = await response.clone().json();
-        if (data.status === status) {
+        const request = JSON.parse(init.body);
+        if (lostTurn && request.turn === lostTurn) {
+          if (request.op === 'status') throw new Error('Lost status response');
           window.sidecar.fetch = original;
-          await new Promise(resolve => { window.releaseTurn = resolve; });
+          return response;
+        }
+        const data = await response.clone().json();
+        if (op ? request.op === op : data.status === status) {
+          window.sidecar.fetch = original;
+          const loseReply = await new Promise(resolve => { window.releaseTurn = resolve; });
+          if (loseReply) {
+            lostTurn = request.turn;
+            window.sidecar.fetch = gate;
+            throw new Error('Lost reply');
+          }
           // Only the length of this synthetic answer changes. Exercise the
           // normal Markdown renderer, positioning and acknowledgement path.
           if (extendReply) return Response.json({ ...data, answer: data.answer + '\n\nMore explanation.'.repeat(40) });
         }
         return response;
       };
-    }, { status, extendReply });
+    }, { status, op, extendReply });
+  }
+  async function hold(status, text, extendReply = false) {
+    await delayResponse({ status, extendReply });
     if (text !== undefined) await question.fill(text);
     await chat('send').click();
     await page.waitForFunction(() => typeof window.releaseTurn === 'function');
   }
-  const release = () => page.evaluate(async () => {
-    window.releaseTurn();
+  const release = ({ loseReply = false } = {}) => page.evaluate(async lose => {
+    window.releaseTurn(lose);
     delete window.releaseTurn;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  });
+  }, loseReply);
   async function checkWaiting(icon, rhythm, target) {
     await readableTarget();
     assert.match(await chat('status').innerText(), target);
@@ -553,31 +579,401 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   assert.deepEqual(await stored(), { ok: true, items: [], mdPath: '' });
   assert.ok(before.equals(readFileSync(pdf)));
 
-  // Simulate a previous gateway which supports only the reviewed MCP path.
+  // User defaults share this disposable workspace and gateway with the
+  // preceding manual turns. No prior model choice should have been saved.
   await page.setViewportSize({ width: 1180, height: 780 });
+  const ai = (id, tab = page) => tab.locator('#settings-ai-' + id);
+  const tuple = ({ agent, model, effort }) => ({ agent, model, effort });
+  const saved = { agent: 'dsh', model: account, effort: 'low' };
+  const temporary = { agent: 'dsh', model: official, effort: 'high' };
+  const next = { agent: 'antigravity', model: plain, effort: null };
+  const deliveries = () => ({
+    prepares: ops('prepare').length, commits: ops('commit').length,
+    launches: calls('launch').length, sends: calls('send').length,
+  });
+  const expected = deliveries();
+  assert.equal(ops('default_set').length + ops('default_clear').length, 0);
+  async function fresh(tab = page, book = pdf) {
+    const counts = [requests.length, calls().length, orcaLoads];
+    await tab.goto(origin + '/?file=' + encodeURIComponent(book));
+    await ready(tab);
+    assert.deepEqual([requests.length, calls().length, orcaLoads], counts, 'reading alone must not load Orca');
+    if (tab === page) await watchCopies();
+  }
+  async function openSettings(tab) {
+    const start = requests.length, commands = calls().length, loads = orcaLoads;
+    const [response] = await Promise.all([responseFor('default_get', tab), tab.locator('#btn-settings').click()]);
+    const value = await response.json();
+    await ai('edit', tab).waitFor();
+    localReadsOnly(start, commands);
+    assert.equal(orcaLoads, loads, 'opening settings must not load the picker');
+    return value;
+  }
+  async function closeSettings() {
+    await page.locator('#settings-done').click();
+    await page.locator('#reader-settings').waitFor({ state: 'hidden' });
+  }
+  async function editDefault(tab, target) {
+    await ai('edit', tab).click();
+    await ai('editor', tab).waitFor();
+    assert.equal(await tab.locator('dialog:modal').count(), 1);
+    await ai('agent', tab).selectOption(target.agent);
+    await ai('model', tab).selectOption(target.model);
+    if (target.effort === null) assert.ok(await ai('effort', tab).isHidden());
+    else await ai('effort', tab).selectOption(target.effort);
+    assert.ok(await ai('save', tab).isEnabled());
+    assert.doesNotMatch(await ai('group', tab).innerText(), /deepseek-(?:official|account|flash)/i);
+    // A Playwright click would scroll the form and mask a clipped action row.
+    const clipped = await ai('group', tab).evaluate(group => {
+      const view = group.parentElement.getBoundingClientRect();
+      return ['title', 'workspace', 'agent', 'model', 'effort', 'risk', 'cancel', 'save'].filter(id => {
+        const el = group.querySelector('#settings-ai-' + id);
+        if (id === 'effort' && el.parentElement.hidden) return false;
+        const r = el.getBoundingClientRect();
+        return r.top < view.top || r.bottom > view.bottom ||
+          !el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      });
+    });
+    assert.deepEqual(clipped, [], 'the model, risks and save actions must be visible together on desktop');
+  }
+  async function saveDefault(tab, target, version) {
+    const [response] = await Promise.all([responseFor('default_set', tab), ai('save', tab).click()]);
+    const body = response.request().postDataJSON();
+    assert.ok(body.revision);
+    assert.deepEqual(body, { op: 'default_set', version, ...target, revision: body.revision });
+    const value = await response.json();
+    assert.match(value.version, /^[a-f0-9]{64}$/);
+    assert.notEqual(value.version, version);
+    assert.deepEqual(tuple(value.target), target);
+    if (target.effort === null) assert.equal(value.target.effortLabel, null);
+    await ai('editor', tab).waitFor({ state: 'hidden' });
+    await ai('clear', tab).waitFor();
+    assert.deepEqual(deliveries(), expected, 'saving a preference never starts a turn');
+    return value;
+  }
+  async function destination(modelName, ...details) {
+    await chat('channel').filter({ hasText: modelName }).waitFor();
+    const text = [await chat('channel').innerText(), await chat('destination').innerText()].join(' ');
+    for (const detail of details) assert.match(text, detail);
+    await readableTarget();
+  }
+  const accountShown = () => destination('DeepSeek Flash', /Account/, /\blow\b/i, /default/i, /DeepSeek Harness|DSH/i, /Research & Notes/);
+  async function sendAndHold(text, target, version) {
+    assert.deepEqual(deliveries(), expected);
+    await hold('ready', text);
+    for (const key of Object.keys(expected)) expected[key]++;
+    assert.deepEqual(deliveries(), expected);
+    const prepared = ops('prepare').at(-1), launch = calls('launch').at(-1), sent = calls('send').at(-1);
+    assert.deepEqual(tuple(prepared), target);
+    assert.deepEqual(tuple(launch), target);
+    assert.ok(!('question' in prepared || 'excerpt' in prepared || 'useDefault' in prepared));
+    if (version) {
+      assert.equal(prepared.defaultVersion, version);
+      assert.ok(!('revision' in prepared));
+    } else {
+      assert.ok(prepared.revision && !('defaultVersion' in prepared));
+    }
+    assert.equal(launch.sessionId, sent.sessionId);
+    const { marker, ...payload } = JSON.parse(sent.text.split('\n').at(-1));
+    assert.match(marker, /^[a-f0-9]{32}$/);
+    assert.deepEqual(payload, { question: text, excerpt: null });
+  }
+  async function receiveHeld() {
+    await Promise.all([responseFor('ack'), release()]);
+    await page.locator('.reader-chat-answer').filter({ hasText: 'SYNTHETIC-ANSWER-' + expected.sends }).waitFor();
+    assert.deepEqual(deliveries(), expected);
+  }
+  async function blockedReceipt(draft, pattern) {
+    await lightsOff();
+    const warning = await chat('status').evaluate(async el => {
+      await new Promise(requestAnimationFrame);
+      const panel = el.closest('#reader-chat').getBoundingClientRect();
+      const r = el.getBoundingClientRect();
+      return r.height && r.top >= panel.top && r.bottom <= panel.bottom ? el.innerText : '';
+    });
+    assert.match(warning, pattern);
+    await contained(chat());
+    assert.ok(await chat('channel').evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    }), 'the model chooser must remain reachable below the warning');
+    assert.equal(await question.inputValue(), draft);
+    assert.ok(await chat('send').isDisabled());
+    assert.deepEqual(deliveries(), expected, 'a missing reply must not resend or reroute');
+    return warning;
+  }
+
+  await fresh();
+  const empty = { ok: true, version: null, target: null };
+  assert.deepEqual(await openSettings(page), empty);
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-title');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-lang');
+  await editDefault(page, temporary);
+  await page.keyboard.press('Escape');
+  await ai('editor').waitFor({ state: 'hidden' });
+  assert.ok(await ai('edit').evaluate(el => el === document.activeElement));
+  await page.keyboard.press('Escape');
+  await page.locator('#reader-settings').waitFor({ state: 'hidden' });
+  assert.ok(await page.locator('#btn-settings').evaluate(el => el === document.activeElement));
+  assert.equal(ops('default_set').length, 0);
+  await page.locator('#btn-settings').click();
+  await editDefault(page, saved);
+  const first = await saveDefault(page, saved, null);
+  const summaryText = await ai('group').innerText();
+  for (const detail of [/DeepSeek Flash/, /DeepSeek Harness|DSH/i, /Account/, /\blow\b/i, /Research & Notes/]) assert.match(summaryText, detail);
+  assert.doesNotMatch(summaryText, /deepseek-(?:official|account|flash)/i);
+  await closeSettings();
+
+  await fresh();
+  const reads = requests.length, commands = calls().length;
+  await chat('open').click();
+  await accountShown();
+  localReadsOnly(reads, commands);
+  assert.equal(requests.length, reads + 1, 'one local read restores the saved choice on a fresh page');
+  await chooseAgent('dsh');
+  await model.selectOption(official);
+  await effort.selectOption('high');
+  await applyTarget();
+  await destination('DeepSeek Flash', /API/, /high/i, /temporary|this/i);
+  await sendAndHold('TEMPORARY-MODEL-CANARY', temporary);
+  await receiveHeld();
+  await chat('channel').click();
+  await chat('restore-default').click();
+  await accountShown();
+  assert.equal(await chat('log').textContent(), '');
+  assert.ok(await question.evaluate(el => el === document.activeElement));
+  await chat('channel').click();
+  await chat('copy').click();
+  await chat('channel').filter({ hasText: /MCP/ }).waitFor();
+  await chat('collapse').click();
+  const change = requests.length, beforeSwitch = calls().length;
+  await page.locator('#btn-library').click();
+  await page.locator('#library-list').getByRole('menuitem', { name: /Second book/ }).click();
+  await page.waitForFunction(() => window.__pdfReaderBridge.doc?.name === 'Second book.pdf');
+  await chat('open').click();
+  await accountShown();
+  localReadsOnly(change, beforeSwitch);
+  assert.equal(ops('default_set').length, 1);
+
+  // Hold the real answer while another tab saves a model without effort.
+  // The current turn must complete on its original account. The next turn
+  // must not silently use either the old version or the new destination.
+  const peer = await context.newPage();
+  peer.on('pageerror', err => errors.push(err.message));
+  await fresh(peer, other);
+  assert.deepEqual(await openSettings(peer), first);
+  await editDefault(peer, next);
+  await page.bringToFront();
+  await sendAndHold('DEFAULT-MODEL-CANARY', saved, first.version);
+  await peer.bringToFront();
+  const second = await saveDefault(peer, next, first.version);
+  await peer.close();
+  await page.bringToFront();
+  assert.match(await chat('status').innerText(), /Account.*DeepSeek Flash/);
+  await receiveHeld();
+  await accountShown();
+  await question.fill('STALE-DRAFT-CANARY');
+  await chat('reference').click();
+  const mixed = await question.inputValue();
+  assert.match(mixed, /SYNTHETIC-ANSWER-/);
+  await chat('page').click();
+  await chat('quote').filter({ hasText: 'PAGE-ONLY-CANARY' }).waitFor();
+  await chat('send').click();
+  await chat('status').filter({ hasText: /changed|choose|select|unavailable|expired/i }).waitFor();
+  await chat('stop').waitFor({ state: 'hidden' });
+  expected.prepares++;
+  assert.deepEqual(deliveries(), expected, 'stale default cannot launch or commit');
+  assert.deepEqual(tuple(ops('prepare').at(-1)), saved);
+  assert.equal(ops('prepare').at(-1).defaultVersion, first.version);
+  assert.equal(await question.inputValue(), mixed);
+  assert.match(await chat('quote').textContent(), /PAGE-ONLY-CANARY/);
+  assert.equal(await page.locator('.reader-chat-answer').count(), 1);
+  assert.equal(await page.evaluate(() => window.copies), 0);
+  assert.ok(await page.locator('#handoff-review').isHidden());
+
+  await fresh();
+  await chat('open').click();
+  await destination('Orchestrator', /default/i, /Antigravity/i, /Research & Notes/);
+  await sendAndHold('NO-EFFORT-DEFAULT-CANARY', next, second.version);
+  await receiveHeld();
+
+  // Replace the default in the same window after commit. The fixture answered,
+  // but the reader loses the reply and each subsequent status read.
+  assert.equal(ops('default_set').length, 2);
+  const priorAnswer = await page.locator('.reader-chat-answer').textContent();
+  await sendAndHold('LOST-REPLY-CANARY', next, second.version);
+  assert.deepEqual(await openSettings(page), second);
+  await editDefault(page, saved);
+  const third = await saveDefault(page, saved, second.version);
+  await closeSettings();
+  assert.match(await chat('status').innerText(), /Waiting for Orca.*Antigravity/);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await Promise.all([responseFor('cancel'), release({ loseReply: true })]);
+  const warning = await blockedReceipt('LOST-REPLY-CANARY', /Antigravity.*Delivery unconfirmed.*Check Orca.*Choose a model/i);
+  const [zh, repeated, en] = await chat('status').evaluate(el => ['zh', 'zh', 'en'].map(lang => {
+    window.__pdfReaderM1.onLangChanged(lang);
+    return el.innerText;
+  }));
+  assert.match(zh, /Antigravity.*送达情况不明.*查看 Orca.*重新选择/);
+  assert.equal(repeated, zh);
+  assert.equal(en, warning);
+  assert.deepEqual(await page.locator('.reader-chat-answer').allTextContents(), [priorAnswer]);
+
+  // Clearing history is not consent to reuse a stale version or switch Agents.
+  await chat('clear').click();
+  assert.equal(await chat('log').textContent(), '');
+  await destination('Orchestrator', /Antigravity/);
+  assert.equal(await question.inputValue(), 'LOST-REPLY-CANARY');
+  assert.ok(await chat('send').isDisabled());
+  await question.press('Enter');
+  await chat('restore-default').click();
+  await accountShown();
+  assert.equal(await question.inputValue(), 'LOST-REPLY-CANARY');
+  assert.ok(await chat('send').isEnabled());
+  assert.deepEqual(deliveries(), expected);
+  await page.setViewportSize({ width: 1180, height: 780 });
+
+  // Release a delayed disk read only after a user has explicitly selected
+  // reviewed copying. A late default must not convert that draft to a send.
+  await fresh();
+  await delayResponse({ op: 'default_get' });
+  await chat('open').click();
+  await page.waitForFunction(() => typeof window.releaseTurn === 'function');
+  await question.fill('DELAYED-READ-CANARY');
+  await chat('channel').click();
+  await chat('copy').click();
+  await release();
+  assert.equal(await question.inputValue(), 'DELAYED-READ-CANARY');
+  assert.match(await chat('channel').innerText(), /MCP/);
+  await chat('send').click();
+  await page.locator('#handoff-review[open]').waitFor();
+  await page.locator('#handoff-cancel').click();
+  assert.equal(await page.evaluate(() => window.copies), 0);
+  await chat('channel').click();
+  await chat('restore-default').click();
+  await accountShown();
+  await sendAndHold('CLEAR-DURING-WAIT-CANARY', saved, third.version);
+  await chat('collapse').click();
+  await page.locator('#btn-settings').click();
+  const beforeClear = calls().length;
+  const [cleared] = await Promise.all([responseFor('default_clear'), ai('clear').click()]);
+  assert.deepEqual(cleared.request().postDataJSON(), { op: 'default_clear', version: third.version });
+  const clearedRecord = await cleared.json();
+  assert.match(clearedRecord.version, /^[a-f0-9]{64}$/);
+  assert.notEqual(clearedRecord.version, third.version);
+  assert.deepEqual(clearedRecord, { ...empty, version: clearedRecord.version });
+  await ai('clear').waitFor({ state: 'hidden' });
+  assert.equal(await ai('value').innerText(), 'Not set');
+  await closeSettings();
+  await page.setViewportSize({ width: 390, height: 700 });
+  await chat('open').click();
+  await Promise.all([responseFor('cancel'), chat('stop').click()]);
+  await release();
+  await blockedReceipt('CLEAR-DURING-WAIT-CANARY', /DeepSeek Harness.*Stopped waiting.*cannot be recalled.*Choose a model/i);
+  await page.setViewportSize({ width: 1180, height: 780 });
+  await fresh();
+  const [afterClear] = await Promise.all([responseFor('default_get'), chat('open').click()]);
+  assert.deepEqual(await afterClear.json(), clearedRecord);
+  await question.fill('NO-DEFAULT-CANARY');
+  assert.equal(await chat('model-name').innerText(), 'Choose AI');
+  assert.ok(await chat('send').isDisabled());
+  assert.equal(calls().length, beforeClear);
+  assert.deepEqual(deliveries(), expected);
+  assert.equal(ops('default_set').length, 3);
+  assert.equal(ops('default_clear').length, 1);
+  for (const body of ops('default_get')) assert.deepEqual(body, { op: 'default_get' });
+
+  // Older clients could store a label that cannot be displayed safely.
+  // Seed it through the authenticated gateway, then reload without discovery.
+  const legacy = await page.evaluate(async version => {
+    async function post(body) {
+      const response = await window.sidecar.fetch('/api/reader-orca', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return response.json();
+    }
+    const { revision } = await post({ op: 'models', agent: 'codex' });
+    return post({ op: 'default_set', version, agent: 'codex', model: 'fixture-preview', effort: null, revision });
+  }, clearedRecord.version);
+  assert.equal(legacy.target.modelLabel, 'Flash [Preview]');
+  await fresh();
+  const [hiddenDefault] = await Promise.all([responseFor('default_get'), chat('open').click()]);
+  assert.deepEqual(await hiddenDefault.json(), legacy);
+  await question.fill('REVIEW-LEGACY-DEFAULT');
+  assert.equal(await chat('model-name').innerText(), 'Choose AI');
+  assert.ok(await chat('send').isDisabled());
+  await fresh();
+  assert.deepEqual(await openSettings(page), legacy);
+  assert.ok(await ai('clear').isVisible(), 'a hidden label must not strand a saved default');
+  assert.doesNotMatch(await ai('group').innerText(), /fixture-preview|Flash \[Preview\]/);
+  const [removed] = await Promise.all([responseFor('default_clear'), ai('clear').click()]);
+  assert.deepEqual(removed.request().postDataJSON(), { op: 'default_clear', version: legacy.version });
+  await ai('clear').waitFor({ state: 'hidden' });
+  await ai('edit').click();
+  await ai('agent').selectOption('codex');
+  for (const id of ['fixture-preview', 'fixture-alt-a', 'fixture-alt-b']) {
+    await ai('model').selectOption(id);
+    assert.ok(await ai('save').isDisabled(), 'an ambiguous default needs a different choice');
+  }
+  await ai('model').selectOption('fixture-astra');
+  await ai('effort').selectOption('high');
+  assert.ok(await ai('save').isEnabled());
+  await ai('cancel').click();
+  await closeSettings();
+  assert.deepEqual(deliveries(), expected);
+  await fresh();
+  await chat('open').click();
+  await chooseAgent('codex', true);
+  await model.selectOption('fixture-alt-b');
+  await applyTarget();
+  assert.equal(await chat('model-name').innerText(), 'Same model · 2');
+  assert.deepEqual(deliveries(), expected, 'a temporary choice alone does not send');
+  const beforeFallback = calls().length;
+
+  // Older manual-only gateways do not implement the local default ops.
   const count = requests.length;
-  orcaLoads = 0;
+  let manualOnly = true;
   await page.route('**/api/health', async route => {
     const response = await route.fetch();
     const info = await response.json();
-    delete info.reader_orca;
+    delete info.reader_orca_defaults;
+    if (!manualOnly) delete info.reader_orca;
     await route.fulfill({ response, json: info });
   });
+  await fresh();
+  await page.locator('#btn-settings').click();
+  assert.ok(await ai('group').isHidden());
+  await closeSettings();
+  await chat('open').click();
+  await chat('channel').click();
+  await chat('orca').waitFor();
+  assert.equal(requests.length, count);
+  assert.equal(calls().length, beforeFallback);
+
+  // Simulate a previous gateway which supports only the reviewed MCP path.
+  manualOnly = false;
+  orcaLoads = 0;
   await page.goto(url);
   await ready();
+  await page.locator('#btn-settings').click();
+  assert.ok(await ai('group').isHidden());
+  await closeSettings();
   await chat('open').click();
   await question.fill('Review without copying');
   await chat('send').click();
   await page.locator('#handoff-review[open]').waitFor();
   await page.locator('#handoff-cancel').click();
   assert.equal(requests.length, count);
+  assert.equal(calls().length, beforeFallback);
   assert.equal(orcaLoads, 0);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
   const privateValues = ['EXCERPT-CANARY', 'PAGE-ONLY-CANARY', 'SYNTHETIC-ANSWER-', 'orca_session_id:',
+    'STALE-DRAFT-CANARY', 'DELAYED-READ-CANARY', 'NO-DEFAULT-CANARY',
     ...ops('commit').map(r => r.question), ...ops('prepare').flatMap(r => [r.proof, r.ticket])];
   assert.ok(privateValues.every(value => !logs.includes(value)), 'gateway or browser logged private turn data');
-  console.log('Orca fixture: model selection, scoped answers, cancellation, book isolation and legacy fallback passed.');
+  console.log('Orca fixture: model selection, saved defaults, scoped answers, cancellation, book isolation and legacy fallback passed.');
 } finally {
   await browser?.close();
   if (gateway?.exitCode === null) {

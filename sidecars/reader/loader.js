@@ -231,6 +231,7 @@
 
   var chatSupported = false;
   var orcaSupported = false;
+  var defaultsSupported = false;
   function verifyGateway() {
     return fetchFn()('/api/health', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
@@ -242,6 +243,7 @@
         // A running gateway may serve updated assets without the new route.
         chatSupported = info.reader_chat === 1;
         orcaSupported = info.reader_orca === 1 && window.__PDF_READER_STANDALONE__ === true && window.top === window;
+        defaultsSupported = orcaSupported && info.reader_orca_defaults === 1;
         return;
       }
       var zh = /^zh(?:-|$)/i.test(navigator.language || '');
@@ -283,27 +285,42 @@
         blobMap.set(name, blobUrl(rewritten));
       }
 
-      if (chatSupported) {
-        var chatAttempt = 0;
-        window.__pdfReaderLoadChat = function () {
+      // Settings can read the local default without loading the selector.
+      // The editor and chat share one adapter instance, including retries.
+      function lazyModule(name) {
+        var ready, attempt = 0;
+        return function () {
+          if (ready) return ready;
           var timer;
-          var query = ++chatAttempt === 1 ? q : q + (q ? '&' : '?') + 'chat_attempt=' + chatAttempt;
+          var query = ++attempt === 1 ? q : q + (q ? '&' : '?') + 'chat_attempt=' + attempt;
           var timeout = new Promise(function (_, reject) {
-            timer = setTimeout(function () { reject(new Error('Chat load timed out')); }, 12000);
+            timer = setTimeout(function () { reject(new Error('Module load timed out')); }, 12000);
           });
-          function loadModule(code) {
+          var load = get('/modules/' + name + query).then(function (code) {
             var url = blobUrl(rewriteImports(code, blobMap));
             return import(url).finally(function () { URL.revokeObjectURL(url); });
-          }
-          // Both modules depend only on the boot map. A missing optional
-          // adapter must not prevent host chat or reviewed copying.
-          var orca = orcaSupported ? get('/modules/reader-orca.js' + query).then(loadModule).catch(function () {
-            return null;
-          }) : null;
-          var chat = get('/modules/reader-chat.js' + query).then(loadModule);
-          return Promise.all([Promise.race([chat, timeout]), Promise.race([orca, timeout.catch(function () {
-            return null;
-          })])]).finally(function () { clearTimeout(timer); });
+          });
+          ready = Promise.race([load, timeout]).catch(function (error) {
+            ready = null;
+            throw error;
+          }).finally(function () { clearTimeout(timer); });
+          return ready;
+        };
+      }
+
+      if (chatSupported) {
+        var loadChat = lazyModule('reader-chat.js');
+        if (orcaSupported) window.__pdfReaderLoadOrca = lazyModule('reader-orca.js');
+        if (defaultsSupported) window.__pdfReaderLoadDefaults = lazyModule('reader-defaults.js');
+        window.__pdfReaderLoadChat = function () {
+          var host = window.sidecar && window.sidecar.conversationId && window.sidecar.agent
+            && typeof window.sidecar.agent.sendMessage === 'function';
+          var defaults = !host && defaultsSupported ? window.__pdfReaderLoadDefaults() : null;
+          var orca = !host && orcaSupported ? window.__pdfReaderLoadOrca() : null;
+          // Keep the old gateway's reviewed-copy fallback. A missing default
+          // adapter must never silently route a configured question to MCP.
+          if (orca && !defaults) orca = orca.catch(function () { return null; });
+          return Promise.all([loadChat(), orca, defaults]);
         };
       }
 
