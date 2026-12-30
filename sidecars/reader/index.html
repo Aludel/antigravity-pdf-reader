@@ -215,12 +215,63 @@
             <p id="reader-chat-status" role="status" hidden></p>
           </div>
           <div id="reader-chat-compose">
-            <button id="reader-chat-page" type="button" aria-pressed="false"><span id="reader-chat-quote" dir="auto"></span></button>
-            <textarea id="reader-chat-question" rows="2" maxlength="4000" dir="auto" autocomplete="off" spellcheck="false"></textarea>
-            <div>
+            <div class="chat-source">
+              <button id="reader-chat-page" type="button" aria-pressed="false"></button>
+              <div id="reader-chat-excerpt" hidden>
+                <button id="reader-chat-expand" type="button" aria-expanded="false" aria-controls="reader-chat-quote">
+                  <span id="reader-chat-range"></span>
+                </button>
+                <span id="reader-chat-quote" dir="auto"></span>
+              </div>
+              <span id="reader-chat-scope"></span>
+            </div>
+            <div id="reader-chat-shortcuts">
+              <button type="button" id="reader-chat-explain"></button>
+              <button type="button" id="reader-chat-translate"></button>
+              <button type="button" id="reader-chat-summarize"></button>
+            </div>
+            <textarea id="reader-chat-question" rows="1" dir="auto" autocomplete="off" spellcheck="false"></textarea>
+            <div class="chat-actions">
+              <div class="chat-target">
+                <button type="button" id="reader-chat-channel" aria-expanded="false" aria-haspopup="dialog"
+                        aria-controls="reader-chat-channel-popover" hidden>
+                  <span id="reader-chat-model-name"></span><span id="reader-chat-model-details"></span>
+                </button>
+                <span id="reader-chat-destination"></span>
+              </div>
               <button id="reader-chat-send" type="button"><span></span><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
               <button id="reader-chat-recopy" type="button" class="tbtn" hidden></button>
               <button id="reader-chat-stop" type="button" class="tbtn" hidden></button>
+            </div>
+          </div>
+          <div id="reader-chat-channel-popover" role="dialog" aria-labelledby="reader-chat-channel-title" hidden>
+            <div class="chat-picker-head">
+              <strong id="reader-chat-channel-title"></strong>
+              <button type="button" id="reader-chat-back" class="icon-btn">×</button>
+            </div>
+            <div class="chat-picker-body">
+              <div class="chat-routes">
+                <button type="button" id="reader-chat-orca" aria-expanded="false" aria-controls="reader-chat-catalog"></button>
+                <button type="button" id="reader-chat-copy"></button>
+              </div>
+              <p id="reader-chat-discovery"></p>
+              <div id="reader-chat-catalog" hidden>
+                <div class="chat-workspace">
+                  <span id="reader-chat-workspace"></span>
+                  <button type="button" id="reader-chat-refresh"></button>
+                </div>
+                <label><span id="reader-chat-agent-label"></span><select id="reader-chat-agent"></select></label>
+                <label><span id="reader-chat-model-label"></span><select id="reader-chat-model"></select></label>
+                <label><span id="reader-chat-effort-label"></span><select id="reader-chat-effort"></select></label>
+                <p id="reader-chat-catalog-status" role="status"></p>
+                <div id="reader-chat-target" class="sr-only"></div>
+                <p id="reader-chat-change" hidden></p>
+              </div>
+            </div>
+            <div id="reader-chat-confirmation" hidden>
+              <p id="reader-chat-risk"></p>
+              <button type="button" id="reader-chat-apply" class="primary-btn"
+                      aria-describedby="reader-chat-workspace reader-chat-target reader-chat-change reader-chat-risk" disabled></button>
             </div>
           </div>
         </section>

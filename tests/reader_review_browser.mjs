@@ -25,6 +25,9 @@ try {
   server = spawn(process.execPath, ['sidecars/reader/main.mjs', '--standalone'], {
     env: { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
       PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone',
+      // Exercise the destination control without ever pointing at a real CLI.
+      PDF_READER_ORCA_WORKTREE: root, PDF_READER_ORCA_BIN: process.execPath, ORCA_CLI_COMMAND: '',
+      PDF_READER_ORCA_ISOLATED_AGENTS: 'codex',
       PDF_READER_AI_PROVIDER: 'disabled', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
@@ -299,7 +302,7 @@ try {
   const chatRequests = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (path === '/api/reader-chat') chatRequests.push(path);
+    if (path === '/api/reader-orca' || path === '/api/reader-chat') chatRequests.push(path);
   });
   async function hit(locator, checkGutter = false) {
     await page.waitForFunction(({ id, checkGutter }) => {
@@ -365,7 +368,7 @@ try {
     assert.deepEqual(await page.evaluate(() => window.chatAtFocus), { visible: true, overflow: 0 },
       `Chat must fit when its input receives focus at ${width}px`);
     assert.equal(await question.inputValue(), 'Keep my question');
-    for (const id of ['question', 'send', 'collapse']) await hit(page.locator('#reader-chat-' + id));
+    for (const id of ['question', 'channel', 'send', 'collapse']) await hit(page.locator('#reader-chat-' + id));
     assert.ok(await page.locator('#reader-chat').evaluate(el => el.scrollWidth <= el.clientWidth));
     await drawerButton.press('Enter');
     await hit(launcher);

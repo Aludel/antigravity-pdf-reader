@@ -11,6 +11,7 @@ out=$1
 mkdir -p "$out"
 files=(
   .agents .claude-plugin assets bin integrations rules server sidecars skills
+  docs/reader-conversation.md docs/question-flows.md
   CHANGELOG.md LICENSE PRIVACY.md README.md README.zh-CN.md SECURITY.md
   THIRD_PARTY_NOTICES.md manifest.json mcp_config.json package.json plugin.json requirements.txt
 )

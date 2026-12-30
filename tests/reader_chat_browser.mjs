@@ -10,12 +10,52 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
+const rhythms = {
+  claude: ['ab-claude-breathe', 2600], antigravity: ['ab-ag-levitate', 2200],
+  gemini: ['ab-gemini-breathe', 2200], openai: ['ab-openai-spin-breathe', 5400],
+  deepseek: ['ab-deepseek-bob', 2300], generic: ['ab-generic-breathe', 2200],
+};
+async function checkLight(page, icon, { collapsed = false, reduced = false } = {}) {
+  const lamps = await page.locator('.reader-chat-light').evaluateAll(lights => lights.map(el => ({
+    visible: Boolean(el.getClientRects().length),
+    active: el.classList.contains('breathing'),
+    collapsed: Boolean(el.closest('#reader-chat-open')),
+    wrapper: getComputedStyle(el).animationName,
+    runs: el.getAnimations({ subtree: true }).map(a =>
+      [a.animationName, Math.round(a.effect.getTiming().duration), a.playState]),
+    icon: el.querySelector('svg') ? el.dataset.agent : el.textContent,
+  })));
+  assert.equal(lamps.length, 2);
+  for (const lamp of lamps) {
+    const visible = Boolean(icon) && lamp.collapsed === collapsed;
+    assert.equal(lamp.visible, visible);
+    assert.equal(lamp.active, visible);
+    assert.equal(lamp.wrapper, 'none');
+    if (icon) assert.equal(lamp.icon, icon === 'generic' ? '…' : icon);
+    assert.deepEqual(lamp.runs, visible && !reduced ? [[...rhythms[icon], 'running']] : []);
+  }
+  if (collapsed) {
+    const surface = await page.locator('#reader-chat-open').evaluate(button => {
+      const css = getComputedStyle(button);
+      const r = button.getBoundingClientRect();
+      return {
+        background: css.backgroundColor, image: css.backgroundImage, border: css.borderColor,
+        shadow: css.boxShadow, transition: css.transitionDuration,
+        hit: r.width >= 34 && r.height >= 34 && button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)),
+      };
+    });
+    const clear = 'rgba(0, 0, 0, 0)';
+    assert.deepEqual(surface, { background: clear, image: 'none', border: clear, shadow: 'none', transition: '0s', hit: true });
+  }
+}
+
 const root = mkdtempSync(join(tmpdir(), 'reader-chat-'));
 const python = process.env.PDF_READER_PYTHON || 'python3';
 const pdf = join(root, 'Optimization notes.pdf');
 const other = join(root, 'other.pdf');
 const env = { ...process.env, PDF_READER_PYTHON: python, PDF_READER_NOTES_DIR: join(root, 'notes'),
   PDF_READER_RUN_DIR: join(root, 'run'), PDF_READER_HOST: 'standalone', PDF_READER_HOST_AGENT: 'claude',
+  PDF_READER_ORCA_WORKTREE: '', PDF_READER_ORCA_BIN: '', ORCA_CLI_COMMAND: '',
   PDF_READER_AI_PROVIDER: 'disabled', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '',
   GEMINI_API_KEY: '', DEEPSEEK_API_KEY: '' };
 let gateway, browser, mcp;
@@ -157,6 +197,8 @@ asyncio.run(run())
     return span.boundingBox();
   }
   const anchored = await startPage({ viewport: { width: 1180, height: 800 }, locale: 'en-US' });
+  const launcher = anchored.locator('#reader-chat-open');
+  assert.notEqual(await launcher.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
   await anchored.evaluate(() => {
     window.agentMessages = [];
     window.sidecar.conversationId = 'independent-agent';
@@ -198,20 +240,56 @@ asyncio.run(run())
   assert.match(await anchored.locator('#reader-chat-preview').textContent(), /Selected text.*\nGradient descent/);
   assert.doesNotMatch(await anchored.locator('#reader-chat-preview').textContent(), /Step size|Minimize the loss/);
   assert.equal(await anchored.locator('#reader-chat-light').isVisible(), false);
+  await checkLight(anchored);
   await anchored.locator('#handoff-confirm').click();
   await anchored.locator('#reader-chat-light:not([hidden])').waitFor();
-  assert.equal(await anchored.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'reader-chat-breathe');
+  await checkLight(anchored, 'claude');
   await anchored.locator('#reader-chat-light svg.ab-svg-claude').waitFor();
   // Exercise the same waiting turn with each host hint and verify the
   // expanded and collapsed indicators both use a local SVG, including in dark mode.
   for (const [host, icon] of [['dsh', 'deepseek'], ['antigravity', 'antigravity'], ['gemini', 'gemini'],
-    ['chatgpt', 'openai'], ['codex', 'openai'], ['claude-desktop', 'claude']]) {
+    ['chatgpt', 'openai'], ['codex', 'openai'], ['unknown', 'generic'], ['claude-desktop', 'claude']]) {
     await anchored.evaluate(host => {
       const reader = window.__pdfReaderM1;
       reader.state.aiConfig.hostAgent = host;
       reader.onLangChanged(reader.state.lang);
     }, host);
-    await anchored.emulateMedia({ colorScheme: ['antigravity', 'chatgpt', 'codex'].includes(host) ? 'dark' : 'light' });
+    const colorScheme = ['antigravity', 'chatgpt', 'codex', 'unknown'].includes(host) ? 'dark' : 'light';
+    await anchored.emulateMedia({ colorScheme, reducedMotion: 'no-preference' });
+    await checkLight(anchored, icon);
+    await anchored.mouse.move(0, 0);
+    await anchored.locator('#reader-chat-collapse').press('Enter');
+    await checkLight(anchored, icon, { collapsed: true });
+    assert.ok(await launcher.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'));
+    await launcher.hover();
+    assert.ok(await launcher.evaluate(el => el.matches(':hover')));
+    await checkLight(anchored, icon, { collapsed: true });
+    await anchored.emulateMedia({ colorScheme, reducedMotion: 'reduce' });
+    await checkLight(anchored, icon, { collapsed: true, reduced: true });
+    if (icon === 'openai' || icon === 'generic') {
+      // A dark UI does not invert the white PDF. Check the actual glyph ink
+      // without relying on glow or a background plate for contrast.
+      await anchored.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+      const fill = await launcher.locator('.reader-chat-light > *').evaluate(mark =>
+        mark instanceof SVGElement ? getComputedStyle(mark).fill : getComputedStyle(mark).color);
+      const [r, g, b] = fill.match(/\d+/g).map(n => Number(n) / 255)
+        .map(c => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4);
+      assert.ok(1.05 / (.2126 * r + .7152 * g + .0722 * b + .05) >= 3, icon + ' needs contrast on white paper');
+    }
+    await launcher.click();
+    await anchored.emulateMedia({ colorScheme, reducedMotion: 'no-preference' });
+    if (icon === 'generic') {
+      assert.ok(await anchored.locator('#reader-chat-light').evaluate(el => {
+        const mark = el.firstElementChild;
+        const reader = window.__pdfReaderM1;
+        reader.onLangChanged(reader.state.lang);
+        return mark && el.firstElementChild === mark;
+      }), 'refreshing the same unknown host must reuse its ellipsis');
+      await anchored.emulateMedia({ reducedMotion: 'reduce' });
+      await checkLight(anchored, icon, { reduced: true });
+      await anchored.emulateMedia({ reducedMotion: 'no-preference' });
+      continue;
+    }
     const mark = anchored.locator('#reader-chat-light svg.ab-svg-' + icon);
     await mark.waitFor();
     if (icon === 'openai') assert.equal(await anchored.locator('#reader-chat-light').getAttribute('title'), 'OpenAI');
@@ -226,12 +304,14 @@ asyncio.run(run())
   assert.doesNotMatch(selectedInstruction.text, /Step size|Minimize the loss/);
   await anchored.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await anchored.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'none');
+  await checkLight(anchored, 'claude', { reduced: true });
   await anchored.locator('#reader-chat-status').filter({ hasText: /Waiting for the Agent/ }).waitFor();
   await anchored.emulateMedia({ reducedMotion: 'no-preference' });
   if (process.env.PDF_READER_CHAT_SHOTS) await anchored.screenshot({ path: join(process.env.PDF_READER_CHAT_SHOTS, 'selection-waiting.png') });
   await reply(selectedInstruction.text, 'An iterative method for minimizing a function.');
   await anchored.locator('.reader-chat-answer').waitFor();
   assert.equal(await anchored.locator('#reader-chat-light').isVisible(), false);
+  await checkLight(anchored);
   if (process.env.PDF_READER_CHAT_SHOTS) await anchored.screenshot({ path: join(process.env.PDF_READER_CHAT_SHOTS, 'reply.png') });
   await anchored.locator('#reader-chat-question').press('Escape');
   await pinned.waitFor({ state: 'hidden' });
@@ -348,6 +428,7 @@ asyncio.run(run())
   assert.equal(await page.locator('.reader-chat-answer').count(), 0);
   await page.locator('#reader-chat-collapse').click();
   await page.locator('#reader-chat-open .reader-chat-light svg.ab-svg-claude').waitFor();
+  await checkLight(page, 'claude', { collapsed: true });
   // Lose the first response AFTER the server has staged the answer. The next
   // read must recover the same turn without a second host message.
   await page.evaluate(() => {
@@ -365,6 +446,8 @@ asyncio.run(run())
   });
   await reply(first, 'The **learning rate** controls the step size. $x^2$');
   await page.locator('#reader-chat-open.unread').waitFor({ timeout: 16_000 });
+  await checkLight(page);
+  assert.notEqual(await page.locator('#reader-chat-open').evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)');
   assert.ok(await page.evaluate(() => window.lostRead && window.messages.length === 1));
   await page.locator('#reader-chat-open').click();
   assert.equal(await page.locator('.reader-chat-answer strong').textContent(), 'learning rate');
@@ -428,6 +511,7 @@ asyncio.run(run())
   await page.locator('#reader-chat-stop').click();
   await canceled;
   assert.equal(await page.locator('#reader-chat-light').isVisible(), false);
+  await checkLight(page);
   assert.equal(await page.evaluate(() => window.lostCancellation), true);
   await reply(stopped, 'Too late', 'rejected');
   assert.equal(await q.inputValue(), 'Please explain it again.');
@@ -482,8 +566,10 @@ asyncio.run(run())
   await q.press('Enter');
   await page.locator('#handoff-confirm').click();
   await page.locator('#reader-chat-status').filter({ hasText: 'Delivery unconfirmed' }).waitFor({ timeout: 20000 });
+  await checkLight(page);
   await page.evaluate(() => window.rejectSend());
   await page.locator('#reader-chat-status').filter({ hasText: 'declined' }).waitFor();
+  await checkLight(page);
   assert.equal(await q.inputValue(), 'Declined question');
   assert.equal(await q.isEditable(), true);
   await page.evaluate(() => { window.decline = false; });
@@ -500,6 +586,7 @@ pdf_store.write_json_atomic(mcp_server.STANDALONE_OPEN_REQUEST_FILE,
 `, other], { env });
   await page.waitForFunction(() => window.__pdfReaderBridge.doc.name === 'other.pdf');
   assert.equal(await page.locator('#reader-chat-log').textContent(), '');
+  await checkLight(page);
   await reply(switching, 'Wrong PDF', 'rejected');
 
   const narrow = await startPage({ viewport: { width: 390, height: 750 }, locale: 'zh-CN', hasTouch: true, isMobile: true, colorScheme: 'dark' });
@@ -521,7 +608,7 @@ pdf_store.write_json_atomic(mcp_server.STANDALONE_OPEN_REQUEST_FILE,
   await narrow.waitForFunction(() => !document.getElementById('prompt-copy-text').value);
   assert.equal(await narrow.locator('#reader-chat-light').isVisible(), true);
   assert.match(await narrow.locator('#reader-chat-status').textContent(), /粘贴/);
-  assert.equal(await narrow.locator('#reader-chat-light').evaluate(el => getComputedStyle(el).animationName), 'reader-chat-breathe');
+  await checkLight(narrow, 'claude');
   await narrow.locator('#reader-chat-recopy').tap();
   await narrow.locator('#prompt-copy[open]').waitFor();
   assert.equal(await narrow.locator('#prompt-copy-text').inputValue(), copied);
@@ -541,7 +628,12 @@ pdf_store.write_json_atomic(mcp_server.STANDALONE_OPEN_REQUEST_FILE,
   await narrow.waitForFunction(() => Boolean(window.copied));
   assert.equal(await narrow.locator('.reader-chat-answer').count(), 1);
   assert.equal(await narrow.locator('#prompt-copy').isVisible(), false);
+  assert.match(await narrow.locator('#reader-chat-status').innerText(), /粘贴/);
+  await narrow.locator('#reader-chat-collapse').tap();
+  await checkLight(narrow, 'claude', { collapsed: true });
+  await narrow.getByRole('button', { name: '查看对话', exact: true }).tap();
   await narrow.locator('#reader-chat-stop').tap();
+  await checkLight(narrow);
   await narrow.reload();
   await narrow.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   await narrow.locator('#reader-chat-open').tap();

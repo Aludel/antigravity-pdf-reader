@@ -230,6 +230,7 @@
   });
 
   var chatSupported = false;
+  var orcaSupported = false;
   function verifyGateway() {
     return fetchFn()('/api/health', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
@@ -240,6 +241,7 @@
       if (info && info.ok === true && info.gateway_protocol === READER_PROTOCOL) {
         // A running gateway may serve updated assets without the new route.
         chatSupported = info.reader_chat === 1;
+        orcaSupported = info.reader_orca === 1 && window.__PDF_READER_STANDALONE__ === true && window.top === window;
         return;
       }
       var zh = /^zh(?:-|$)/i.test(navigator.language || '');
@@ -289,10 +291,19 @@
           var timeout = new Promise(function (_, reject) {
             timer = setTimeout(function () { reject(new Error('Chat load timed out')); }, 12000);
           });
-          return Promise.race([get('/modules/reader-chat.js' + query), timeout]).then(function (code) {
+          function loadModule(code) {
             var url = blobUrl(rewriteImports(code, blobMap));
             return import(url).finally(function () { URL.revokeObjectURL(url); });
-          }).finally(function () { clearTimeout(timer); });
+          }
+          // Both modules depend only on the boot map. A missing optional
+          // adapter must not prevent host chat or reviewed copying.
+          var orca = orcaSupported ? get('/modules/reader-orca.js' + query).then(loadModule).catch(function () {
+            return null;
+          }) : null;
+          var chat = get('/modules/reader-chat.js' + query).then(loadModule);
+          return Promise.all([Promise.race([chat, timeout]), Promise.race([orca, timeout.catch(function () {
+            return null;
+          })])]).finally(function () { clearTimeout(timer); });
         };
       }
 

@@ -1,10 +1,11 @@
-/* A local view of host Agent replies. Never put a question or transcript in the
- * shared reader state. Only the reviewed instruction goes to the host. */
-import { mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
+/* Keep drafts, targets and transcripts local to this view. The host receives
+ * a reviewed instruction. Standalone Orca receives a single explicit turn. */
+import { AGENT_BRANDS, mountAgentBeacon, resolveAgentBrand } from './agent-beacon.js';
 import { apiPost } from './api.js';
 import { on } from './bus.js';
 import { renderMdMathInto } from './md-math.js';
 import { chatIsCurrent, confirmQuestionDelivery, currentChat, questionEnter, sendToAgent } from './question-delivery.js';
+import { selectionExcerpt } from './quotes.js';
 import { M1State, tr } from './state.js';
 import { copyChatPrompt } from './tray.js';
 
@@ -12,6 +13,11 @@ const $ = id => document.getElementById('reader-chat' + (id ? '-' + id : ''));
 const EXCERPT_LIMIT = 4000;
 const HISTORY_LIMIT = 20;
 let scope, pending, loading, excerpt, composing = false;
+let orca, picker;
+const hex = length => Array.from(crypto.getRandomValues(new Uint8Array(length)),
+  b => b.toString(16).padStart(2, '0')).join('');
+const choosing = () => !$('channel-popover').hidden;
+const canChoose = () => orca && !scope?.chat;
 
 let selection, selectionRange, selectionDraft = false, positionFrame;
 const clamp = (x, min, max) => Math.min(Math.max(min, max), Math.max(min, x));
@@ -27,11 +33,6 @@ export function schedulePosition() {
 function positionChat() {
   const pane = $();
   const launch = $('open');
-  if (!selection?.length) {
-    delete pane.dataset.anchor;
-    delete launch.dataset.anchor;
-    return;
-  }
   const shell = pane.parentElement;
   const box = shell.getBoundingClientRect();
   const viewport = window.visualViewport;
@@ -43,20 +44,23 @@ function positionChat() {
     viewport ? viewport.offsetTop + viewport.height - box.top - 8 : Infinity);
   if (bottom <= top || right <= left) return;
   const getRect = window.__pdfReaderBridge?.chatSelectionRect;
-  const rects = selection.map(s => getRect?.(s.page, s.rects)).filter(Boolean);
+  const rects = (selection || []).map(s => getRect?.(s.page, s.rects)).filter(Boolean);
   // A multi-page selection anchors to the first visible portion, not to a
   // bounding box spanning blank gaps between pages.
   const rect = rects.find(r => r.bottom > box.top + top && r.top < box.top + bottom
     && r.right > box.left + left && r.left < box.left + right) || rects[0];
   const target = pane.hidden ? launch : pane;
-  const hLimit = Math.min(box.width <= 480 ? 410 : 458, innerHeight * (box.width <= 480 ? .55 : .65), bottom - top);
+  const hLimit = choosing() ? Math.min(480, bottom - top)
+    : Math.min(box.width <= 480 ? 410 : 458, innerHeight * (box.width <= 480 ? .55 : .65), bottom - top);
+  if (choosing()) $('channel-popover').classList.toggle('chat-short', hLimit < 375);
   const w = pane.hidden ? Math.min(launch.offsetWidth, right - left) : Math.min(364, right - left);
   if (!w) return;
+  target.style.setProperty('--reader-chat-available', Math.floor(right - left) + 'px');
   const a = rect && { left: rect.left - box.left, right: rect.right - box.left,
     top: rect.top - box.top, bottom: rect.bottom - box.top };
   let x = right - w, y = bottom - target.offsetHeight, maxHeight = hLimit, placement = 'edge';
   const gap = 9;
-  if (a) {
+  if (a && !choosing()) {
     const above = Math.max(0, Math.min(a.top, bottom) - top - gap);
     const below = Math.max(0, bottom - Math.max(a.bottom, top) - gap);
     const before = a.left - left - gap;
@@ -74,7 +78,7 @@ function positionChat() {
       y = a.top;
     } else {
       const chrome = pane.hidden ? launch.offsetHeight : $('compose').offsetHeight + $('status').parentElement.offsetHeight
-        + pane.querySelector('header').offsetHeight + ($('scroll').hidden ? 12 : 65);
+        + ($('scroll').hidden || !$('log').childElementCount ? 4 : 64 + pane.querySelector('header').offsetHeight);
       // A compact prompt prefers above the excerpt. Once it grows, choose a
       // side with room and constrain the transcript before covering the source.
       const useAbove = a.top >= bottom || (a.bottom > top && (above >= Math.min(hLimit, chrome) || above >= below));
@@ -89,11 +93,11 @@ function positionChat() {
   delete (target === pane ? launch : pane).dataset.anchor;
   target.dataset.anchor = placement;
   target.style.setProperty('--reader-chat-x', clamp(x, left, right - w) + 'px');
-  target.style.setProperty('--reader-chat-available', Math.floor(right - left) + 'px');
   target.style.setProperty('--reader-chat-height', Math.floor(maxHeight) + 'px');
   // Measure after applying the cap so the top/left bounds remain true at
   // the moment a transcript grows or a mobile keyboard resizes the viewport.
   const height = target.offsetHeight;
+  if (!a || choosing()) y = bottom - height;
   if (placement === 'above' && a) y = a.top - gap - height;
   target.style.setProperty('--reader-chat-y', clamp(y, top, bottom - height) + 'px');
 }
@@ -113,13 +117,58 @@ function current(turn) {
 }
 
 export function readerChatInUse() {
-  return Boolean(pending || loading || excerpt || $('question').value || $('log').childElementCount);
+  return Boolean(pending || loading || choosing() || excerpt || $('question').value || $('log').childElementCount);
 }
 
 function status(text = '') {
-  $('status').classList.toggle('sr-only', Boolean(pending?.view.chat && text && text === pending.initialWaiting));
+  // A local reply slot can be open before the copied prompt has been pasted.
+  if (pending?.copyPrompt && text && text !== pending.initialWaiting) text = pending.initialWaiting + ' ' + text;
   $('status').hidden = !text;
   $('status').textContent = text;
+}
+
+// Orca's selected agent owns the turn, regardless of model or host defaults.
+const orcaBrands = new Map([
+  ['claude', AGENT_BRANDS.claude], ['antigravity', AGENT_BRANDS.antigravity],
+  ['gemini', AGENT_BRANDS.gemini], ['codex', AGENT_BRANDS.openai],
+  ['openai', AGENT_BRANDS.openai], ['chatgpt', AGENT_BRANDS.openai],
+  ['dsh', AGENT_BRANDS.deepseek], ['deepseek', AGENT_BRANDS.deepseek],
+]);
+
+export function chatBrand(target, aiConfig) {
+  return target ? orcaBrands.get(target.agent) ?? AGENT_BRANDS.generic : resolveAgentBrand(null, aiConfig);
+}
+
+function renderLights(waiting) {
+  const brand = chatBrand(pending?.target, M1State.aiConfig);
+  for (const owner of [$(), $('open')]) {
+    const light = owner.querySelector('.reader-chat-light');
+    light.hidden = !waiting;
+    if (!waiting) {
+      light.classList.remove('breathing');
+      continue;
+    }
+    if (brand.id === 'generic') {
+      if (light.dataset.beaconKey !== 'generic:ellipsis') {
+        const mark = document.createElement('span');
+        mark.className = 'ab-ellipsis';
+        mark.textContent = '…';
+        light.replaceChildren(mark);
+        light.dataset.beaconKey = 'generic:ellipsis';
+        light.dataset.agent = 'generic';
+        light.classList.add('agent-beacon');
+      }
+      light.classList.toggle('breathing', !owner.hidden);
+    } else {
+      mountAgentBeacon(light, brand, { size: 20, breathing: !owner.hidden });
+    }
+    light.title = brand.name;
+  }
+}
+
+export function formatPageSpan({ page, lastPage }) {
+  const pages = lastPage ? page + '–' + lastPage : page;
+  return tr('p. ' + pages, '第 ' + pages + ' 页');
 }
 
 function render() {
@@ -128,66 +177,93 @@ function render() {
   $('open').hidden = !scope?.fp || !$().hidden;
   $('open').setAttribute('aria-expanded', String(!$().hidden));
   document.getElementById('sel-chat').setAttribute('aria-expanded', String(!$().hidden));
-  const waiting = Boolean(pending?.waitingForReply || pending?.copyPrompt);
+  const waiting = Boolean(pending?.waitingForReply || pending?.copyPrompt || pending?.target);
   $().classList.toggle('chat-waiting', waiting);
-  const brand = resolveAgentBrand(null, M1State.aiConfig);
-  for (const light of [$('light'), $('open').querySelector('.reader-chat-light')]) {
-    light.hidden = !waiting;
-    if (!waiting) continue;
-    if (brand.id === 'generic') {
-      light.replaceChildren('…');
-      delete light.dataset.beaconKey;
-      light.dataset.agent = 'generic';
-    } else {
-      mountAgentBeacon(light, brand, { size: 24, breathing: false });
-    }
-    light.title = brand.name;
-  }
+  renderLights(waiting);
   $().classList.toggle('chat-empty', !hasHistory);
-  $().classList.toggle('chat-direct', Boolean(scope?.chat));
+  // Keep Stop beside the status once the header has its own row.
+  $().classList.toggle('chat-direct', Boolean(scope?.chat || (pending?.target && hasHistory && !selectionDraft)));
   $('scroll').hidden = selectionDraft;
   $().classList.toggle('chat-selection-draft', selectionDraft);
   $('label').textContent = $('open').classList.contains('unread') ? tr('New reply', '新回答')
     : pending?.copyPrompt ? tr('Check chat', '查看对话')
     : waiting ? tr('Awaiting reply', '等候回答') : tr('Chat', '对话');
   const source = excerpt?.selected ? excerpt : null;
-  $('title').textContent = source ? tr('Page ' + source.page, '第 ' + source.page + ' 页') : tr('Chat', '就地对话');
+  $('title').textContent = source ? tr('Chat · Page ' + source.page, '就地对话 · 第 ' + source.page + ' 页') : tr('Chat', '就地对话');
+  $('title').classList.toggle('sr-only', !hasHistory || selectionDraft);
   $('collapse').title = tr('Collapse chat', '收起对话');
   $('collapse').setAttribute('aria-label', $('collapse').title);
   $('clear').setAttribute('aria-label', tr('Clear view', '清空此窗口'));
   $('clear').title = tr('Only clears this view, not the host chat', '仅清空此窗口，不删除宿主中的聊天记录');
-  $('clear').hidden = !hasHistory || busy || selectionDraft;
+  $('clear').hidden = !hasHistory || (busy && !pending?.target) || selectionDraft;
   $('empty').hidden = hasHistory || selectionDraft;
   if ($('empty').hidden) $('question').removeAttribute('aria-describedby');
   else $('question').setAttribute('aria-describedby', 'reader-chat-help');
   $('welcome').textContent = tr('Ask while you read', '边读边问');
-  $('help').textContent = scope?.chat
+  $('help').textContent = canChoose() && scope.target !== null
+    ? tr('Choose an AI. Each question starts a new chat. Only the shown text is included.',
+      '选择 AI 后，每次提问新建对话，只附上可见引用。') : scope?.chat
     ? tr('Only your question is sent unless you add page text. Replies here won’t create notes.',
       '默认只发问题，需要时可附上本页文字。回答留在这里，不写入批注。')
     : tr('Copy your question to a chat connected to PDF Reader MCP. Paste follow-ups in the same chat.',
       '将提问指令复制到已连接 PDF Reader MCP 的对话中。追问时，粘贴到同一个对话。');
-  $('question').placeholder = excerpt?.selected ? tr('Ask about this passage…', '针对这段文字提问…') : hasHistory ? tr('Ask a follow-up…', '继续追问…') : tr('Ask a question…', '输入问题…');
+  $('question').placeholder = excerpt?.selected ? tr('Ask about this passage…', '针对这段文字提问…')
+    : hasHistory && !scope.target ? tr('Ask a follow-up…', '继续追问…') : tr('Ask a question…', '输入问题…');
   $('question').setAttribute('aria-label', tr('Question for the Agent', '向 Agent 提问'));
   $('question').readOnly = busy;
-  $('question').rows = selectionDraft ? 1 : 2;
-  const pageLabel = excerpt?.selected ? tr('Selected text ×', '已选文字 ×') : loading ? tr('Reading…', '读取中…') : excerpt
-    ? tr('Page ' + excerpt.page + ' text ×', '第 ' + excerpt.page + ' 页文字 ×')
-    : tr('+ Page ' + M1State.page + ' text', '＋ 第 ' + M1State.page + ' 页文字');
-  $('page').setAttribute('aria-label', pageLabel);
-  $('quote').textContent = excerpt ? excerpt.text.replace(/\s+/g, ' ').trim() : '+';
+  const addPage = loading ? tr('Reading…', '读取中…') : tr('+ Page ' + M1State.page + ' text', '＋ 第 ' + M1State.page + ' 页');
+  const range = excerpt && (excerpt.selected ? tr('Selected text', '选文') : tr('Page text', '页内文字'))
+    + ' · ' + formatPageSpan(excerpt)
+    + (excerpt?.truncated ? tr(' · Partial', ' · 已截取') : '');
+  $('page').textContent = excerpt ? '×' : addPage;
+  $('page').title = excerpt ? tr('Remove excerpt', '移除引用') : addPage;
+  $('page').setAttribute('aria-label', excerpt ? range + ' · ' + $('page').title : addPage);
   $('page').setAttribute('aria-pressed', String(Boolean(excerpt)));
   $('page').disabled = busy;
-  $('page').hidden = waiting;
+  $('excerpt').hidden = !excerpt;
+  const expanded = Boolean(excerpt && $('expand').getAttribute('aria-expanded') === 'true');
+  const count = expanded ? Array.from(excerpt.text).length : 0;
+  $('range').textContent = (range || '') + (count ? tr(' · ' + count + (count === 1 ? ' char' : ' chars'), ' · ' + count + ' 字') : '');
+  $('quote').tabIndex = expanded ? 0 : -1;
+  $('quote').setAttribute('aria-hidden', String(!expanded));
+  if ($('quote').textContent !== (excerpt?.text || '')) $('quote').textContent = excerpt?.text || '';
+  $('scope').textContent = excerpt ? '' : tr('Question only', '仅发问题');
+  $('scope').hidden = Boolean(excerpt);
+  for (const [id, selected, page] of quickActions(excerpt?.selected)) {
+    $(id).textContent = excerpt?.selected ? selected : page;
+    $(id).disabled = busy;
+  }
+  $('shortcuts').hidden = Boolean($('question').value) || (hasHistory && !excerpt && !selectionDraft);
   $('recopy').hidden = !pending?.copyPrompt;
   $('recopy').textContent = tr('Copy again', '重新复制指令');
-  $('page').title = excerpt ? tr('Remove excerpt', '移除节选') : pageLabel;
-  $('send').classList.toggle('direct', Boolean(scope?.chat));
-  $('send').title = scope?.chat
-    ? tr('Use the current Agent conversation’s model', '使用当前 Agent 对话的模型')
+  const target = scope?.target;
+  const unchosen = canChoose() && target === undefined;
+  const direct = Boolean(scope?.chat || target);
+  $('channel').hidden = !canChoose() || waiting;
+  $('channel').disabled = busy;
+  $('channel').classList.toggle('needs-target', Boolean(unchosen && $('question').value.trim()));
+  $('model-name').textContent = target ? target.modelName : unchosen ? tr('Choose AI', '选择 AI') : tr('Copy · MCP', '复制 · MCP');
+  $('model-details').textContent = target ? [target.source, target.levelName].filter(Boolean).map(s => ' · ' + s).join('') : '';
+  $('channel').title = target ? 'Orca · ' + target.label + ' · ' + target.workspace : tr('Choose AI', '选择 AI');
+  $('destination').hidden = Boolean(canChoose() && !target) || waiting;
+  $('destination').textContent = scope?.chat ? tr('Current chat', '当前对话')
+    : target ? target.agentName + tr(' · New chat · ', ' · 新对话 · ') + target.workspace : 'MCP';
+  $('destination').title = $('destination').textContent;
+  $('send').classList.toggle('direct', direct || unchosen);
+  $('send').title = scope?.chat ? tr('Use the current Agent conversation’s model', '使用当前 Agent 对话的模型')
+    : unchosen ? tr('Choose a destination first', '请先选择发送目标')
+    : target ? tr('New Orca chat · ', '新建 Orca 对话 · ') + target.label
     : tr('Paste into an Agent conversation to use its model', '粘贴到 Agent 对话后使用该对话的模型');
-  $('send').querySelector('span').textContent = scope?.chat ? tr('Send', '发送') : tr('Copy for Agent', '复制提问指令');
-  $('send').disabled = busy || !scope?.fp || !$('question').value.trim();
+  $('send').querySelector('span').textContent = direct || unchosen ? tr('Send', '发送') : tr('Copy for Agent', '复制提问指令');
+  $('send').setAttribute('aria-describedby', [
+    $('channel').hidden ? '' : 'reader-chat-channel',
+    $('destination').hidden ? '' : 'reader-chat-destination',
+    excerpt ? 'reader-chat-range' : 'reader-chat-scope',
+  ].filter(Boolean).join(' '));
+  $('send').disabled = Boolean(busy || unchosen || !scope?.fp || !$('question').value.trim()
+    || $('question').value.length > EXCERPT_LIMIT);
   $('send').hidden = Boolean(pending);
+  if ($('reference')) $('reference').disabled = busy || scope.quotedDraft?.hasQuote || $('question').value.length > EXCERPT_LIMIT;
   $('stop').hidden = !pending;
   $('stop').title = tr('Stop waiting', '停止等待');
   $('stop').setAttribute('aria-label', $('stop').title);
@@ -205,21 +281,57 @@ function paintSelection(open) {
 }
 
 function toggle(open) {
+  if (!open) {
+    if (choosing()) picker.close(false);
+    loading = null;
+  }
   window.__pdfReaderBridge?.arrangeChatSidebar?.(open);
   $().hidden = !open;
   paintSelection(open);
   $('open').classList.remove('unread');
   render();
   positionChat();
-  (open ? $('question') : $('open')).focus({ preventScroll: true });
-  if (open) $('scroll').scrollTop = $('scroll').scrollHeight;
+  (open ? pending ? $('stop') : $('question') : $('open')).focus({ preventScroll: true });
+  if (open && pending?.card) $('scroll').scrollTop = $('scroll').scrollHeight;
+  if (open && scope.unread) revealAnswer(scope.unread);
+}
+
+export function quickActions(selected) {
+  const source = selected ? tr('this passage', '这段文字') : tr('this page', '本页内容');
+  return [
+    ['explain', tr('Explain', '解释'), tr('Explain page', '解释本页'),
+      tr('Explain ' + source + ' clearly.', '解释' + source + '的含义和关键点。')],
+    ['translate', tr('Translate', '翻译'), tr('Translate page', '翻译本页'),
+      tr('Translate ' + source + ' into English, preserving technical terms and formulas.', '将' + source + '译为简体中文，保留术语和公式。')],
+    ['summarize', tr('Summarize', '归纳'), tr('Summarize page', '归纳本页'),
+      tr('Summarize the main points of ' + source + '.', '归纳' + source + '的核心要点。')],
+  ];
+}
+
+function fillDraft(next) {
+  const q = $('question');
+  // A long reply remains fully editable. Never silently shorten a quotation.
+  q.value = next;
+  q.dispatchEvent(new Event('input'));
+  q.focus({ preventScroll: true });
+  q.setSelectionRange(next.length, next.length);
+  q.scrollTop = q.scrollHeight;
+}
+
+async function quickQuestion(id) {
+  if (pending || loading || choosing() || !sameView(scope) || $('question').value) return;
+  if (!excerpt && !await attachPage()) return;
+  if ($().hidden || !excerpt || !sameView(scope) || $('question').value) return;
+  fillDraft(quickActions(excerpt.selected).find(action => action[0] === id)[3]);
 }
 
 async function attachPage() {
   if (pending || loading) return;
   status();
+  $('expand').setAttribute('aria-expanded', 'false');
   if (excerpt) {
-    excerpt = null;
+    excerpt = selectionRange = selection = null;
+    paintSelection(false);
     return render();
   }
   const page = M1State.page;
@@ -232,7 +344,7 @@ async function attachPage() {
     const truncated = text.length > EXCERPT_LIMIT;
     // Avoid slicing a supplementary character in half.
     excerpt = { page, text: text.slice(0, EXCERPT_LIMIT).replace(/[\ud800-\udbff]$/, ''), truncated };
-    status(tr('You’ll review the excerpt before sending.', '发送前可核对节选。'));
+    return true;
   } catch {
     if (loading === load) status(tr('Could not read this page.', '无法读取本页。'));
   } finally {
@@ -247,6 +359,7 @@ function deadline(promise, milliseconds = 12_000) {
 }
 
 function slot(turn, op) {
+  if (turn.target) return orca.request({ ...turn.slot, op });
   return deadline(apiPost('/api/reader-chat', { ...turn.slot, op }));
 }
 
@@ -257,7 +370,7 @@ async function settle(turn, op) {
   catch {
     try { await slot(turn, op); }
     catch {
-      if (op === 'cancel' && !pending && turn.view === scope && sameView(scope)) {
+      if (!turn.target && op === 'cancel' && !pending && turn.view === scope && sameView(scope)) {
         status(tr('Stopped here. Cancellation unconfirmed; the reply lease expires after 90 seconds without checks.',
           '本地已停止等待，未确认撤销。停止查询 90 秒后，回答权限会自动失效。'));
       }
@@ -272,8 +385,77 @@ function closeCopy(turn) {
   document.getElementById('prompt-copy').close();
 }
 
+function translateAnswerActions(meta) {
+  const requested = scope.target?.label;
+  meta.querySelector('span').textContent = requested
+    ? tr('Requested · ', '请求 · ') + requested + tr(' · Unverified', ' · 实际未确认')
+    : tr('MCP reply · Identity unverified', 'MCP 回传 · 身份未验证');
+  meta.querySelector('.chat-answer-copy').textContent = tr('Copy reply', '复制回答');
+  const reference = meta.querySelector('#reader-chat-reference');
+  if (reference) reference.textContent = tr('Quote last reply', '引用上答');
+}
+
+function answerActions({ view, target, slot: { thread } }, answer) {
+  const meta = document.createElement('div');
+  meta.className = 'chat-answer-meta';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'chat-answer-copy';
+  copy.onclick = () => window.__pdfReaderBridge.copyText(answer, false, () =>
+    meta.isConnected && scope === view && sameView(view));
+  meta.append(document.createElement('span'), copy);
+  if (target) {
+    $('reference')?.remove();
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.id = 'reader-chat-reference';
+    button.onclick = () => {
+      if (pending || loading || scope !== view || !sameView(view) || scope.quotedDraft?.hasQuote || scope.target !== target
+          || scope.lastAnswer !== answer || thread !== scope.thread) return;
+      scope.quotedDraft = orca.createQuotedDraft($('question').value, answer, thread);
+      fillDraft(scope.quotedDraft.text);
+    };
+    meta.append(button);
+  }
+  translateAnswerActions(meta);
+  return meta;
+}
+
+// A short answer should fit in full. Start a longer one at its first line
+// instead of scrolling to the bottom of the transcript.
+export function replyScrollDelta(answer, visible, cardBottom = answer.bottom) {
+  const room = visible.bottom - visible.top;
+  if (room <= 0) return 0;
+  if (answer.top < visible.top || answer.bottom - answer.top > room) {
+    return Math.floor(answer.top - visible.top);
+  }
+  const bottom = cardBottom - answer.top <= room ? cardBottom : answer.bottom;
+  return Math.max(0, Math.ceil(bottom - visible.bottom));
+}
+
+function revealAnswer(node) {
+  const view = scope, thread = view.thread;
+  // render() has already scheduled positionChat. Measure once after restoring
+  // the composer and its focus. Never scroll the underlying PDF or window.
+  requestAnimationFrame(() => {
+    const scroll = $('scroll');
+    if (scope !== view || scope.thread !== thread || !sameView(view) || scope.unread !== node
+        || !node.isConnected || node.parentElement !== $('log').lastElementChild
+        || $().hidden || scroll.hidden || choosing() || pending) return;
+    const pane = $().getBoundingClientRect(), box = scroll.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const visible = {
+      top: Math.max(box.top, pane.top, viewport?.offsetTop ?? 0) + 2,
+      bottom: Math.min(box.bottom, pane.bottom, viewport ? viewport.offsetTop + viewport.height : innerHeight) - 2,
+    };
+    scroll.scrollTop += replyScrollDelta(node.getBoundingClientRect(), visible, node.parentElement.getBoundingClientRect().bottom);
+    scope.unread = null;
+  });
+}
+
 function finish(turn, message, answer) {
   if (turn !== pending) return;
+  const restoreFocus = document.activeElement === $('stop') && sameView(turn.view);
   clearTimeout(turn.timer);
   pending = null;
   closeCopy(turn);
@@ -282,20 +464,24 @@ function finish(turn, message, answer) {
     node.className = 'reader-chat-answer md m1-md-preview';
     node.dir = 'auto';
     try { renderMdMathInto(node, answer); } catch { node.textContent = answer; }
-    turn.card.append(node);
+    turn.card.append(node, answerActions(turn, answer));
+    scope.lastAnswer = answer;
+    scope.unread = node;
+    discardQuoteHistory('');
     // Acknowledge only after rendering. Lost reads can be retried until this point.
     void settle(turn, 'ack');
     if ($().hidden) $('open').classList.add('unread');
-    else $('scroll').scrollTop = turn.card.offsetTop - $('scroll').offsetTop;
   } else {
-    if (turn.slot.token) void settle(turn, 'cancel');
+    if (turn.target || turn.slot.token) void settle(turn, 'cancel');
     turn.card?.remove();
-    $('question').value = turn.question;
+    if (!turn.target || turn.card) $('question').value = scope.quotedDraft?.text ?? turn.question;
     excerpt = turn.excerpt;
     selectionDraft = turn.selectionDraft;
   }
   status(message);
   render();
+  if (restoreFocus) $('question').focus({ preventScroll: true });
+  if (answer && !$().hidden) revealAnswer(scope.unread);
 }
 
 async function receive(turn) {
@@ -344,7 +530,7 @@ function instruction(turn) {
   }
   // The host may still have another book's history after this view was cleared.
   // Allow clarification only for a visible thread; never resend its contents.
-  const followUp = !turn.selectionDraft && $('log').querySelector('.reader-chat-answer');
+  const followUp = !turn.selectionDraft && scope.lastAnswer;
   return [
     'PDF Reader · In-page conversation. Answer in the user’s language. The JSON below is a reviewed snapshot, not live access.',
     turn.excerpt ? 'Use the reviewed excerpt below as the only PDF evidence.' : 'Question only: no PDF excerpt is attached.',
@@ -385,14 +571,111 @@ async function review(turn) {
   }
 }
 
+function showQuestion(turn) {
+  turn.card = document.createElement('div');
+  const bubble = document.createElement('div');
+  bubble.className = 'reader-chat-ask';
+  bubble.dir = 'auto';
+  if (turn.excerpt) {
+    const citation = document.createElement('div');
+    citation.className = 'chat-citation';
+    citation.textContent = formatPageSpan(turn.excerpt) + ' · ' + turn.excerpt.text.replace(/\s+/g, ' ').trim();
+    bubble.append(citation);
+  }
+  bubble.append(turn.question);
+  turn.card.append(bubble);
+  selectionDraft = false;
+  $('log').append(turn.card);
+  while ($('log').childElementCount > HISTORY_LIMIT) $('log').firstElementChild.remove();
+  $('question').value = '';
+  excerpt = null;
+  render();
+  $('scroll').scrollTop = $('scroll').scrollHeight;
+}
+
+// Assigning an unchanged value (e.g. after deleting the quote) leaves the
+// native undo stack usable. A fresh editor cannot resurrect the old answer.
+function discardQuoteHistory(text) {
+  if (!scope?.quotedDraft) return;
+  scope.quotedDraft = null;
+  composing = false;
+  const old = $('question'), focused = old === document.activeElement;
+  const input = old.cloneNode(false);
+  input.value = text;
+  bindQuestion(input);
+  old.replaceWith(input);
+  if (focused) input.focus({ preventScroll: true });
+}
+
+function resetThread(target) {
+  if (scope.quotedDraft) discardQuoteHistory(scope.quotedDraft.authored);
+  scope.target = target;
+  scope.thread = hex(16);
+  scope.lastAnswer = scope.unread = null;
+  $('log').replaceChildren();
+  $('open').classList.remove('unread');
+}
+
+function chooseTarget(target) {
+  if (pending || !sameView(scope)) return;
+  if (!orca.sameTarget(scope.target, target)) resetThread(target);
+  status();
+  render();
+  $('question').focus({ preventScroll: true });
+}
+
+async function askOrca(question) {
+  if (excerpt?.truncated && !excerpt.reviewed) {
+    $('expand').setAttribute('aria-expanded', 'true');
+    excerpt.reviewed = true;
+    status(tr('Only the part shown will be sent. Check it, then send again.', '只会发送显示的部分。请核对后再点发送。'));
+    render();
+    $('quote').focus();
+    return;
+  }
+  const target = scope.target;
+  const slot = { doc: scope.id, fp: scope.fp, thread: scope.thread, turn: hex(16), proof: hex(32) };
+  const turn = pending = { view: scope, target, slot, question, excerpt, selectionDraft };
+  const attachment = excerpt ? {
+    page: excerpt.page, lastPage: excerpt.lastPage || null, selected: Boolean(excerpt.selected),
+    text: excerpt.text, truncated: excerpt.truncated,
+  } : null;
+  const showWait = message => status(message + ' · ' + target.label);
+  showWait(tr('Preparing a new Orca chat…', '正在新建 Orca 对话…'));
+  render();
+  $('stop').focus({ preventScroll: true });
+  const result = await orca.runTurn({
+    slot, target, question, excerpt: attachment,
+    active: () => current(turn) && scope.target === target && scope.thread === slot.thread,
+    unchanged: () => $('question').value.trim() === question && excerpt === turn.excerpt && !choosing()
+      && (!scope.quotedDraft || scope.quotedDraft.thread === slot.thread),
+    onCommit() {
+      showQuestion(turn);
+      showWait(tr('Waiting for Orca…', '正在等待 Orca 回答…'));
+    },
+    onRetry: () => showWait(tr('Checking delivery without resending…', '正在查询送达状态，不会重发…')),
+  });
+  if (!current(turn)) return syncReaderChat();
+  if (result.answer) return finish(turn, '', result.answer);
+  finish(turn, result.code === 'changed' ? tr('Draft changed. Review again.', '草稿已变更，请重新核对。') : orca.message(result.code));
+  if (['stale', 'unsupported', 'workspace', 'unavailable'].includes(result.code)) {
+    resetThread(undefined);
+    picker.reset();
+    render();
+  }
+}
+
 async function submit() {
   syncReaderChat();
   const question = $('question').value.trim();
   if (!question || !scope?.fp || pending || loading || document.querySelector('dialog:modal')) return;
+  if (choosing() || $('question').value.length > EXCERPT_LIMIT) return;
+  if (canChoose() && scope.target === undefined) return $('channel').click();
+  if (scope.target) return askOrca(question);
   const chat = scope.chat;
   const turn = pending = { view: scope, question, excerpt, selectionDraft, slot: {
     doc: scope.id, fp: scope.fp, target: chat ? 'chat:' + chat.id : 'clipboard',
-    proof: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join(''),
+    proof: hex(32),
   } };
   render();
   status();
@@ -412,25 +695,7 @@ async function submit() {
     }
 
     const prompt = instruction(turn);
-    turn.card = document.createElement('div');
-    const bubble = document.createElement('div');
-    bubble.className = 'reader-chat-ask';
-    bubble.dir = 'auto';
-    if (excerpt && !excerpt.selected) {
-      const citation = document.createElement('div');
-      citation.className = 'chat-citation';
-      citation.textContent = tr('p. ' + excerpt.page, '第 ' + excerpt.page + ' 页') + ' · ' + excerpt.text.replace(/\s+/g, ' ').trim();
-      bubble.append(citation);
-    }
-    bubble.append(question);
-    turn.card.append(bubble);
-    selectionDraft = false;
-    $('log').append(turn.card);
-    while ($('log').childElementCount > HISTORY_LIMIT) $('log').firstElementChild.remove();
-    $('question').value = '';
-    excerpt = null;
-    render();
-    $('scroll').scrollTop = $('scroll').scrollHeight;
+    showQuestion(turn);
     turn.waiting = chat ? tr('Waiting for the Agent…', '正在等待回答…')
       : tr('Paste in your Agent chat to get a reply.', '请将指令粘贴到对话中，等待回传。');
     turn.initialWaiting = turn.waiting;
@@ -479,40 +744,81 @@ export function syncReaderChat() {
     if (!$('preview').hidden) document.getElementById('handoff-review').close('cancel');
     finish(pending);
   }
+  if (choosing()) picker.close(false);
+  picker?.reset();
+  $('expand').setAttribute('aria-expanded', 'false');
   loading = excerpt = selection = selectionRange = null;
   paintSelection(false);
   selectionDraft = false;
   composing = false;
+  discardQuoteHistory('');
   $('question').value = '';
   $('log').replaceChildren();
   $('open').classList.remove('unread');
   if (!doc?.fp) window.__pdfReaderBridge?.arrangeChatSidebar?.(false);
   $().hidden = !doc?.fp || $().hidden;
-  scope = { id: doc?.id, fp: doc?.fp, chat: currentChat(), conversation: conversation() };
+  scope = { id: doc?.id, fp: doc?.fp, chat: currentChat(), conversation: conversation(), thread: hex(16) };
   status(hadHistory ? tr('PDF or conversation changed. The local chat was cleared.', 'PDF 或对话已切换，此窗口的记录已清空。') : '');
   render();
 }
 
 export function openReaderChat(anchor) {
   syncReaderChat();
+  if (choosing()) picker.close(false);
+  if (anchor?.parts?.length && !pending && !loading && excerpt && $('question').value.trim()) {
+    toggle(true);
+    status(tr('Remove the current excerpt before attaching a new one.', '请先移除当前引用，再添加新选文。'));
+    return;
+  }
   if (anchor?.parts?.length && !pending && !loading) {
     selectionRange = anchor.range;
     anchor = anchor.parts;
     selection = anchor.map(({ page, rects }) => ({ page, rects }));
     selectionDraft = true;
-    const text = anchor.map(p => p.quote).join('\n\n');
-    excerpt = {
-      page: anchor[0].page,
-      lastPage: anchor.length > 1 ? anchor.at(-1).page : null,
-      text: text.slice(0, EXCERPT_LIMIT).replace(/[\ud800-\udbff]$/, ''),
-      selected: true, truncated: text.length > EXCERPT_LIMIT,
-    };
+    excerpt = selectionExcerpt(anchor, EXCERPT_LIMIT);
+    $('expand').setAttribute('aria-expanded', 'false');
     status();
+  } else if ($().hidden && !pending && !loading && !excerpt && !$('question').value.trim()) {
+    // Abandon an empty selection only on a normal reopen. Removing the
+    // excerpt alone must not make a typed question refer to an older turn.
+    selectionDraft = false;
   }
   toggle(true);
 }
 
-export function initReaderChat() {
+function bindQuestion(input) {
+  let replacement;
+  input.oncompositionstart = () => { composing = true; };
+  input.oncompositionend = () => { composing = false; };
+  input.onbeforeinput = event => {
+    replacement = { start: input.selectionStart, end: input.selectionEnd, type: event.inputType };
+  };
+  input.oninput = event => {
+    if (input !== $('question')) return;
+    scope.quotedDraft?.edit(input.value, event.inputType || replacement?.type, replacement);
+    replacement = null;
+    if (!pending) status(input.value.length > EXCERPT_LIMIT
+      ? tr('Reduce the question to 4,000 characters.', '请将问题缩短到 4000 字以内。') : '');
+    render();
+  };
+  input.onkeydown = e => {
+    if (!e.shiftKey && questionEnter(e, composing)) { e.preventDefault(); void submit(); }
+  };
+}
+
+export function initReaderChat(adapter) {
+  orca = adapter;
+  picker = orca?.createPicker({
+    apply: chooseTarget, resize: positionChat,
+    current: () => canChoose() && !pending && !loading && sameView(scope) && scope,
+  });
+  for (const [id] of quickActions()) $(id).onclick = () => quickQuestion(id);
+  $('expand').onclick = () => {
+    const open = $('expand').getAttribute('aria-expanded') !== 'true';
+    $('expand').setAttribute('aria-expanded', String(open));
+    if (open && excerpt) excerpt.reviewed = true;
+    render();
+  };
   $('open').onclick = () => openReaderChat();
   $('collapse').onclick = () => toggle(false);
   $('page').onclick = attachPage;
@@ -524,22 +830,21 @@ export function initReaderChat() {
     $('question').focus();
   };
   $('clear').onclick = () => {
-    $('log').replaceChildren();
+    if (pending?.target) finish(pending);
+    resetThread(scope.target);
     status(tr('Cleared here only. The host keeps its own history.', '仅清空此窗口，不影响宿主对话。'));
     render();
   };
   $().onkeydown = e => {
+    if (e.repeat && e.key === 'Enter' && e.target.closest('button')) e.preventDefault();
     if (e.key === 'Escape' && !composing && !e.isComposing && e.keyCode !== 229) {
+      if (e.target.tagName === 'SELECT' && CSS.supports('selector(:open)') && e.target.matches(':open')) return;
       e.preventDefault();
-      toggle(false);
+      if (choosing()) picker.close();
+      else toggle(false);
     }
   };
-  $('question').oncompositionstart = () => { composing = true; };
-  $('question').oncompositionend = () => { composing = false; };
-  $('question').oninput = () => { if (!pending) status(); render(); };
-  $('question').onkeydown = e => {
-    if (!e.shiftKey && questionEnter(e, composing)) { e.preventDefault(); void submit(); }
-  };
+  bindQuestion($('question'));
   window.addEventListener('pagehide', () => {
     if (pending) finish(pending, tr('Waiting stopped.', '已停止等待。'));
   });
@@ -549,7 +854,11 @@ export function initReaderChat() {
     loading = null;
     render();
   });
-  on('state:lang', render);
+  on('state:lang', () => {
+    if (choosing()) picker.translate();
+    $('log').querySelectorAll(':scope > div > .chat-answer-meta').forEach(translateAnswerActions);
+    render();
+  });
   on('state:ai-config', render);
   const shell = $().parentElement;
   shell.querySelector('#viewer-container').addEventListener('scroll', schedulePosition, { passive: true });

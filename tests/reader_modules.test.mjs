@@ -4,8 +4,336 @@ import test from 'node:test';
 import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises';
 import { I18N } from '../sidecars/reader/modules/i18n.js';
 import { quarterTurnRect, mergeRects, selectionRect, unionRects } from '../sidecars/reader/modules/geometry.js';
-import { cleanQuote, matchQuote } from '../sidecars/reader/modules/quotes.js';
+import { cleanQuote, matchQuote, selectionExcerpt } from '../sidecars/reader/modules/quotes.js';
 import { createReaderPreferences } from '../sidecars/reader/modules/prefs.js';
+import {
+  agentOptions, createQuotedDraft, editQuote, effortName, message, modelOptions, quoteReply, runTurn, sameTarget, withoutQuote,
+} from '../sidecars/reader/modules/reader-orca.js';
+import { formatPageSpan, quickActions, replyScrollDelta } from '../sidecars/reader/modules/reader-chat.js';
+import { setLang } from '../sidecars/reader/modules/state.js';
+
+const issued = { ok: true, ticket: 'ab'.repeat(16) };
+function localTurn(overrides = {}) {
+  return {
+    slot: { doc: 'book', fp: 'edition', thread: 'aa', turn: 'bb', proof: 'cc' },
+    target: { agent: 'local', model: '["source","name"]', effort: 'off', revision: 'r1', workspace: 'Never attach' },
+    question: 'Explain', excerpt: null, active: () => true, unchanged: () => true,
+    onCommit() {}, onRetry() {}, ...overrides,
+  };
+}
+
+test('ticket loss or malformed replies cannot authorize preparation', async () => {
+  for (const reply of [
+    null, { ok: true }, { ticket: issued.ticket }, { ...issued, status: 'closed' },
+    { ...issued, ticket: 'A'.repeat(32) }, { ...issued, ticket: 'ab' }, { ...issued, ticket: [issued.ticket] },
+  ]) {
+    const calls = [];
+    await runTurn(localTurn(), async body => {
+      calls.push(body.op);
+      if (!reply) throw new Error('lost ticket');
+      return reply;
+    }, tick);
+    assert.deepEqual(calls, ['issue']);
+  }
+});
+
+test('a lost prepare or commit acknowledgement only causes status reads, never a second send', async () => {
+  const calls = [];
+  const turn = localTurn();
+  const result = await runTurn(turn, async body => {
+    calls.push(body);
+    if (body.op === 'issue') return issued;
+    if (body.op !== 'status') throw new Error('lost response');
+    return calls.length < 6 ? { status: 'prepared' } : { status: 'ready', answer: 'A' };
+  }, tick);
+  assert.deepEqual(result, { answer: 'A' });
+  assert.deepEqual(calls.shift(), { ...turn.slot, op: 'issue' });
+  assert.deepEqual(calls.map(body => body.op), ['prepare', 'status', 'commit', 'status', 'status']);
+  assert.deepEqual(calls[0], { ...turn.slot, op: 'prepare', agent: 'local', model: '["source","name"]',
+    effort: 'off', revision: 'r1', ticket: issued.ticket });
+  assert.deepEqual(calls[2], { ...turn.slot, op: 'commit', question: 'Explain', excerpt: null });
+  for (const i of [1, 3, 4]) assert.deepEqual(calls[i], { ...turn.slot, op: 'status' });
+});
+
+test('a changed draft, cancelled view or stale destination prevents commit', async () => {
+  for (const stage of ['issue', 'prepare']) for (const reason of ['changed', 'cancelled', 'stale']) {
+    const calls = [];
+    const blocked = by => reason === by && calls.includes(stage);
+    const turn = localTurn({ active: () => !blocked('cancelled'), unchanged: () => !blocked('changed') });
+    const result = await runTurn(turn, async body => {
+      calls.push(body.op);
+      if (blocked('stale')) return { ok: true, status: 'error', code: 'stale' };
+      return body.op === 'issue' ? issued : { status: 'prepared' };
+    }, tick);
+    assert.deepEqual(calls, stage === 'issue' ? ['issue'] : ['issue', 'prepare']);
+    assert.equal(result.answer, undefined);
+    if (reason !== 'cancelled') assert.equal(result.code, reason);
+  }
+});
+
+test('a reply arriving after stop is discarded, and blank or premature answers are never displayed', async () => {
+  for (const reason of ['stop', 'blank', 'premature']) {
+    let active = true;
+    const result = await runTurn(localTurn({ active: () => active }), async body => {
+      if (body.op === 'issue') return issued;
+      if (body.op === 'prepare' && reason !== 'premature') return { status: 'prepared' };
+      if (reason === 'stop') active = false;
+      return { status: 'ready', answer: reason === 'blank' ? ' ' : 'Do not show' };
+    }, tick);
+    assert.equal(result.answer, undefined);
+  }
+});
+
+test('models with matching names retain distinct opaque IDs and their own effort options', () => {
+  const entries = [
+    { id: '["account","flash"]', label: 'Flash', efforts: [] },
+    { id: '["api","flash"]', label: 'Flash', efforts: [{ value: 'off', label: 'Off' }] },
+  ];
+  const rows = modelOptions(entries);
+  assert.notEqual(rows[0].label, rows[1].label);
+  assert.deepEqual(rows.map(row => row.id), entries.map(row => row.id));
+  assert.deepEqual(rows[0].efforts, []);
+  assert.equal(rows[1].efforts[0].value, 'off');
+});
+
+test('model choices show a readable source even when the catalog has no distinct labels', () => {
+  const models = [
+    { id: '["deepseek-official","flash"]', label: 'Flash' },
+    { id: '["deepseek-account","flash"]', label: 'Flash' },
+    { id: '["deepseek-official","pro"]', label: 'Pro (DeepSeek API)' },
+    { id: '["deepseek-account","small"]', label: 'small' },
+    { id: 'opaque-string-1', label: 'Duplicate' }, { id: 'opaque-string-2', label: 'Duplicate' },
+    { id: '["origin","variant"]', label: '["origin","variant"]' },
+    { id: 'opaque-string-3', label: 'orca agent launch --model sample' },
+    { id: 'opaque-string-4', label: '01010101-1234-1234-1234-123456789001' },
+  ];
+  const rows = modelOptions(models);
+  assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
+  assert.match(rows[0].label, /API/);
+  assert.match(rows[1].label, /Account/);
+  assert.equal(rows[2].label.match(/API/g)?.length, 1);
+  assert.match(rows[3].label, /Account/);
+  assert.notEqual(rows[4].label, rows[5].label);
+  for (const row of rows) {
+    assert.doesNotMatch(row.label, /\[|\]|"|opaque-string|deepseek-official|deepseek-account|orca agent|01010101/);
+  }
+});
+
+test('balance, invalid choice, unsupported route and unknown delivery have distinct bilingual feedback', t => {
+  t.after(() => setLang('en'));
+  for (const lang of ['en', 'zh']) {
+    setLang(lang);
+    const errors = ['balance', 'invalid', 'unsupported', 'unavailable', 'uncertain', 'failed'];
+    assert.equal(new Set(errors.map(message)).size, errors.length);
+    assert.match(message('balance'), lang === 'zh' ? /余额不足.*未重发/ : /insufficient balance.*not resent/i);
+    assert.equal(message('private error details'), message('failed'));
+  }
+});
+
+test('an account balance error after delivery does not cause another attempt', async () => {
+  const calls = [];
+  const result = await runTurn(localTurn(), async body => {
+    calls.push(body.op);
+    if (body.op === 'issue') return issued;
+    if (body.op === 'prepare') return { status: 'prepared' };
+    if (body.op === 'commit') return { status: 'pending', phase: 'waiting' };
+    return { status: 'error', code: 'balance' };
+  }, tick);
+  assert.deepEqual(result, { code: 'balance' });
+  assert.deepEqual(calls, ['issue', 'prepare', 'commit', 'status']);
+});
+
+test('supported defaults lead the catalog and localization never changes the selected effort value', t => {
+  t.after(() => setLang('en'));
+  const agents = [
+    { id: 'disabled', supported: false, default: true }, { id: 'a', supported: true },
+    { id: 'b', supported: true, default: true }, { id: 'c', supported: true },
+  ];
+  assert.deepEqual(agentOptions(agents).map(row => row.id), ['b', 'a', 'c', 'disabled']);
+  assert.equal(agents[0].id, 'disabled');
+  const level = { value: 'xhigh', label: 'Extra' };
+  setLang('zh');
+  assert.equal(effortName(level), '极高');
+  assert.equal(effortName({ value: 'off', label: 'Off' }), '关闭');
+  assert.equal(effortName({ value: 'custom', label: 'Persistent' }), 'Persistent');
+  assert.equal(effortName(null), '');
+  setLang('en');
+  assert.equal(effortName(level), 'Extra');
+  assert.equal(level.value, 'xhigh');
+});
+
+test('a quoted reply is isolated on every destination change without stripping hand-written lookalikes', () => {
+  const target = localTurn().target;
+  assert.ok(sameTarget(target, { ...target }));
+  for (const key of ['agent', 'model', 'effort', 'revision', 'workspace']) {
+    assert.ok(!sameTarget(target, { ...target, [key]: 'other' }));
+  }
+  assert.ok(!sameTarget(target, null));
+  const manual = 'Previous reply (not PDF text)\n> My own question?';
+  const initial = quoteReply(manual, 'Only for agent A\nNext line', 'thread-A');
+  assert.match(initial.text, /Only for agent A/);
+  assert.equal(withoutQuote(initial), manual);
+  const prefix = editQuote(initial, 'Note: ' + initial.text, { start: 0, end: 0 });
+  const extra = editQuote(prefix, prefix.text + ' More?', { start: prefix.text.length, end: prefix.text.length });
+  assert.equal(withoutQuote(extra), 'Note: ' + manual + ' More?');
+  const i = extra.text.indexOf('Only for');
+  const edited = editQuote(extra, extra.text.slice(0, i) + '补充' + extra.text.slice(i + 4), { start: i, end: i + 4 });
+  assert.equal(withoutQuote(edited), 'Note: ' + manual + '补充 More?');
+  assert.equal(editQuote(initial, 'My own question?', { start: 0, end: initial.text.length }), null);
+  assert.equal(editQuote(initial, ''), null);
+});
+
+test('removing a quote, undoing and redoing it never exports the old answer with the typed draft', () => {
+  const draft = createQuotedDraft('KEEP', 'SYNTHETIC-A', 'thread-A');
+  const quoted = draft.text;
+  assert.match(quoted, /SYNTHETIC-A/);
+  draft.edit('KEEP', 'deleteContentBackward', { start: 4, end: quoted.length });
+  assert.equal(draft.hasQuote, false);
+  assert.equal(draft.authored, 'KEEP');
+  for (const action of ['historyUndo', 'historyRedo', 'historyUndo']) {
+    const undo = action === 'historyUndo';
+    draft.edit(undo ? quoted : 'KEEP', action);
+    assert.equal(draft.text, undo ? quoted : 'KEEP');
+    assert.equal(draft.hasQuote, undo);
+    assert.equal(draft.thread, 'thread-A');
+    assert.equal(draft.authored, 'KEEP');
+  }
+});
+
+test('undo recognizes a grouped edit and preserves authored lookalikes after a cut and rewrite', () => {
+  const typed = 'Previous reply (not PDF text)\n> My own text';
+  const draft = createQuotedDraft(typed, 'Only in A', 'A');
+  const original = draft.text;
+  draft.edit('1' + original, 'insertText', { start: 0, end: 0 });
+  draft.edit('12' + original, 'insertText', { start: 1, end: 1 });
+  draft.edit(original, 'historyUndo');
+  assert.equal(draft.authored, typed);
+  draft.edit('12' + original, 'historyRedo');
+  assert.equal(draft.authored, '12' + typed);
+  draft.edit('', 'deleteByCut', { start: 0, end: draft.text.length });
+  assert.equal(draft.authored, '');
+  draft.edit('12' + original, 'historyUndo');
+  draft.edit(draft.text + ' 追问', 'insertText', { start: draft.text.length, end: draft.text.length });
+  assert.equal(draft.authored, '12' + typed + ' 追问');
+  draft.edit('Rewritten', 'insertText', { start: 0, end: draft.text.length });
+  assert.equal(draft.hasQuote, false);
+  assert.equal(draft.authored, 'Rewritten');
+});
+
+test('a backspace at the quote boundary preserves the identical character typed after it', () => {
+  const draft = createQuotedDraft('KEEP', 'A', 'thread-A');
+  const initial = draft.text;
+  const caret = { start: initial.length, end: initial.length };
+  draft.edit(initial + '\n', 'insertLineBreak', caret);
+  draft.edit(initial, 'deleteContentBackward', caret);
+  assert.equal(draft.authored, 'KEEP\n');
+  draft.edit(initial + '\n', 'historyUndo');
+  draft.edit(initial, 'historyRedo');
+  assert.equal(draft.authored, 'KEEP\n');
+});
+
+test('an unknown history restoration cannot introduce unverified text into a new destination', () => {
+  const draft = createQuotedDraft('KEEP', 'Only in A', 'A');
+  const initial = draft.text;
+  draft.edit('KEEP', 'deleteContentBackward', { start: 4, end: initial.length });
+  draft.edit('KEEP\nPartial answer from A', 'historyUndo');
+  assert.equal(draft.text, 'KEEP\nPartial answer from A');
+  assert.equal(draft.authored, 'KEEP');
+  draft.edit(draft.text + '!', 'insertText', { start: draft.text.length, end: draft.text.length });
+  assert.equal(draft.authored, 'KEEP!');
+  for (let i = 0; i < 100; i++) draft.edit(draft.text + 'x', 'insertText');
+  draft.edit(initial, 'historyUndo');
+  assert.equal(draft.authored, 'KEEP');
+});
+
+test('a follow-up reveals a short reply in full and long replies from the first line', () => {
+  // The restored composer on a 390×700 viewport ended just above the reply.
+  const visible = { top: 240.390625, bottom: 421.890625 };
+  const answer = { top: 424.1875, bottom: 448.984375 };
+  const delta = replyScrollDelta(answer, visible, 503);
+  assert.ok(answer.top - delta >= visible.top && answer.bottom - delta <= visible.bottom);
+  const long = { top: 187.2, bottom: 1250 };
+  const start = long.top - replyScrollDelta(long, visible);
+  assert.ok(start >= visible.top && start < visible.top + 1);
+  assert.equal(replyScrollDelta({ top: 300, bottom: 380 }, visible), 0);
+});
+
+test('page shortcuts and selected-passage shortcuts describe the actual source in both languages', t => {
+  t.after(() => setLang('en'));
+  for (const lang of ['zh', 'en']) {
+    setLang(lang);
+    assert.equal(formatPageSpan({ page: 3, lastPage: 4 }), lang === 'zh' ? '第 3–4 页' : 'p. 3–4');
+    assert.equal(formatPageSpan({ page: 3 }), lang === 'zh' ? '第 3 页' : 'p. 3');
+    for (const [, , , prompt] of quickActions(true)) assert.match(prompt, lang === 'zh' ? /这段文字/ : /this passage/);
+    for (const [, , , prompt] of quickActions(false)) {
+      assert.match(prompt, lang === 'zh' ? /本页内容/ : /this page/);
+      assert.doesNotMatch(prompt, /例子|example/);
+    }
+  }
+});
+
+test('quoted page range counts only complete characters that fit the reviewed excerpt', () => {
+  const parts = [{ page: 3, quote: 'abc' }, { page: 4, quote: '🌱d' }];
+  assert.deepEqual(selectionExcerpt(parts, 6),
+    { page: 3, lastPage: null, selected: true, text: 'abc', truncated: true });
+  assert.deepEqual(selectionExcerpt(parts, 7),
+    { page: 3, lastPage: 4, selected: true, text: 'abc\n\n🌱', truncated: true });
+  assert.equal(selectionExcerpt(parts, 8).truncated, false);
+  const quote = cleanQuote('字'.repeat(4002), 4001);
+  assert.equal(selectionExcerpt([{ page: 1, quote }], 4000).truncated, true);
+});
+
+test('invalid drafts and oversize serialized messages do not start a chat', async () => {
+  for (const overrides of [
+    { question: ' ' }, { question: '🌱'.repeat(2001) },
+    { excerpt: { text: 'x'.repeat(4001) } },
+    { question: '\u0001'.repeat(4000), excerpt: { text: '界'.repeat(4000) } },
+  ]) {
+    const calls = [];
+    const result = await runTurn(localTurn(overrides), async body => { calls.push(body.op); return { status: 'closed' }; }, tick);
+    assert.deepEqual(calls, []);
+    assert.equal(result.code, 'invalid');
+  }
+});
+
+test('a commit never confirmed by status restores control without replaying the question', async () => {
+  const calls = [];
+  const result = await runTurn(localTurn(), async body => {
+    calls.push(body.op);
+    if (body.op === 'issue') return issued;
+    if (body.op === 'commit') throw new Error('lost response');
+    return { status: 'prepared' };
+  }, tick);
+  assert.equal(result.code, 'uncertain');
+  assert.deepEqual(calls.filter(op => op !== 'status'), ['issue', 'prepare', 'commit']);
+});
+
+test('an unverified prepare response cannot release text to the gateway', async t => {
+  const original = globalThis.window;
+  t.after(() => {
+    if (original === undefined) delete globalThis.window;
+    else globalThis.window = original;
+  });
+  const requests = [];
+  globalThis.window = { sidecar: {
+    async fetch(path, init) {
+      requests.push({ path, init });
+      if (JSON.parse(init.body).op === 'issue') return Response.json(issued);
+      return Response.json(requests.length === 2 ? { status: 'prepared' } : { ok: true, status: 'closed' });
+    },
+  } };
+  const result = await runTurn(localTurn({ question: 'Not approved', excerpt: { text: 'Private excerpt' } }), undefined, tick);
+  assert.equal(result.code, 'failed');
+  assert.deepEqual(requests.map(({ init }) => JSON.parse(init.body).op), ['issue', 'prepare', 'status']);
+  for (const { path, init } of requests) {
+    assert.equal(path, '/api/reader-orca');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.mode, 'same-origin');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.cache, 'no-store');
+    assert.doesNotMatch(init.body, /Not approved|Private excerpt/);
+  }
+});
 
 test('both languages expose the same labels and accept the same format arguments', () => {
   const html = readFileSync(new URL('../sidecars/reader/index.html', import.meta.url), 'utf8');
