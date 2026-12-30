@@ -55,6 +55,10 @@ if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
 
 import pdf_db  # noqa: E402
+import pdf_preferences  # noqa: E402
+import pdf_rpc_knowledge  # noqa: E402
+import pdf_rpc_library  # noqa: E402
+import pdf_rpc_tasks  # noqa: E402
 from pdf_db import PdfError  # noqa: E402
 
 BUNDLED_READER = MODULE_DIR / "antigravity_pdf_reader_assets"
@@ -3882,11 +3886,13 @@ def save_upload(name: str, data_base64: str = "", temp_path: str = "") -> dict:
     finally:
         if private_tmp is not None:
             private_tmp.unlink(missing_ok=True)
-    return {"doc": public_doc(doc), "savedAs": str(target), "name": target.name}
+    # Registration resolves directory aliases. Reuse its exact path in the
+    # receipt without changing the configured library or resolving it again.
+    return {"doc": public_doc(doc), "savedAs": doc["path"], "name": target.name}
 
 
 # ---------------------------------------------------------------------------
-# JSON-Lines stdio RPC worker (`python3 -u pdf_store.py --stdio-worker`)
+# Reader document verification and change polling
 # ---------------------------------------------------------------------------
 
 
@@ -3916,502 +3922,46 @@ def _verified_book(doc):
     return True
 
 
-_PREFERENCE_VALUES = {
-    "color": ("yellow", "red", "green", "blue"), "defaultZoom": ("page-width", "page-fit"),
-    "lang": ("zh", "en"), "night": (True, False), "autoHideBar": (True, False),
-    "showNativeAnnots": (True, False), "linkPreviews": (True, False), "knowledgeEnabled": (True, False),
+def poll_sigs(doc_id: str) -> dict:
+    conn = _open_ro()
+    if conn is None:
+        return {"libSig": lib_sig(), "sig": items_sig(doc_id) if doc_id else "0:0",
+                "traySig": "0:0", "mdSig": "0:0", "draftSig": "0:0", "activeTasks": []}
+    with contextlib.closing(conn):
+        conn.execute("BEGIN")
+        doc = pdf_db.get_doc_ro(conn, doc_id) if DOC_ID_RE.fullmatch(doc_id) else None
+        out = {"libSig": pdf_db.lib_sig_ro(conn), "sig": "0:0", "traySig": "0:0",
+               "activeTasks": [], "mdSig": "0:0", "draftSig": "0:0"}
+        if doc:
+            out.update(_mirror_file_status(doc_id))
+            if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
+                out["markdown_pending"] = True
+            out.update(sig=pdf_db.items_sig_ro(conn, doc_id), traySig=pdf_db.tray_sig_ro(conn, doc_id),
+                       trayFp=doc["fp"],
+                       activeTasks=pdf_db.list_ai_tasks_ro(conn, doc_id, target_mode="pdf_annotation"))
+    if doc:
+        out.update(mdSig=_poll_file_sig(markdown_path(doc)),
+                   draftSig=_poll_file_sig(DRAFTS_DIR / f"{doc_id}.md"))
+    return out
+
+
+# JSON-Lines stdio RPC worker (`python3 -u pdf_store.py --stdio-worker`).
+# Only explicitly registered reader operations are reachable over the wire.
+_RPC_METHODS = {
+    "reader_preferences": pdf_preferences.request,
+    **pdf_rpc_library.ROUTES,
+    **pdf_rpc_knowledge.ROUTES,
+    **pdf_rpc_tasks.ROUTES,
 }
 
 
-def _reader_preferences(params: dict) -> dict:
-    """Serialize gateways and ignore delayed writes that predate a newer choice."""
-    def valid(key, value):
-        return isinstance(key, str) and any(type(value) is type(v) and value == v
-                                            for v in _PREFERENCE_VALUES.get(key, ()))
-
-    changes = params.get("seed", {})
-    revision = 0  # Initial migration must never overwrite an explicit choice.
-    if "key" in params:
-        key, value, revision = params["key"], params.get("value"), params.get("revision")
-        if not valid(key, value) or type(revision) is not int or not 0 < revision <= time.time_ns() // 1000 + 60000000:
-            raise PdfError("Invalid reader preference")
-        changes = {key: value}
-    elif not isinstance(changes, dict) or any(not valid(k, v) for k, v in changes.items()):
-        raise PdfError("Invalid reader preferences")
-
-    path = DATA_DIR / "preferences.json"
-    with FileLock(path, timeout=2):
-        records = read_json(path, {})
-        if not isinstance(records, dict):
-            raise PdfError("Invalid preferences file")
-        dirty = False
-        for k, v in changes.items():
-            if k not in records or revision > records[k]["revision"]:
-                records[k] = {"value": v, "revision": revision}
-                dirty = True
-        if dirty:
-            write_json_atomic(path, records)
-        return {"ok": True, "preferences": {k: r["value"] for k, r in records.items()
-                                            if isinstance(r, dict) and valid(k, r.get("value"))}}
-
-
-def _dispatch_rpc(method: str, params: dict) -> Any:
-    p = params if isinstance(params, dict) else {}
-
-    if method == "reader_preferences":
-        return _reader_preferences(p)
-
-    if method == "reader_chat":
-        import pdf_chat
-        return pdf_chat.reader(p)
-
-    if method in ("graph_run", "graph_batch"):
-        import pdf_graph
-        if method == "graph_batch":
-            return pdf_graph.batch(p["token"], p.get("step"), p.get("proposal"), mode="direct")
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or doc["fp"] != p.get("fp"):
-            raise PdfError("PDF changed. Reopen before generating.")
-        return pdf_graph.reader(doc, p)
-
-    if method == "book_index":
-        import pdf_index
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or doc["fp"] != p.get("fp"):
-            raise PdfError("Document changed. Reopen the PDF.")
-        with contextlib.closing(_open_rw()) as conn:
-            return pdf_index.request(conn, doc, p)
-
-    if method == "knowledge_mastery":
-        import pdf_mastery
-
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
-            raise PdfError("Document changed. Reopen the PDF.")
-        open_conn = _open_ro if p.get("op", "read") == "read" else _open_rw
-        with contextlib.closing(open_conn()) as conn:
-            if conn is None:
-                raise PdfError("Open the knowledge map before assessing.")
-            result = pdf_mastery.request(conn, doc, p, verify=_verified_book)
-        if result.get("changed"):
-            import pdf_project
-
-            pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc["fp"], ensure=False)
-        return result
-
-    if method == "agent_links":
-        import pdf_card_agent
-        import pdf_knowledge
-
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
-            raise PdfError("Document changed. Reopen before linking concepts.")
-        if p.get("op") == "accept":
-            try:
-                with contextlib.closing(_open_rw()) as conn:
-                    result = pdf_knowledge.request(conn, doc["id"], doc["fp"],
-                        {"op": "commit_agent_links", "request": p.get("request"), "ids": p.get("ids")},
-                        suggestions=True)
-            except PdfError as exc:
-                # The transaction rolled back or was refused before committing.
-                # Transport or post-commit failures intentionally lack this marker.
-                return {"ok": False, "transaction_rejected": True, "error": str(exc)}
-            if not result.get("link_replayed"):
-                import pdf_project
-                pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc["fp"], ensure=True)
-            return {"ok": True, "graph": result}
-        open_conn = _open_ro if p.get("op") in ("preview", "status") else _open_rw
-        with contextlib.closing(open_conn()) as conn:
-            return pdf_card_agent.link_request(conn, doc, p)
-
-    if method == "knowledge_links":
-        # This RPC is called by the reader gateway, never exposed as an MCP tool.
-        import pdf_knowledge
-        import pdf_learning_budget
-        import pdf_link_suggestions
-
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
-            raise PdfError("Document changed. Reopen before linking concepts.")
-        scope = doc["id"], doc["fp"]
-        op = p.get("op")
-        if op in ("prepare", "reserve", "commit"):
-            pdf_link_suggestions.check_range(p.get("first"), p.get("last"), _resolve_doc_page_count(doc))
-        if op in ("budget", "prepare", "validate"):
-            with contextlib.ExitStack() as stack:
-                conn = _open_ro()
-                if op == "budget":
-                    return pdf_learning_budget.summary(stack.enter_context(contextlib.closing(conn)) if conn else None)
-                if conn is None:
-                    raise PdfError("Open the knowledge map first.")
-                stack.callback(conn.close)
-                conn.execute("BEGIN")
-                if op == "prepare":
-                    return pdf_link_suggestions.prepare(conn, scope, p)
-                return pdf_link_suggestions.validate(conn, scope, p)
-        if op == "reserve":
-            with contextlib.closing(_open_rw()) as conn, conn:
-                conn.execute("BEGIN IMMEDIATE")
-                pdf_link_suggestions._snapshot(conn, scope, p["node"], p["revision"])
-                return pdf_learning_budget.reserve(conn)
-        if op == "commit":
-            with contextlib.closing(_open_rw()) as conn:
-                result = pdf_knowledge.request(
-                    conn, *scope, {**p, "op": "commit_link_suggestions"}, suggestions=True)
-            import pdf_project
-
-            if not result.get("link_replayed"):
-                pdf_project.refresh_status_best_effort_by_id(scope[0], expected_fp=scope[1], ensure=True)
-            return result
-        raise PdfError("Unknown connection suggestion action.")
-
-    if method == "knowledge":
-        import pdf_knowledge
-        doc = _require_doc(str(p.get("doc") or ""))
-        if not doc.get("fp") or p.get("fp") != doc["fp"] or not _verified_book(doc):
-            raise PdfError("Document changed. Reopen the PDF.")
-        if (p.get("op") in ("pin", "unpin") or (p.get("op") in ("add", "edit") and p.get("origin") != "supplement")):
-            p["page"] = _validate_doc_page(doc, p.get("page"))
-        if p.get("bbox") is not None:
-            rects = clean_rects([p["bbox"]])
-            if not rects:
-                raise PdfError("Invalid source area")
-            p["bbox"] = rects[0]
-        if p.get("op") == "read":
-            with contextlib.ExitStack() as stack:
-                conn = _open_ro()
-                if conn is not None:
-                    stack.callback(conn.close)
-                if conn is None or not pdf_db.has_knowledge_schema_ro(conn):
-                    return {"ok": True, "nodes": [], "edges": [], "revision": 0}
-                return pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
-        with contextlib.closing(_open_rw()) as conn:
-            res = pdf_knowledge.request(conn, doc["id"], doc["fp"], p)
-        if not res.get("unchanged_graph"):
-            import pdf_project
-            pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
-        return res
-
-    if method == "ensure_book_project":
-        import pdf_project
-
-        doc = _require_doc(str(p.get("doc") or ""))
-        return pdf_project.ensure_book_project(doc, refresh_status=True)
-
-    if method == "list_docs":
-        return {"docs": list_docs(), "notesRoot": str(NOTES_ROOT)}
-
-    if method == "get_doc":
-        return {"doc": public_doc(get_doc(str(p.get("doc") or "")))}
-
-    if method == "register_doc":
-        touch = bool(p.get("touch", True))
-        path = str(p.get("path") or "").strip()
-        if not path and p.get("doc"):
-            existing = _require_doc(str(p.get("doc")))
-            path = existing["path"]
-        doc = register_doc(path, touch=touch)
-        return {"doc": public_doc(doc)}
-
-    if method == "update_doc":
-        doc_id = str(p.get("doc") or "")
-        fp = p.get("fp") if "fp" in p else None
-        patch = p.get("patch") if isinstance(p.get("patch"), dict) else {
-            k: p[k] for k in META_FIELDS if k in p
-        }
-        updated = update_doc_meta(doc_id, patch, fp=str(fp) if fp is not None else None,
-                                  last_page_intent=p.get("last_page_intent"))
-        return {"doc": public_doc(updated)}
-
-    if method == "forget_doc":
-        return {"ok": forget_doc(str(p.get("doc") or ""))}
-
-    if method == "load_doc_bundle":
-        doc = _require_doc(str(p.get("doc") or ""))
-        import pdf_project
-
-        pdf_project.refresh_status_best_effort_by_id(doc["id"], expected_fp=doc.get("fp"), ensure=True)
-        md = visible_notes_markdown(doc)
-        return {**_reader_snapshot(doc["id"]), "mdPath": str(md) if md else ""}
-
-    if method == "load_items":
-        return _reader_snapshot(str(p.get("doc") or ""))
-
-    if method == "upsert_item":
-        doc = _require_doc(str(p.get("doc") or ""))
-        raw_item = p.get("item") if isinstance(p.get("item"), dict) else {}
-        img_b64 = p.get("image_base64")
-        sync = {}
-        item = upsert_item(
-            doc["id"],
-            raw_item,
-            expected_fp=p.get("fp"),
-            expected_version=(p.get("expected_version") or "") if raw_item.get("id") else None,
-            restore=p.get("restore") is True,
-            author=str(raw_item.get("author") or "user"),
-            image_base64=str(img_b64) if img_b64 else None,
-            sync=sync,
-        )
-        return {**sync, "item": item, "sig": items_sig(doc["id"])}
-
-    if method == "delete_item":
-        doc = _require_doc(str(p.get("doc") or ""))
-        sync = {}
-        gone = delete_item(doc["id"], str(p.get("id") or ""), sync=sync, expected_fp=p.get("fp"),
-                           expected_version=(p.get("expected_version") or "") if "fp" in p else None)
-        return {**sync, "item": gone, "sig": items_sig(doc["id"])}
-
-    if method == "save_anchor":
-        sync = {}
-        ok = save_anchor(
-            str(p.get("doc") or ""),
-            str(p.get("fp") or ""),
-            str(p.get("id") or ""),
-            p.get("rects"),
-            expected_version=p.get("expected_version"),
-            sync=sync,
-        )
-        return {"ok": ok, **sync}
-
-    if method == "write_markdown":
-        doc = _require_doc(str(p.get("doc") or ""))
-        sync = {}
-        md = write_markdown(doc["id"], sync=sync, expected_fp=p.get("fp") or doc["fp"])
-        return {"path": str(md) if md else "", **sync,
-                "original": str(markdown_path(doc))}
-
-    if method == "export_annotated_pdf":
-        doc = _require_doc(str(p.get("doc") or ""))
-        import pdf_export
-
-        if p.get("fp") is not None and p["fp"] != doc.get("fp"):
-            raise PdfError("Document changed. Reopen the PDF before exporting.")
-        return pdf_export.export_annotated_pdf(
-            doc, output_path=str(p.get("output_path") or ""), options=p.get("options"),
-            deadline_ms=p.get("deadline_ms")
-        )
-
-    if method == "read_ocr_cache":
-        doc_id = str(p.get("doc") or "")
-        doc = get_doc(doc_id)
-        try:
-            page = int(p.get("page") or 1)
-        except (TypeError, ValueError):
-            page = 1
-        fp = doc.get("fp") if doc else None
-        if p.get("fp") is not None and p["fp"] != fp:
-            raise PdfError("Document changed. Reopen the PDF.")
-        return read_ocr_cache_page(doc_id, page, fp=fp)
-
-    if method == "read_native_annots":
-        doc = _require_doc(str(p.get("doc") or ""))
-        fp = p.get("fp")
-        if not fp or fp != doc["fp"]:
-            return {"document_changed": True, "items": []}
-        import pdf_index
-        import pdf_layout  # lazy import to keep cold start <20ms
-
-        try:
-            signature = pdf_index._signature(doc["path"])
-            if not _verified_book(doc) or pdf_index._signature(doc["path"]) != signature:
-                return {"document_changed": True, "items": []}
-            items = pdf_layout.read_native_annots(doc["path"])
-            after = get_doc(doc["id"])
-            if (pdf_index._signature(doc["path"]) != signature or not after
-                    or after["fp"] != fp or after["path"] != doc["path"]):
-                return {"document_changed": True, "items": []}
-        except OSError:
-            return {"document_changed": True, "items": []}
-        return {"items": items}
-
-    if method == "poll_sigs":
-        doc_id = str(p.get("doc") or "")
-        conn = _open_ro()
-        if conn is None:
-            return {"libSig": lib_sig(), "sig": items_sig(doc_id) if doc_id else "0:0",
-                    "traySig": "0:0", "mdSig": "0:0", "draftSig": "0:0", "activeTasks": []}
-        with contextlib.closing(conn):
-            conn.execute("BEGIN")
-            doc = pdf_db.get_doc_ro(conn, doc_id) if DOC_ID_RE.fullmatch(doc_id) else None
-            out = {"libSig": pdf_db.lib_sig_ro(conn), "sig": "0:0", "traySig": "0:0",
-                   "activeTasks": [], "mdSig": "0:0", "draftSig": "0:0"}
-            if doc:
-                out.update(_mirror_file_status(doc_id))
-                if pdf_db.pending_markdown_ro(conn, doc_id) is not None:
-                    out["markdown_pending"] = True
-                out.update(sig=pdf_db.items_sig_ro(conn, doc_id), traySig=pdf_db.tray_sig_ro(conn, doc_id),
-                           trayFp=doc["fp"],
-                           activeTasks=pdf_db.list_ai_tasks_ro(conn, doc_id, target_mode="pdf_annotation"))
-        if doc:
-            out.update(mdSig=_poll_file_sig(markdown_path(doc)),
-                       draftSig=_poll_file_sig(DRAFTS_DIR / f"{doc_id}.md"))
-        return out
-
-    if method == "tray_list":
-        return tray_list(str(p.get("doc") or ""), selected_only=bool(p.get("selected_only", False)),
-                         expected_fp=p.get("fp"))
-
-    if method == "tray_add":
-        return tray_add(
-            str(p.get("doc") or ""),
-            int(p.get("page") or 1),
-            kind=str(p.get("kind") or "area"),
-            quote=str(p.get("quote") or ""),
-            bbox=p.get("bbox"),
-            image_base64=p.get("image_base64") or p.get("image_data_url"),
-            expected_fp=p.get("fp"),
-        )
-
-    if method == "tray_update":
-        return tray_update(
-            str(p.get("doc") or ""),
-            str(p.get("id") or ""),
-            selected=p["selected"] if "selected" in p else None,
-            expected_sig=p.get("expected_sig"), expected_fp=p.get("fp"),
-            sort_order=int(p["sort_order"]) if "sort_order" in p and p["sort_order"] is not None else None,
-        )
-
-    if method == "tray_remove":
-        return tray_remove(str(p.get("doc") or ""), str(p.get("id") or ""), expected_sig=p.get("expected_sig"),
-                           expected_fp=p.get("fp"))
-
-    if method == "tray_clear":
-        return tray_clear(str(p.get("doc") or ""), only_selected=bool(p.get("only_selected", False)),
-                          expected_sig=p.get("expected_sig"), expected_fp=p.get("fp"))
-
-    if method == "tray_handoff":
-        if not isinstance(p.get("fp"), str) or not re.fullmatch(r"[0-9a-f]{64}", p["fp"]):
-            raise PdfError("PDF edition is required. Reopen the book before sharing.")
-        if (not isinstance(p.get("expected_sig"), str)
-                or not re.fullmatch(r"db:[0-9]+", p["expected_sig"])):
-            raise PdfError("A tray version is required. Review the current selection before sharing.")
-        ids = p.get("tray_ids")
-        if (not isinstance(ids, list) or not ids
-                or any(not isinstance(tid, str) or not ITEM_ID_RE.fullmatch(tid) for tid in ids)
-                or len(ids) != len(set(ids))):
-            raise PdfError("Select and review the tray materials before sharing.")
-        return tray_handoff(
-            str(p.get("doc") or ""),
-            prompt=str(p.get("prompt") or ""),
-            tray_ids=ids,
-            ttl_seconds=int(p.get("ttl_seconds") or CHAT_HANDOFF_TTL_SECONDS),
-            request_token=p.get("request_token"), expected_fp=p["fp"], expected_sig=p["expected_sig"],
-        )
-
-    if method == "ai_task_create":
-        selection_fields = {}
-        if "single_selection" in p:
-            if (not isinstance(p["single_selection"], dict)
-                    or any(k in ("tray_ids", "annotation_binding", "auto_annotate") or k.startswith("anchor_")
-                           for k in p)):
-                raise PdfError("Single selection cannot be combined with tray, anchor or automatic annotation fields.")
-            selection_fields = {
-                "single_selection": p["single_selection"], "single_destination": p.get("single_destination"),
-                "stage_capture": _stage_single_capture, "reader_view_id": p.get("reader_view_id"),
-            }
-        return ai_task_create(
-            str(p.get("doc") or ""),
-            execution_mode=str(p.get("execution_mode") or "mcp"),
-            target_mode=str(p.get("target_mode") or "pdf_annotation"),
-            prompt=p.get("prompt") if selection_fields else str(p.get("prompt") or ""),
-            tray_ids=p.get("tray_ids"),
-            anchor_page=int(p.get("anchor_page") or 0),
-            anchor_bbox=p.get("anchor_bbox"),
-            anchor_quote=str(p.get("anchor_quote") or ""),
-            owner_id=p.get("owner_id"),
-            lease_seconds=int(p.get("lease_seconds") or 90),
-            idempotency_key=p.get("idempotency_key"),
-            retry_of=p.get("retry_of"), requested_fp=p.get("fp"),
-            annotation_binding=p.get("annotation_binding"),
-            ttl_seconds=int(p.get("ttl_seconds") or MCP_TASK_TTL_SECONDS),
-            **selection_fields,
-        )
-
-    if method == "ai_claim_direct":
-        return ai_claim_direct(str(p.get("id") or ""), str(p.get("owner_id") or ""),
-                               str(p.get("reader_view_id") or ""), str(p.get("single_destination") or ""))
-
-    if method == "ai_revoke_view":
-        return ai_revoke_view(str(p.get("doc") or ""), str(p.get("fp") or ""), str(p.get("reader_view_id") or ""))
-
-    if method == "ai_task_update":
-        return ai_task_update(
-            str(p.get("id") or ""),
-            owner_id=p.get("owner_id"),
-            expected_status=str(p.get("expected_status") or ""),
-            stage=str(p.get("stage") or ""),
-            lease_seconds=int(p.get("lease_seconds") or 90),
-        )
-
-    if method == "ai_task_list":
-        return {
-            "tasks": ai_task_list(
-                doc_id=str(p.get("doc") or "") or None,
-                active_only=bool(p.get("active_only", True)),
-                target_mode=str(p.get("target_mode") or "") or None,
-            )
-        }
-
-    if method == "ai_task_get":
-        return {"task": ai_task_get(str(p.get("id") or ""))}
-
-    if method == "ai_task_cancel":
-        return ai_task_cancel(
-            str(p.get("id") or ""),
-            doc_id=str(p.get("doc") or "") or None,
-            owner_id=str(p.get("owner_id")) if p.get("owner_id") is not None else None,
-        )
-
-    if method == "ai_task_fail":
-        return ai_task_fail(
-            str(p.get("id") or ""),
-            error_msg=str(p.get("error_msg") or "error"),
-            owner_id=p.get("owner_id"),
-            result_text=str(p.get("result_text") or ""),
-        )
-
-    if method == "ai_task_expire_stale":
-        return {"expired": ai_task_expire_stale()}
-
-    if method == "ai_task_complete":
-        return ai_task_complete(
-            str(p.get("id") or ""),
-            comment=str(p.get("comment") or ""),
-            quote=str(p.get("quote") or ""),
-            bbox=p.get("bbox"),
-            color=str(p.get("color") or "yellow"),
-            page=int(p.get("page") or 0),
-            owner_id=p.get("owner_id"),
-            author=p.get("author"),
-        )
-
-    if method == "notes_my_read":
-        return notes_my_read(str(p.get("doc") or ""))
-
-    if method == "notes_my_write":
-        return notes_my_write(
-            str(p.get("doc") or ""),
-            my_notes=str(p.get("my_notes") or ""),
-            base_my_notes_version=str(p.get("base_my_notes_version") or ""),
-            expected_draft_version=int(p.get("expected_draft_version") or 0),
-        )
-
-    if method == "notes_my_confirm":
-        return notes_my_confirm(
-            str(p.get("doc") or ""),
-            expected_draft_version=int(p.get("expected_draft_version") or 0),
-            expected_merged_md_hash=str(p.get("expected_merged_md_hash") or ""),
-            merged_text=p.get("merged_text") if isinstance(p.get("merged_text"), str) else None,
-        )
-
-    if method == "save_upload":
-        return save_upload(
-            str(p.get("name") or "document.pdf"),
-            str(p.get("data_base64") or ""),
-            temp_path=str(p.get("temp_path") or ""),
-        )
-
-    raise PdfError(f"Unknown RPC method: {method}")
+def _dispatch_rpc(method: str, params: Any) -> Any:
+    handler = _RPC_METHODS.get(method)
+    if handler is None:
+        raise PdfError(f"Unknown RPC method: {method}")
+    # Supply the live storage module so handlers see refresh_paths() and never
+    # import the worker entry point back into themselves.
+    return handler(sys.modules[__name__], params if isinstance(params, dict) else {})
 
 
 def run_stdio_worker() -> int:
@@ -4448,8 +3998,7 @@ def run_stdio_worker() -> int:
                 raise PdfError("RPC request must be a JSON object")
             req_id = req.get("id")
             method = str(req.get("method") or "")
-            params = req.get("params") if isinstance(req.get("params"), dict) else {}
-            result = _dispatch_rpc(method, params)
+            result = _dispatch_rpc(method, req.get("params"))
             resp = {"id": req_id, "ok": True, "result": result}
         except Exception as exc:
             resp = {"id": req_id, "ok": False, "error": str(exc)}
@@ -4467,4 +4016,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Lazy imports (chat, index, export, etc.) must share the worker's paths
+    # and file-generation cache rather than loading this file a second time.
+    sys.modules["pdf_store"] = sys.modules[__name__]
     sys.exit(main())

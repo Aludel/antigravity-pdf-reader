@@ -118,7 +118,7 @@ class TestStorageRegressions(unittest.TestCase):
                     result = pdf_store.save_upload(chosen.name, **arguments)
                 self.assertTrue(inserted)
                 self.assertEqual(chosen.read_bytes(), other)
-                self.assertNotEqual(Path(result["savedAs"]), chosen)
+                self.assertNotEqual(Path(result["savedAs"]), chosen.resolve())
                 self.assertEqual(Path(result["savedAs"]).read_bytes(), incoming)
                 self.assertEqual(list(pdf_store.IMPORT_DIR.glob(".upload-*.tmp")), [])
 

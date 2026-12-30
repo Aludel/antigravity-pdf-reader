@@ -47,6 +47,7 @@ class TestUploadPublication(unittest.TestCase):
     def assert_pdf(self, result):
         path = Path(result["savedAs"])
         self.assertEqual(path, Path(result["doc"]["path"]))
+        self.assertEqual(path, path.resolve())
         self.assertEqual(path.read_bytes(), self.incoming)
         with pymupdf.open(path) as pdf:
             self.assertIn("Incoming PDF fixture", pdf[0].get_text())
@@ -68,6 +69,33 @@ class TestUploadPublication(unittest.TestCase):
 
         return patch.object(pdf_store.os, "link", side_effect=link)
 
+    def test_symlinked_library_returns_registered_path_without_changing_configured_root(self):
+        library = self.root.resolve() / "library"
+        library.mkdir()
+        alias = self.root.resolve() / "library link"
+        try:
+            alias.symlink_to(library, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"directory symlinks unavailable: {exc}")
+        os.environ["PDF_READER_NOTES_DIR"] = str(alias)
+        pdf_store.refresh_paths()
+        configured = alias / "Imported PDFs"
+        configured.mkdir()
+        original = configured / "Book.pdf"
+        original.write_bytes(self.existing)
+
+        result = self.upload()
+        expected = library / "Imported PDFs" / "Book (2).pdf"
+        self.assertEqual(self.assert_pdf(result), expected)
+        retry = self.upload(chunks=False)
+        self.assertEqual(self.assert_pdf(retry), expected)
+        self.assertEqual(retry["doc"]["id"], result["doc"]["id"])
+        self.assertEqual(pdf_store._dispatch_rpc("list_docs", {})["notesRoot"], str(alias))
+        self.assertEqual(pdf_store.IMPORT_DIR, configured)
+        self.assertEqual(original.read_bytes(), self.existing)
+        self.assertFalse(self.source.exists())
+        self.assertEqual(self.stages(), [])
+
     def test_cross_volume_retries_link_only_with_local_completed_copy(self):
         actual_link = os.link
         copies = []
@@ -82,7 +110,7 @@ class TestUploadPublication(unittest.TestCase):
         with self.mock_publish_links(link):
             result = self.upload()
         self.assertEqual(len(copies), 1)
-        self.assertEqual(self.assert_pdf(result), pdf_store.IMPORT_DIR / "Book.pdf")
+        self.assertEqual(self.assert_pdf(result), pdf_store.IMPORT_DIR.resolve() / "Book.pdf")
         self.assertFalse(self.source.exists())
         self.assertEqual(self.stages(), [])
 
@@ -120,7 +148,7 @@ class TestUploadPublication(unittest.TestCase):
                 self.assertEqual(chosen.read_bytes(), self.existing)
                 expected = chosen.with_name(f"Book {index} (2).pdf")
                 self.assertEqual(attempts, [chosen, expected])
-                self.assertEqual(self.assert_pdf(result), expected)
+                self.assertEqual(self.assert_pdf(result), expected.parent.resolve() / expected.name)
                 self.assertEqual(self.stages(), [])
                 self.assertEqual(list(pdf_store.IMPORT_DIR.glob(".upload-*.tmp")), [])
 
@@ -146,7 +174,7 @@ class TestUploadPublication(unittest.TestCase):
               patch.object(pdf_store, "_rename_upload_exclusive", side_effect=unavailable_rename)):
             result = self.upload()
             path = self.assert_pdf(result)
-            self.assertEqual(path.parent.parent, pdf_store.IMPORT_DIR)
+            self.assertEqual(path.parent.parent, pdf_store.IMPORT_DIR.resolve())
             self.assertEqual(path.name, public.name)
             self.assertFalse(public.exists())
             self.assertFalse(self.source.exists())
@@ -154,7 +182,7 @@ class TestUploadPublication(unittest.TestCase):
             self.assertEqual(retried["savedAs"], result["savedAs"])
             self.assertEqual(retried["doc"]["id"], result["doc"]["id"])
             self.assertEqual(copied.call_count, 1)
-        self.assertEqual(self.stages(), [path.parent])
+        self.assertEqual(self.stages(), [pdf_store.IMPORT_DIR / path.parent.name])
         self.assertEqual(list(pdf_store.IMPORT_DIR.glob(".upload-*.tmp")), [])
 
     def test_portable_fallback_never_touches_a_new_public_destination(self):
@@ -174,7 +202,7 @@ class TestUploadPublication(unittest.TestCase):
               patch.object(pdf_store, "_rename_upload_exclusive", side_effect=competing_writer)):
             result = self.upload()
         self.assertEqual(public.read_bytes(), self.existing)
-        self.assertNotEqual(self.assert_pdf(result), public)
+        self.assertNotEqual(self.assert_pdf(result), public.parent.resolve() / public.name)
         self.assertFalse(self.source.exists())
 
     def test_failed_copy_and_failed_registration_remove_private_stages(self):
@@ -222,5 +250,5 @@ class TestUploadPublication(unittest.TestCase):
                     self.upload()
             stage, = self.stages()
             result = self.upload()
-        self.assertEqual(self.assert_pdf(result), stage / "Book.pdf")
+        self.assertEqual(self.assert_pdf(result), stage.resolve() / "Book.pdf")
         self.assertEqual(self.stages(), [stage])
