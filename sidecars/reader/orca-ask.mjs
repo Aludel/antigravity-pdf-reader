@@ -70,13 +70,15 @@ export function createOrcaAsk(client, verifyDoc, { now = Date.now, storeDefault 
     try { result = await storeDefault({ scope: client.scope, ...params }); }
     catch { throw new OrcaError('storage'); }
     requireOrca(result?.code !== 'conflict', 'conflict');
-    requireOrca(result && !result.code && (result.version === null ? result.target === null
-      : versionId(result.version) && versionId(result.identity) && result.target), 'storage');
+    requireOrca(result && !result.code && (result.target === null
+      ? (result.version === null || versionId(result.version)) && !Object.hasOwn(result, 'identity')
+      : result.target && versionId(result.version) && versionId(result.identity)), 'storage');
+    if (params.op !== 'get') requireOrca(result.version && result.version !== params.version, 'storage');
     if (params.op === 'set') {
-      requireOrca(result.version && result.version !== params.version && result.identity === params.identity
+      requireOrca(result.target && result.identity === params.identity
         && Object.keys(params.target).every(key => result.target[key] === params.target[key]), 'storage');
     }
-    if (params.op === 'clear') requireOrca(result.version === null, 'storage');
+    if (params.op === 'clear') requireOrca(result.target === null, 'storage');
     return result;
   }
 
@@ -102,13 +104,14 @@ export function createOrcaAsk(client, verifyDoc, { now = Date.now, storeDefault 
   async function prepare(target, signal) {
     if (!target.defaultVersion) return client.prepare(target, signal);
     const saved = await storage({ op: 'get' });
-    requireOrca(saved.version === target.defaultVersion
+    requireOrca(saved.target && saved.version === target.defaultVersion
       && ['agent', 'model', 'effort'].every(key => saved.target[key] === target[key]), 'stale');
     const resolved = await client.restoreDefault(saved, signal);
     // Check again after discovery. Once prepared the single-use send remains
     // bound to this exact choice, independent of later edits in another pane.
     return client.prepare(resolved, signal, async () => {
-      requireOrca((await storage({ op: 'get' })).version === saved.version, 'stale');
+      const current = await storage({ op: 'get' });
+      requireOrca(current.target && current.version === saved.version, 'stale');
     });
   }
 

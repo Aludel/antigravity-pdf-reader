@@ -64,14 +64,16 @@ def _read(path: Path, scope: str) -> dict:
     if len(raw) > 32768:
         raise ValueError
     record = json.loads(raw.decode("utf-8"))
-    if not isinstance(record, dict) or record.keys() != {"format", "identity", "nonce", "target", "version"}:
+    if not isinstance(record, dict) or record["format"] != 1 or not _HEX.fullmatch(record["nonce"]):
         raise ValueError
-    if record["format"] != 1 or not _HEX.fullmatch(record["identity"]) or not _HEX.fullmatch(record["nonce"]):
-        raise ValueError
-    _check_target(record["target"])
     version = record.pop("version")
     if version != _version(scope, record):
         raise ValueError
+    if record.keys() == {"format", "nonce"}:
+        return {"version": version, "target": None}
+    if record.keys() != {"format", "identity", "nonce", "target"} or not _HEX.fullmatch(record["identity"]):
+        raise ValueError
+    _check_target(record["target"])
     return {"version": version, "target": record["target"], "identity": record["identity"]}
 
 
@@ -99,7 +101,7 @@ def request(store, params: dict) -> dict:
         if store.DATA_DIR.is_symlink() or path.parent.is_symlink():
             raise ValueError
         if op == "get" and params.keys() == {"op", "scope"}:
-            # Replacement and removal are atomic. A lookup need not create a directory or lock.
+            # Atomic replacement lets a lookup avoid creating a directory or lock.
             return _read(path, scope)
         keys = {"op", "scope", "version"}
         if op == "set":
@@ -116,13 +118,14 @@ def request(store, params: dict) -> dict:
             current = _read(path, scope)
             if current["version"] != params["version"]:
                 return {"code": "conflict"}
-            if op == "clear":
-                path.unlink(missing_ok=True)
-                return {"version": None, "target": None}
-            record = {"format": 1, "nonce": secrets.token_hex(32), "identity": params["identity"],
-                      "target": params["target"]}
+            # Keep a fresh version on clear so a delayed first save cannot match again.
+            record = {"format": 1, "nonce": secrets.token_hex(32)}
+            if op == "set":
+                record.update(identity=params["identity"], target=params["target"])
             record["version"] = _version(scope, record)
             _replace(path, record)
+            if op == "clear":
+                return {"version": record["version"], "target": None}
             return {key: record[key] for key in ("version", "target", "identity")}
     except (KeyError, OSError, PdfError, RecursionError, TypeError, ValueError):
         return {"code": "storage"}

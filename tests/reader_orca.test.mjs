@@ -105,8 +105,8 @@ function defaults() {
     if (op === 'get') return current;
     if (request.version !== current.version) return { code: 'conflict' };
     assert.match(scope, /^[a-f0-9]{64}$/);
-    const next = op === 'clear' ? { version: null, target: null }
-      : { target, identity, version: (++version).toString(16).padStart(64, '0') };
+    const next = op === 'clear' ? { target: null } : { target, identity };
+    next.version = (++version).toString(16).padStart(64, '0');
     slots.set(scope, next);
     return next;
   };
@@ -119,6 +119,12 @@ const fromDefault = version => ({ ...base, op: 'prepare', ...savedDsh, defaultVe
 async function saveRequest(post, version = null, choice = savedDsh) {
   const { revision } = await post({ op: 'models', agent: choice.agent });
   return { op: 'default_set', version, ...choice, revision };
+}
+
+function assertCleared(result, previous) {
+  assert.match(result.version, /^[a-f0-9]{64}$/);
+  assert.notEqual(result.version, previous);
+  assert.deepEqual(result, { ok: true, version: result.version, target: null });
 }
 
 function gate() {
@@ -261,15 +267,24 @@ test('Orca does not send if another writer enters the chat during edition verifi
   assert.equal(sends, 0);
 });
 
-test('Orca checks the edition again if the book changes during the first commit history read', async () => {
-  const { post, calls } = setup((name, reply, state) => {
-    if (name === 'read' && calls('read').length === 2) state.pages = null;
-  });
-  await post(await choose(post));
-  assert.equal((await status(post)).status, 'prepared');
-  await post(commit);
-  assert.equal((await status(post)).code, 'stale');
-  assert.equal(calls('send').length, 0);
+test('Orca rechecks the edition and lease after each commit history read', async () => {
+  // The first read belongs to prepare.
+  for (const readNumber of [2, 3]) {
+    for (const code of ['stale', 'timeout']) {
+      const { post, calls } = setup((name, reply, state) => {
+        if (name !== 'read' || calls('read').length !== readNumber) return;
+        if (code === 'stale') state.pages = null;
+        else state.now += 91000;
+      });
+      await post(await choose(post));
+      assert.equal((await status(post)).status, 'prepared');
+      await post(commit);
+      const scenario = 'read ' + readNumber + ' / ' + code;
+      assert.equal((await status(post)).code, code, scenario);
+      assert.equal(calls('send').length, 0, scenario);
+      assert.equal(calls('read').length, readNumber, scenario);
+    }
+  }
 });
 
 test('Orca repeats the empty chat and edition checks after a refresh overlapped the commit read', async () => {
@@ -381,10 +396,15 @@ test('Orca saves only a verified catalog projection, isolated by workspace, with
   assert.deepEqual(await restarted.post(getDefault), saved);
   assert.deepEqual(await setup(undefined, { storeDefault, cwd: '/elsewhere' }).post(getDefault), emptyDefault);
   assert.equal((await restarted.post({ op: 'default_clear', version: null })).code, 'conflict');
-  assert.deepEqual(await restarted.post({ op: 'default_clear', version: saved.version }), emptyDefault);
-  assert.deepEqual(await post(getDefault), emptyDefault);
+  const cleared = await restarted.post({ op: 'default_clear', version: saved.version });
+  assertCleared(cleared, saved.version);
+  assert.equal((await post(request)).code, 'conflict');
+  assert.deepEqual(await post(getDefault), cleared);
+  await restarted.post(fromDefault(cleared.version));
+  assert.equal((await status(restarted.post)).code, 'stale');
   assert.equal(restarted.state.calls.length, 0);
-  const noEffort = await saveRequest(post, null, { agent: 'antigravity', model: 'orchestrator', effort: null });
+  const noEffort = await saveRequest(post, cleared.version,
+    { agent: 'antigravity', model: 'orchestrator', effort: null });
   assert.equal((await post(noEffort)).target.effortLabel, null);
 });
 
@@ -411,6 +431,13 @@ test('Orca rejects expired catalogs, unsupported edits, private RPC fields and f
   assert.equal(calls('launch').length, 0);
   const broken = setup(undefined, { storeDefault: async () => ({ version: null, target: null }) });
   assert.equal((await broken.post(await saveRequest(broken.post))).code, 'storage');
+  const clear = { op: 'default_clear', version: 'a'.repeat(64) };
+  assert.equal((await broken.post(clear)).code, 'storage');
+  for (const record of [{ version: 'invalid' }, { version: clear.version },
+    { version: 'b'.repeat(64), identity: 'c'.repeat(64) }]) {
+    const bad = setup(undefined, { storeDefault: async () => ({ target: null, ...record }) });
+    assert.equal((await bad.post(clear)).code, 'storage');
+  }
 });
 
 test('Orca does not expose private paths or session strings from catalog metadata', async () => {
@@ -497,7 +524,7 @@ test('Orca keeps a submitted turn waiting through a default clear without probin
   await post(commit);
   assert.equal((await status(post)).phase, 'waiting');
   assert.equal(calls('wait').length, 1);
-  assert.deepEqual(await post({ op: 'default_clear', version: saved.version }), emptyDefault);
+  assertCleared(await post({ op: 'default_clear', version: saved.version }), saved.version);
   assert.equal((await post(commit)).phase, 'waiting');
   release();
   assert.equal((await status(post)).answer, 'answer');

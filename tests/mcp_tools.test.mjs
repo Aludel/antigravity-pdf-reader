@@ -779,7 +779,11 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
       assert.equal((await post(internal)).code, 'invalid');
       assert.deepEqual(JSON.parse((await httpRequest(port, '/api/preferences', headers, internal)).body),
         { ok: true, preferences: {} });
-      assert.deepEqual(await post({ op: 'default_clear', version: saved.version }), empty);
+      const cleared = await post({ op: 'default_clear', version: saved.version });
+      assert.match(cleared.version, /^[a-f0-9]{64}$/);
+      assert.notEqual(cleared.version, saved.version);
+      assert.deepEqual(cleared, { ok: true, version: cleared.version, target: null });
+      assert.deepEqual(await post({ op: 'default_get' }), cleared);
       assert.equal(readFileSync(transcript, 'utf8'), calls);
     });
 

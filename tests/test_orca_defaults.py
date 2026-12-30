@@ -59,9 +59,16 @@ class TestOrcaDefaults(unittest.TestCase):
         self.assertNotEqual(replaced["version"], saved["version"])
         self.assertEqual(self.rpc(op="clear", version=saved["version"]), {"code": "conflict"})
         self.assertEqual(self.rpc(), replaced)
-        self.assertEqual(self.rpc(op="clear", version=replaced["version"]), EMPTY)
-        self.assertEqual(self.rpc(), EMPTY)
-        self.assertFalse(path.exists())
+        cleared = self.rpc(op="clear", version=replaced["version"])
+        self.assertRegex(cleared["version"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(cleared["version"], replaced["version"])
+        self.assertEqual(cleared, {"version": cleared["version"], "target": None})
+        self.assertEqual(set(json.loads(path.read_bytes())), {"format", "nonce", "version"})
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(self.rpc(**WRITE), {"code": "conflict"})
+        self.assertEqual(self.rpc(), cleared)
+        self.assertEqual(self.rpc(**{**WRITE, "version": cleared["version"]})["target"], TARGET)
 
     def test_damage_and_failed_replacement_do_not_disclose_or_replace_prior_data(self):
         saved = self.rpc(**WRITE)
@@ -76,6 +83,7 @@ class TestOrcaDefaults(unittest.TestCase):
         files = set(path.parent.iterdir())
         with patch("os.replace", side_effect=fail):
             self.assertEqual(self.rpc(**{**WRITE, "version": saved["version"]}), {"code": "storage"})
+            self.assertEqual(self.rpc(op="clear", version=saved["version"]), {"code": "storage"})
         self.assertEqual(files, set(path.parent.iterdir()))
         self.assertEqual(self.rpc(), saved)
         for damaged in (b"{", before.replace(b"DeepSeek Flash", b"wrong model"), b"[]" * 50000):

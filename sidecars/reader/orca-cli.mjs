@@ -422,6 +422,7 @@ export function createOrcaClient(cwd, run, isolatedAgents, now = Date.now) {
         requireOrca((await read(sessionId, target, signal)).length === 0, 'stale');
         await verifyEdition();
         requireOrca((await read(sessionId, target, signal)).length === 0, 'stale');
+        await verifyEdition();
       },
       proceed: () => deliver(sessionId, target, prompt, signal),
     });
