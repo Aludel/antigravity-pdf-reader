@@ -13,8 +13,15 @@ test('both languages expose the same labels and accept the same format arguments
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
   assert.deepEqual(Object.keys(zh.settingsLabels).sort(), Object.keys(en.settingsLabels).sort());
   for (const id of Object.keys(en.settingsLabels)) assert.ok(html.includes('id="' + id + '"'), id);
-  for (const label of [en.emptyTitle, en.emptyDesc, en.emptyHint, en.openLocalPdf]) {
-    assert.ok(html.includes('>' + label + '<'), 'Initial English label should match the loaded reader: ' + label);
+  const initialLabels = {
+    'empty-title': 'emptyTitle',
+    'empty-desc': 'emptyDesc',
+    'empty-hint': 'emptyHint',
+    'btn-empty-open': 'openLocalPdf',
+  };
+  for (const [id, key] of Object.entries(initialLabels)) {
+    const text = html.match(new RegExp(`\\sid="${id}"[^>]*>([^<]*)</`))?.[1];
+    assert.equal(text, en[key], `Initial #${id} should match en.${key}`);
   }
   for (const key of Object.keys(en)) {
     assert.equal(typeof zh[key], typeof en[key], key);
