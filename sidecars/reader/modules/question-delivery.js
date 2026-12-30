@@ -19,22 +19,29 @@ export function discoveryNotice() {
     '查找模型可能开启临时会话，实际可用性取决于登录。');
 }
 
-// Use orca-cli.mjs publicText with extra checks for path roots, line breaks and bidi controls.
-export function validWorkspaceName(value) {
+// Match the gateway's public text rules. Reject line breaks and bidi controls
+// before putting workspace or catalog text in the UI.
+function publicText(value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 512 && value.trim() === value
-    && !/^[-/\\]|^[a-z]:[/\\]/i.test(value)
-    && !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)
+    && !/^-|[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value)
     && !/(?:^|[\s"'(:=])(?:[/\\]|[a-z]:[/\\]|~\/)\S/i.test(value)
     && !/orca_session_id:|rc_[a-f0-9]{64}|\b(?:bearer\s|sk-)\S{12,}/i.test(value);
 }
 
-// The displayed label may describe a model on several accounts. Extract a
-// human-readable channel for the picker only. Never rebuild the request ID.
-export function displayName(value, fallback) {
-  return typeof value === 'string' && value && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ./_+:,()·#–—-]*$/u.test(value)
-      && !/^orca\s| --|^[a-f0-9-]{32,}$|[\s:(]\/\S/i.test(value) ? value : fallback;
+export function validWorkspaceName(value) {
+  return publicText(value) && !/^(?:[a-z]:)?[/\\]/i.test(value);
 }
 
+export function catalogText(value) {
+  return publicText(value) && !/^orca\s| --/i.test(value);
+}
+
+export function displayName(value, fallback, id) {
+  return value !== id && catalogText(value) && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._+:,()·#–—-]*$/u.test(value)
+      && !/^[a-f0-9-]{32,}$/i.test(value) ? value : fallback;
+}
+
+// Extract a human-readable channel for the picker only. Never rebuild the request ID.
 function channelFor(id) {
   if (!id.startsWith('[')) return '';
   try {
@@ -47,26 +54,41 @@ function channelFor(id) {
 }
 
 export function modelOptions(models) {
-  const counts = new Map();
-  return models.map((model, index) => {
+  const names = new Map();
+  const key = label => label.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+  const rows = models.map((model, index) => {
     const source = channelFor(model.id);
-    const fallback = tr('Model ', '模型 ') + (index + 1);
-    let name = displayName(model.label, fallback);
+    let name = displayName(model.label, '', model.id);
     if (source === 'API' || source === 'Account') {
-      name = name.replace(/\s*\((?:DeepSeek )?(?:API|Account)\)$/i, '') || fallback;
+      name = name.replace(/\s*\((?:DeepSeek\s+)?(?:API|Account)\)$/i, '');
     }
-    const key = JSON.stringify([source, name]);
-    const n = (counts.get(key) || 0) + 1;
-    counts.set(key, n);
-    if (n > 1) name += ' · ' + n;
-    return { ...model, source, name, label: source ? source + ' · ' + name : name };
+    const row = { ...model, source, name: name || tr('Model ', '模型 ') + (index + 1), unlabeled: !name };
+    row.label = source ? source + ' · ' + row.name : row.name;
+    const match = names.get(key(row.label));
+    if (match) match.first.ambiguous = row.ambiguous = true;
+    else names.set(key(row.label), { first: row, count: 1 });
+    return row;
   });
+  // Ordinals only distinguish manual choices. Reserve all real names first,
+  // so a literal “Flash · 2” stays usable regardless of directory order.
+  for (const row of rows) {
+    const group = names.get(key(row.label));
+    if (group.first === row) continue;
+    let suffix;
+    do {
+      group.count++;
+      suffix = ' · ' + group.count;
+    } while (names.has(key(row.label + suffix)));
+    row.name += suffix;
+    row.label += suffix;
+  }
+  return rows;
 }
 
 export function effortName(level) {
   if (!level) return '';
   const known = { off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
-  const label = displayName(level.label, displayName(level.value, tr('Effort', '档位')));
+  const label = displayName(level.label, Object.hasOwn(known, level.value) ? level.value : tr('Effort', '档位'));
   return Object.hasOwn(known, level.value) ? tr(label, known[level.value]) : label;
 }
 
@@ -78,6 +100,8 @@ export function sameTarget(a, b) {
 export function describeTarget(fields, row, level) {
   return {
     ...fields, model: row.id, modelName: row.name, source: row.source, effort: level?.value ?? null,
+    ...(row.ambiguous && { ambiguous: true }),
+    ...((row.unlabeled || (level && !displayName(level.label, ''))) && { unlabeled: true }),
     get levelName() { return effortName(level); },
     get label() { return [fields.agentName, row.label, this.levelName].filter(Boolean).join(' · '); },
   };

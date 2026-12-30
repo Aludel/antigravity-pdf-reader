@@ -185,7 +185,7 @@ export function createQuotedDraft(draft, answer, thread) {
 
 // The two forms share discovery and validation, never their in-progress
 // selections. A late directory response cannot revive a cancelled editor.
-export function createCatalog({ prefix, active, onChoice }) {
+export function createCatalog({ prefix, active, onChoice, validate }) {
   const $ = id => document.getElementById(prefix + id);
   const agent = $('agent'), model = $('model'), effort = $('effort');
   const info = $('catalog-status');
@@ -204,10 +204,13 @@ export function createCatalog({ prefix, active, onChoice }) {
     const row = directory?.models.find(item => item.id === model.value);
     const level = row?.efforts.find(item => item.value === effort.value);
     const agentName = agent.selectedOptions[0]?.textContent;
-    choice = row && (!row.efforts.length || level) && describeTarget({
+    const candidate = row && describeTarget({
       agent: agent.value, agentName, workspace: catalog.workspace, revision: directory.revision,
+      unlabeled: catalog.agents.find(item => item.id === agent.value)?.name !== agentName,
     }, row, level);
-    if (choice) info.textContent = '';
+    const warning = candidate && validate?.(candidate);
+    choice = !warning && row && (!row.efforts.length || level) ? candidate : null;
+    info.textContent = warning || '';
     onChoice(choice);
   }
 
@@ -248,7 +251,7 @@ export function createCatalog({ prefix, active, onChoice }) {
       model.value = '';
     }
     setEfforts(preferred);
-    info.textContent = (preferred?.revision || preferred?.defaultVersion) && !choice ? message('stale') : '';
+    if ((preferred?.revision || preferred?.defaultVersion) && !choice && !info.textContent) info.textContent = message('stale');
   }
 
   async function loadModels(refresh = false, preferred) {
@@ -275,7 +278,7 @@ export function createCatalog({ prefix, active, onChoice }) {
     $('workspace').textContent = tr('Workspace · ', '工作区 · ') + catalog.workspace;
     agent.replaceChildren(new Option(tr('Choose agent', '选择 Agent'), ''));
     for (const entry of agentOptions(data.agents)) {
-      const name = displayName(entry.name, tr('Agent ', '助手 ') + agent.length);
+      const name = displayName(entry.name, tr('Agent ', '助手 ') + agent.length, entry.id);
       const option = new Option(name + (entry.supported ? '' : tr(' · Unavailable', ' · 不可用')), entry.id);
       option.disabled = !entry.supported;
       agent.append(option);

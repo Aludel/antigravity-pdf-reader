@@ -11,6 +11,7 @@ import {
 } from '../sidecars/reader/modules/reader-orca.js';
 import { defaultAction, formatPageSpan, quickActions, replyScrollDelta } from '../sidecars/reader/modules/reader-chat.js';
 import { createDefaultSettings, createDefaultStore, store as defaultStore } from '../sidecars/reader/modules/reader-defaults.js';
+import { describeTarget } from '../sidecars/reader/modules/question-delivery.js';
 import { setLang } from '../sidecars/reader/modules/state.js';
 
 const issued = { ok: true, ticket: 'ab'.repeat(16) };
@@ -110,6 +111,75 @@ const savedDefault = {
     model: '["deepseek-account","flash"]', modelLabel: 'Flash (DeepSeek Account)', effort: 'high', effortLabel: 'High' },
 };
 
+test('a valid but unreadable old default keeps only its version for replacement or clearing', async () => {
+  const { version, target } = savedDefault;
+  for (const labels of [
+    { modelLabel: 'Flash [Preview]' }, { modelLabel: target.model },
+    { agentName: 'Agent [Preview]' }, { effortLabel: 'High [Beta]' },
+  ]) {
+    const old = { ...savedDefault, target: { ...target, ...labels } };
+    for (const replacement of [null, { ...target, revision: 'directory' }]) {
+      const calls = [];
+      const store = createDefaultStore(async body => {
+        calls.push([body.op, body.version]);
+        if (body.op === 'default_get') return old;
+        return { ok: true, version: 'b'.repeat(64), target: body.op === 'default_clear' ? null : target };
+      });
+      assert.deepEqual(await store.read(), { version, target: null, needsChange: true });
+      assert.equal((await store.change(null, null)).code, 'conflict');
+      assert.equal((await store.change(version, { ...old.target, revision: 'directory' })).code, 'invalid');
+      const updated = await store.change(version, replacement);
+      if (replacement) assert.equal(updated.target.model, target.model);
+      else {
+        assert.equal(updated.target, null);
+        assert.equal((await store.change(updated.version, null)).code, 'invalid');
+      }
+      assert.deepEqual(calls, [['default_get', undefined], [replacement ? 'default_set' : 'default_clear', version]]);
+    }
+  }
+});
+
+test('same-source collisions and fallback names allow a manual turn but never a default write', async () => {
+  const rows = modelOptions([
+    { id: '["account","one"]', label: 'Flash' },
+    { id: '["deepseek-account","two"]', label: 'Flash (DeepSeek Account)' },
+    { id: '["account","three"]', label: 'Ｆｌａｓｈ' },
+    { id: '["account","exact"]', label: 'Flash' },
+    { id: '["account","four"]', label: 'Flash [Preview]' },
+    { id: '["account","five"]', label: '["account","five"]' },
+    { id: 'raw-provider-id', label: 'raw-provider-id' },
+    { id: 'orca blocked', label: 'Safe title' },
+    { id: '["account","literal"]', label: 'Flash · 2' },
+    { id: '["api","one"]', label: 'Flash' },
+  ]);
+  const fields = { agent: 'dsh', agentName: 'DeepSeek Harness', workspace: 'Demo', revision: 'live' };
+  const calls = [];
+  const store = createDefaultStore(async body => {
+    calls.push(body.op);
+    if (body.op === 'default_get') return emptyDefault;
+    return { ...savedDefault, target: { ...savedDefault.target, workspace: fields.workspace,
+      model: body.model, modelLabel: 'Flash', effort: null, effortLabel: null } };
+  });
+  await store.read();
+  assert.equal(new Set(rows.map(row => row.label)).size, rows.length);
+  const api = rows.pop();
+  assert.equal(rows.pop().label, 'Account · Flash · 2');
+  for (const row of rows) {
+    const target = describeTarget(fields, row, null);
+    assert.doesNotMatch(target.label, /[\[\]"]|Preview|raw-provider-id/);
+    assert.equal((await store.change(null, target)).code, 'invalid');
+    const turn = [];
+    await runTurn(localTurn({ target }), async body => {
+      turn.push([body.op, body.model]);
+      return body.op === 'issue' ? issued : { status: 'error', code: 'stale' };
+    }, tick);
+    assert.deepEqual(turn, [['issue', undefined], ['prepare', row.id]]);
+  }
+  const { target } = await store.change(null, describeTarget(fields, api, null));
+  assert.equal(target.label, 'DeepSeek Harness · API · Flash');
+  assert.deepEqual(calls, ['default_get', 'default_set']);
+});
+
 test('setting and clearing a default use only the reviewed tuple and the version shown in settings', async t => {
   t.after(() => setLang('en'));
   const calls = [];
@@ -150,7 +220,10 @@ test('setting and clearing a default use only the reviewed tuple and the version
 });
 
 test('a clear without a fresh version requires a reload before another write', async () => {
-  for (const reply of [emptyDefault, { ...emptyDefault, version: savedDefault.version }]) {
+  for (const reply of [
+    emptyDefault, { ...emptyDefault, version: savedDefault.version },
+    { ...savedDefault, version: 'b'.repeat(64), target: { ...savedDefault.target, modelLabel: 'Flash [Preview]' } },
+  ]) {
     const store = createDefaultStore(async ({ op }) => op === 'default_get' ? savedDefault : reply);
     const { version } = await store.read();
     assert.equal((await store.change(version, null)).code, 'unconfirmed');
@@ -267,6 +340,9 @@ test('a malformed saved record cannot arm a target and a no-effort default stays
     { ...savedDefault, target: { ...noEffort, modelLabel: 'C:/private/name' } },
     { ...savedDefault, target: { ...noEffort, modelLabel: 'orca agent launch --model secret' } },
     { ...savedDefault, target: { ...noEffort, effortLabel: 'High' } },
+    { ...savedDefault, target: { ...noEffort, modelLabel: null } },
+    { ...savedDefault, target: { ...noEffort, modelLabel: 'Flash\u202e [Preview]' } },
+    { ...savedDefault, target: { ...noEffort, modelLabel: 'Flash [Preview]', extra: true } },
   ]) {
     const store = createDefaultStore(async () => broken);
     assert.equal((await store.read()).code, 'storage');

@@ -31,7 +31,12 @@ const catalogs = {
     { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)', isDefault: false,
       efforts: [], effortsKnown: false },
   ],
-  codex: [{ id: 'fixture-astra', label: 'Fixture Astra', isDefault: true, efforts: efforts('high', 'ultra') }],
+  codex: [
+    { id: 'fixture-astra', label: 'Fixture Astra', isDefault: true, efforts: efforts('high', 'ultra') },
+    { id: 'fixture-preview', label: 'Flash [Preview]' },
+    { id: 'fixture-alt-a', label: 'Same model' },
+    { id: 'fixture-alt-b', label: 'Same model' },
+  ],
 };
 
 function result() {

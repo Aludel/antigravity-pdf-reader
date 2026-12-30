@@ -3,8 +3,23 @@
 import { emit, on } from './bus.js';
 import { tr } from './state.js';
 import {
-  currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca, validWorkspaceName,
+  catalogText, currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca, validWorkspaceName,
 } from './question-delivery.js';
+
+const hasStoredDefault = record => Boolean(record?.target || record?.needsChange);
+
+function defaultWarning(choice) {
+  if (choice.ambiguous) return tr('Models from this source share the same name. Pick another default or choose this model in chat.',
+    '同一来源有同名模型，无法设为默认。请改选，或在本次问答中手选。');
+  if (choice.unlabeled || !validWorkspaceName(choice.workspace) || !catalogText(choice.model)
+      || !displayName(choice.agentName, '', choice.agent)
+      || !displayName(choice.modelLabel ?? choice.modelName, '', choice.model)
+      || (choice.effort !== null && (!catalogText(choice.effort) || !displayName(choice.effortLabel ?? choice.levelName, '')))) {
+    return tr('This name can’t be shown reliably. Pick another default or choose this model in chat.',
+      '名称无法可靠显示，不能设为默认。请改选，或在本次问答中手选。');
+  }
+  return '';
+}
 
 function decodeRecord(data) {
   if (data?.ok !== true || data.status) return null;
@@ -14,9 +29,12 @@ function decodeRecord(data) {
   if (target === null) return { version, target };
   if (version === null || !target) return null;
   const { agent, agentName, model, modelLabel, effort, effortLabel, workspace } = target;
-  if (typeof agent !== 'string' || !agent || typeof model !== 'string' || !model
-      || !displayName(agentName, '') || !displayName(modelLabel, '') || !validWorkspaceName(workspace)
-      || (effort === null ? effortLabel !== null : typeof effort !== 'string' || !effort || !displayName(effortLabel, ''))) return null;
+  // Match the seven public fields. A corrupt record cannot authorize even a clear.
+  if (Object.keys(target).length !== 7 || ![agent, agentName, model, modelLabel].every(catalogText)
+      || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(agent) || !validWorkspaceName(workspace)
+      || (effort === null ? effortLabel !== null : ![effort, effortLabel].every(catalogText))) return null;
+  // Keep only the version for replacing or clearing an old, unreadable default.
+  if (defaultWarning(target)) return { version, target: null, needsChange: true };
   const [row] = modelOptions([{ id: model, label: modelLabel }]);
   const level = effort === null ? null : { value: effort, label: effortLabel };
   return { version, target: describeTarget({ agent, agentName, workspace, defaultVersion: version }, row, level) };
@@ -43,7 +61,7 @@ export function createDefaultStore(post) {
       return { code: result.code || 'storage' };
     }
     const next = decodeRecord(result);
-    if (!next || (body.op === 'default_clear' && (next.target || !next.version || next.version === body.version))
+    if (!next || (body.op === 'default_clear' && (hasStoredDefault(next) || !next.version || next.version === body.version))
         || (body.op === 'default_set' && (!next.target || next.target.workspace !== workspace ||
           ['agent', 'model', 'effort'].some(key => body[key] !== next.target[key])))) {
       record = undefined;
@@ -59,7 +77,8 @@ export function createDefaultStore(post) {
     async change(version, choice) {
       if (writing) return { code: 'busy' };
       if (!record || version !== record.version) return { code: 'conflict' };
-      if (choice === null ? !record.target : !choice?.revision || choice.defaultVersion !== undefined) {
+      if (choice === null ? !hasStoredDefault(record)
+        : !choice?.revision || choice.defaultVersion !== undefined || defaultWarning(choice)) {
         return { code: 'invalid' };
       }
       const body = choice === null ? { op: 'default_clear', version } : {
@@ -137,14 +156,14 @@ export function createDefaultSettings(dialog) {
   // follow a late response after the reader has scrolled or tabbed away.
   editor.addEventListener('change', event => {
     if (event.target === $('agent')) followModels = stillHere();
-    else if (event.target === $('model')) reveal();
+    else if (event.target === $('model') || event.target === $('effort')) reveal();
   });
   editor.addEventListener('click', event => {
     if (event.target === $('refresh')) followModels = stillHere();
   });
 
   function render() {
-    const target = saved?.target, loading = code === 'reading';
+    const target = saved?.target, needsChange = saved?.needsChange, loading = code === 'reading';
     document.getElementById('settings-intro').textContent = tr(
       'Reading changes apply immediately. Save the default AI model separately below.',
       '阅读设置即时生效。下方的默认问答模型需单独保存。');
@@ -153,14 +172,17 @@ export function createDefaultSettings(dialog) {
     $('jump').hidden = !editor.hidden;
     $('summary').hidden = !editor.hidden;
     $('value').textContent = target ? [target.modelName, target.source, target.levelName].filter(Boolean).join(' · ')
+      : needsChange ? tr('Default unavailable', '默认模型不可用')
       : saved ? tr('Not set', '未设置') : tr('Default model', '默认问答模型');
     $('detail').textContent = target ? target.agentName + tr(' · Workspace · ', ' · 工作区 · ') + target.workspace
+      : needsChange ? tr('The saved name can’t be shown reliably. Change or clear this default.', '无法可靠显示已存名称，请更改或清除默认模型。')
       : saved ? tr('Choose at the first question and reuse it in this view.', '首次提问时选择，可在本窗口沿用。') : '';
-    $('edit').textContent = !saved && !loading ? tr('Reload', '重新读取') : target ? tr('Change', '更改') : tr('Choose model', '选择模型');
+    $('edit').textContent = !saved && !loading ? tr('Reload', '重新读取')
+      : hasStoredDefault(saved) ? tr('Change', '更改') : tr('Choose model', '选择模型');
     $('edit').disabled = loading || writing;
     $('edit').setAttribute('aria-expanded', String(!editor.hidden));
     $('clear').textContent = tr('Clear default', '清除默认');
-    $('clear').hidden = !target;
+    $('clear').hidden = !hasStoredDefault(saved);
     $('clear').disabled = writing;
     $('discovery').textContent = saved ? discoveryNotice() : '';
     $('scope').textContent = tr('Only for standalone in-page chat in this notes library and workspace. You can switch models in chat.',
@@ -216,6 +238,7 @@ export function createDefaultSettings(dialog) {
       if (token !== generation || !editing()) return;
       catalog ??= adapter.createCatalog({
         prefix: 'settings-ai-',
+        validate: defaultWarning,
         active: () => editing() && !writing,
         onChoice(choice) {
           $('save').disabled = writing || !choice;
@@ -276,7 +299,7 @@ export function createDefaultSettings(dialog) {
     if (!moved) reveal($(editor.hidden ? 'edit' : 'refresh'));
   }
 
-  $('clear').onclick = () => { if (editor.hidden && saved?.target) void change(null); };
+  $('clear').onclick = () => { if (editor.hidden && hasStoredDefault(saved)) void change(null); };
   $('save').onclick = () => { if (editing() && catalog?.choice) void change(catalog.choice); };
   $('cancel').onclick = () => { if (editing() && !writing) cancel(); };
   $('jump').onclick = () => reveal($('edit'));

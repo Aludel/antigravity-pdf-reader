@@ -884,6 +884,53 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   assert.equal(ops('default_clear').length, 1);
   for (const body of ops('default_get')) assert.deepEqual(body, { op: 'default_get' });
 
+  // Older clients could store a label that cannot be displayed safely.
+  // Seed it through the authenticated gateway, then reload without discovery.
+  const legacy = await page.evaluate(async version => {
+    async function post(body) {
+      const response = await window.sidecar.fetch('/api/reader-orca', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return response.json();
+    }
+    const { revision } = await post({ op: 'models', agent: 'codex' });
+    return post({ op: 'default_set', version, agent: 'codex', model: 'fixture-preview', effort: null, revision });
+  }, clearedRecord.version);
+  assert.equal(legacy.target.modelLabel, 'Flash [Preview]');
+  await fresh();
+  const [hiddenDefault] = await Promise.all([responseFor('default_get'), chat('open').click()]);
+  assert.deepEqual(await hiddenDefault.json(), legacy);
+  await question.fill('REVIEW-LEGACY-DEFAULT');
+  assert.equal(await chat('model-name').innerText(), 'Choose AI');
+  assert.ok(await chat('send').isDisabled());
+  await fresh();
+  assert.deepEqual(await openSettings(page), legacy);
+  assert.ok(await ai('clear').isVisible(), 'a hidden label must not strand a saved default');
+  assert.doesNotMatch(await ai('group').innerText(), /fixture-preview|Flash \[Preview\]/);
+  const [removed] = await Promise.all([responseFor('default_clear'), ai('clear').click()]);
+  assert.deepEqual(removed.request().postDataJSON(), { op: 'default_clear', version: legacy.version });
+  await ai('clear').waitFor({ state: 'hidden' });
+  await ai('edit').click();
+  await ai('agent').selectOption('codex');
+  for (const id of ['fixture-preview', 'fixture-alt-a', 'fixture-alt-b']) {
+    await ai('model').selectOption(id);
+    assert.ok(await ai('save').isDisabled(), 'an ambiguous default needs a different choice');
+  }
+  await ai('model').selectOption('fixture-astra');
+  await ai('effort').selectOption('high');
+  assert.ok(await ai('save').isEnabled());
+  await ai('cancel').click();
+  await closeSettings();
+  assert.deepEqual(deliveries(), expected);
+  await fresh();
+  await chat('open').click();
+  await chooseAgent('codex', true);
+  await model.selectOption('fixture-alt-b');
+  await applyTarget();
+  assert.equal(await chat('model-name').innerText(), 'Same model · 2');
+  assert.deepEqual(deliveries(), expected, 'a temporary choice alone does not send');
+  const beforeFallback = calls().length;
+
   // Older manual-only gateways do not implement the local default ops.
   const count = requests.length;
   let manualOnly = true;
@@ -902,7 +949,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   await chat('channel').click();
   await chat('orca').waitFor();
   assert.equal(requests.length, count);
-  assert.equal(calls().length, beforeClear);
+  assert.equal(calls().length, beforeFallback);
 
   // Simulate a previous gateway which supports only the reviewed MCP path.
   manualOnly = false;
@@ -918,7 +965,7 @@ for name, heading in zip(sys.argv[1:], ['EXCERPT-CANARY', 'Second book']):
   await page.locator('#handoff-review[open]').waitFor();
   await page.locator('#handoff-cancel').click();
   assert.equal(requests.length, count);
-  assert.equal(calls().length, beforeClear);
+  assert.equal(calls().length, beforeFallback);
   assert.equal(orcaLoads, 0);
   assert.deepEqual(unexpected, []);
   assert.deepEqual(errors, []);
