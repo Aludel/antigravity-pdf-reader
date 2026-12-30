@@ -657,7 +657,8 @@ async function askOrca(question) {
   });
   if (!current(turn)) return syncReaderChat();
   if (result.answer) return finish(turn, '', result.answer);
-  finish(turn, result.code === 'changed' ? tr('Draft changed. Review again.', '草稿已变更，请重新核对。') : orca.message(result.code));
+  finish(turn, result.code === 'changed' ? tr('Draft changed. Review again.', '草稿已变更，请重新核对。')
+    : orca.message(result.code, result.committed));
   if (['stale', 'unsupported', 'workspace', 'unavailable'].includes(result.code)) {
     resetThread(undefined);
     picker.reset();

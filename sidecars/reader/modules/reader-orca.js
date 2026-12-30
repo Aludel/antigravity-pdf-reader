@@ -6,8 +6,12 @@ import { tr } from './state.js';
 const $ = id => document.getElementById('reader-chat-' + id);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export function message(code) {
+export function message(code, committed = false) {
+  if (code === 'stale' && committed === true) return tr(
+    'The PDF or destination changed. Your question may have been sent. Check Orca before retrying.',
+    'PDF 或目标已变更，问题可能已发出。重试前请先查看 Orca 对话。');
   const messages = {
+    not_sent: tr('Question not sent. Check the reader connection.', '问题未发送，请检查阅读器连接。'),
     unavailable: tr('Orca is unavailable. Start it locally, then refresh.', '本机 Orca 不可用，请启动后刷新。'),
     workspace: tr('Check the configured local Orca workspace.', '请检查配置的本机 Orca 工作区。'),
     unsupported: tr('Agent unavailable. Check the isolation list and chat support.', '此 Agent 不可用，请核对隔离名单和对话支持。'),
@@ -48,7 +52,7 @@ export async function runTurn({ slot, target, question, excerpt, active, unchang
   // A lost ticket cannot start a chat. Never add it to the shared slot.
   let grant;
   try { grant = await post({ ...slot, op: 'issue' }); }
-  catch { return { code: 'unavailable' }; }
+  catch { return { code: 'not_sent' }; }
   if (!active() || !unchanged()) return { code: 'changed' };
   if (grant?.status === 'error') return { code: grant.code };
   if (grant?.ok !== true || grant.status !== undefined || typeof grant.ticket !== 'string'
@@ -66,6 +70,7 @@ export async function runTurn({ slot, target, question, excerpt, active, unchang
       onRetry();
     }
     if (!active() || Date.now() >= until) break;
+    if (committed && result?.status === 'error' && result.code === 'stale') return { code: 'stale', committed };
     if (result?.status === 'error') return { code: result.code };
     if (result?.status === 'prepared' && !committed) {
       if (!unchanged()) return { code: 'changed' };
