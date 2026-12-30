@@ -152,8 +152,9 @@ bash bin/install.sh --target deepseek-harness
 | Action | Shortcut / Gesture |
 | :--- | :--- |
 | Previous / Next page, Jump to page | Scroll, `←` / `→`, or type a page number in the top bar and press `Enter` |
-| Back / Forward jump history | `⌘[` / `⌘]` (or `↩` / `↪` in the top bar) |
-| Find in document / Search knowledge map | `⌘F` |
+| Back / Forward jump history | `⌘[` / `⌘]`, or the toolbar arrows. In narrow panes, use **More** (`⋯`) for available jumps. |
+| Recent PDFs and More | Focus the book title or `⋯`. Press `Enter` or `↓` to open, `↑` / `↓` to move, `Home` / `End` for the first or last item, and `Esc` to return to the button. |
+| Find in document / Search knowledge map | `⌘F` or `Ctrl+F`. After a keyboard search in the PDF, `Esc` returns focus to the page. |
 | Zoom, Fit Width / Page & Rotate | `⌘+` / `⌘-`, pinch, `⌘0` (Fit Width / Page), `⋯ → Rotate 90°` |
 | Preview internal citation / link | Hover an internal link; click to jump. Turn previews off in **Settings** without disabling links. |
 | Book page offset | Click the page suffix in the top bar to set "Current PDF page = Book page 1" |
@@ -162,6 +163,8 @@ bash bin/install.sh --target deepseek-harness
 | 1-Step Area Marquee / Crop | `A` or hold `Option`/`Alt` + drag (exit via `Esc`, `⌘E`, or top-bar pill) |
 | Ask about selection or crop | Select text or crop an area → **Ask & annotate** or **＋ Add to chat** |
 | Split Notes & Page Note | `N` (or click **Notes** in the top bar / **＋ Page Note** in the `☰` drawer) |
+| Switch tabs without turning the page | With a drawer tab focused, use `←` / `→` to switch between **Contents** and **Notes**. In split notes, focus the page tab or **Book Notes**. Use `←` / `→` to move focus, then press `Enter` or `Space` to switch. |
+| Resize side-by-side notes | Focus the divider. Use `←` / `→` to adjust the width, or `Home` to restore the default. |
 | Knowledge Map | `K` (`Esc` cancels active interaction or closes when idle) |
 | Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |
 | Reader settings | **Settings** (gear): language, dark PDF pages, auto-hide, and optional features |

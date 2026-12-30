@@ -49,9 +49,9 @@ const I18N = {
     openLocalPdf: '打开本地 PDF…',
     openNotesFolder: '打开笔记目录',
     noRecent: '暂无最近打开的 PDF',
-    emptyTitle: '边读 PDF，边无感同步上下文',
-    emptyDesc: '选中文字或按住 Option 拖拽框选图片。可以就地提问并批注，也可以收集材料后在对话中提问。',
-    emptyHint: '也可以直接拖拽 PDF 到此处，或在对话中让助手打开本地 PDF。',
+    emptyTitle: '打开一份 PDF 开始阅读',
+    emptyDesc: '将 PDF 拖到这里，或用下方按钮打开。',
+    emptyHint: '也可以在对话中请助手打开本地 PDF。',
     dropLabel: '松开鼠标打开 PDF',
     opening: (n) => `正在打开 ${n}…`,
     rangeReadFailed: '无法读取这份 PDF 的一部分。请重新打开 PDF 后继续阅读。',
@@ -133,7 +133,7 @@ const I18N = {
     showFinder: '在 Finder 显示 PDF',
     openExternal: '用默认应用打开',
     menuTip: (map) => `H 荧光笔 · A/⌥拖拽 框选 · N 笔记${map ? ' · K 导图' : ''} · ⌘F 搜索`,
-    findPlaceholder: '在文档中搜索…（Enter 下一个，Shift+Enter 上一个）',
+    findPlaceholder: '在文档中搜索…',
     findPrev: '上一个匹配',
     findNext: '下一个匹配',
     noResults: '0 结果',
@@ -222,9 +222,9 @@ const I18N = {
     openLocalPdf: 'Open Local PDF…',
     openNotesFolder: 'Open Notes Folder',
     noRecent: 'No recent PDFs yet',
-    emptyTitle: 'Read PDFs with Live Context',
-    emptyDesc: 'Select text or Option-drag a figure. Ask for an annotation beside it, or collect items to ask in chat.',
-    emptyHint: 'Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.',
+    emptyTitle: 'Open a PDF to start reading',
+    emptyDesc: 'Drop a PDF here or use the button below.',
+    emptyHint: 'You can also ask the assistant in chat to open a local PDF.',
     dropLabel: 'Drop PDF to Open',
     opening: (n) => `Opening ${n}…`,
     rangeReadFailed: 'Part of this PDF could not be read. Reopen the PDF to continue.',
@@ -306,7 +306,7 @@ const I18N = {
     showFinder: 'Show PDF in Finder',
     openExternal: 'Open in Default App',
     menuTip: (map) => `H Pen · A/⌥Drag Area · N Notes${map ? ' · K Map' : ''} · ⌘F Find`,
-    findPlaceholder: 'Find in document… (Enter next, Shift+Enter previous)',
+    findPlaceholder: 'Find in document…',
     findPrev: 'Previous match',
     findNext: 'Next match',
     noResults: '0 results',
@@ -774,9 +774,12 @@ async function copyPngDataUrl(dataUrl) {
 function applyI18n() {
   const t = T();
   document.documentElement.lang = S.lang === 'zh' ? 'zh-CN' : 'en';
+  $('reader-navigation').setAttribute('aria-label', S.lang === 'zh' ? '阅读器工具' : 'Reader controls');
+  labelPageRegions();
   $('empty-title').textContent = t.emptyTitle;
   $('empty-desc').textContent = t.emptyDesc;
   $('empty-hint').textContent = t.emptyHint;
+  if (!$('empty').classList.contains('hidden')) showEmpty();
   $('btn-empty-open').textContent = t.openLocalPdf;
   $('lib-menu-head').textContent = t.recentPdfs;
   $('btn-pick').textContent = t.openLocalPdf;
@@ -824,6 +827,7 @@ function applyI18n() {
   $('offset-save').textContent = t.apply;
   $('page-input').setAttribute('aria-label', t.pageInputLabel);
   $('btn-page-offset').title = t.setOffsetTitle;
+  $('offset-input').setAttribute('aria-label', S.lang === 'zh' ? '书本页码' : 'Book page number');
   $('btn-zoom-out').title = t.zoomOutTitle;
   $('btn-zoom-out').setAttribute('aria-label', t.zoomOutTitle);
   $('btn-zoom-mode').title = t.zoomModeTitle;
@@ -855,9 +859,9 @@ function applyI18n() {
     sw.setAttribute('aria-label', lbl);
   }
   $('find-input').placeholder = t.findPlaceholder;
-  $('find-prev').title = t.findPrev;
+  $('find-prev').title = t.findPrev + ' (Shift+Enter)';
   $('find-prev').setAttribute('aria-label', t.findPrev);
-  $('find-next').title = t.findNext;
+  $('find-next').title = t.findNext + ' (Enter)';
   $('find-next').setAttribute('aria-label', t.findNext);
   $('find-close').title = t.closeEsc;
   $('find-close').setAttribute('aria-label', t.closeEsc);
@@ -868,7 +872,7 @@ function applyI18n() {
   $('mi-initialize').textContent = S.lang === 'zh' ? 'PDF 初始化' : 'Initialize PDF';
   if ($('mi-rotate')) $('mi-rotate').textContent = S.lang === 'zh' ? '旋转 90°' : 'Rotate 90°';
   if ($('btn-page-note')) {
-    const nLabel = S.lang === 'zh' ? '笔记写作 (N)' : 'Write Notes (N)';
+    const nLabel = S.lang === 'zh' ? '分栏写笔记 (N)' : 'Write Notes (N)';
     $('btn-page-note').title = nLabel;
     $('btn-page-note').setAttribute('aria-label', nLabel);
   }
@@ -876,6 +880,8 @@ function applyI18n() {
     const dLabel = S.lang === 'zh' ? '目录与批注' : 'Contents & Annotations';
     $('btn-drawer').title = dLabel;
     $('btn-drawer').setAttribute('aria-label', dLabel);
+    $('drawer').setAttribute('aria-label', dLabel);
+    $('drawer-tabs').setAttribute('aria-label', dLabel);
   }
   if ($('btn-knowledge')) {
     const kLabel = S.lang === 'zh' ? '知识导图 (K)' : 'Knowledge Map (K)';
@@ -912,7 +918,8 @@ function applyI18n() {
 
 function post(path, payload = {}, options = {}) {
   const init = { method: 'POST', body: JSON.stringify(payload) };
-  if (options.keepalive && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.keepalive = true;
+  // The boolean can cross the embedded bridge. Delivery on close still depends on the host.
+  if (options.keepalive) init.keepalive = true;
   // Only browser fetch and the standalone preload accept AbortSignal.
   // Embedded hosts may serialize it to {}; callers still reject stale results.
   if (options.signal && (window.__PDF_READER_STANDALONE__ || !window.sidecar?.fetch)) init.signal = options.signal;
@@ -948,18 +955,42 @@ async function apiBytes(path, payload, options) {
 // theme (host pushes CSS variables onto :root)
 // ---------------------------------------------------------------------------
 
+let lastBackground;
 function syncTheme() {
-  const probe = el('span');
-  probe.style.cssText = 'position:absolute;visibility:hidden;color:var(--background, #ffffff)';
-  document.documentElement.appendChild(probe);
-  const c = getComputedStyle(probe).color;
-  probe.remove();
-  const nums = (c.match(/[\d.]+/g) || []).map(Number);
-  if (nums.length >= 3) {
-    const scale = c.startsWith('color(') ? 1 : 255;
-    const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
-    document.documentElement.dataset.theme = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45 ? 'dark' : 'light';
-  }
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
+  const host = style.getPropertyValue('--background').trim();
+  const fallback = style.backgroundColor;
+  const key = [host, fallback, style.color, style.colorScheme].join('|');
+  if (key === lastBackground) return;
+  lastBackground = key;
+  // Let the browser convert the host's CSS color (including P3 and OKLCH)
+  // into a single sRGB pixel. Pen changes also mutate :root's inline style.
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 1;
+  try {
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
+    if (!ctx) return;
+    // A transparent host root can still provide a background token. Resolve
+    // it in the root's color context, including currentColor and light-dark().
+    const colors = [fallback];
+    if (host) {
+      canvas.hidden = true;
+      canvas.style.backgroundColor = 'var(--background)';
+      root.append(canvas);
+      colors.unshift(getComputedStyle(canvas).backgroundColor);
+    }
+    ctx.fillStyle = 'transparent'; // Canvas ignores unsupported assignments.
+    for (const color of colors) {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+      if (!alpha) continue;
+      root.dataset.theme = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45 * 255 ? 'dark' : 'light';
+      break;
+    }
+  } catch {} // Keep the preloaded theme when a host blocks pixel readback.
+  finally { canvas.remove(); }
 }
 syncTheme();
 new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
@@ -1049,7 +1080,9 @@ function updateNavHistoryUI() {
   bBack.disabled = !S.pdf || !S.backStack.length;
   bFwd.disabled = !S.pdf || !S.forwardStack.length;
   bBack.title = T().backTitle(lastBack?.page || 0);
+  bBack.setAttribute('aria-label', bBack.title);
   bFwd.title = T().fwdTitle(lastFwd?.page || 0);
+  bFwd.setAttribute('aria-label', bFwd.title);
   const menuBack = $('mi-jump-back');
   const menuFwd = $('mi-jump-forward');
   menuBack.hidden = bBack.disabled;
@@ -1106,8 +1139,31 @@ function visiblePages() {
   }
 }
 
+// PDF.js creates the page views before pagesinit and retains their divs on
+// rotation, even in single-page mode. Only revisit them on a language change.
+const fallbackPageNames = new WeakMap();
+function labelPageRegions() {
+  const { pageLabel } = T();
+  for (let n = 1; n <= pdfViewer.pagesCount; n++) {
+    const div = pageView(n)?.div;
+    if (!div || div.getAttribute('role') !== 'region') continue;
+    const label = div.getAttribute('aria-label');
+    const ours = label && label === fallbackPageNames.get(div);
+    if (div.getAttribute('aria-labelledby')?.trim() || div.title.trim()) {
+      if (ours) div.removeAttribute('aria-label');
+      fallbackPageNames.delete(div);
+      continue;
+    }
+    if (label?.trim() && !ours) continue;
+    const name = pageLabel(n);
+    div.setAttribute('aria-label', name);
+    fallbackPageNames.set(div, name);
+  }
+}
+
 let restoringSavedPage = false;
 eventBus.on('pagesinit', () => {
+  labelPageRegions();
   // An automatic restore must not look like a new page interaction.
   restoringSavedPage = S.resumeOnly;
   try {
@@ -1191,14 +1247,47 @@ function flushLastPage() {
   pendingLastPage = null;
   if (!snapshot) return;
   const key = editionKey(snapshot.doc, snapshot.fp);
-  // Do not make the next document wait for a save. Serialize writes to the
-  // same edition so an older page cannot overwrite a newer one in this pane.
-  const previous = lastPageWrites.get(key)?.promise ?? Promise.resolve();
-  const promise = previous.then(() => api('/api/doc/meta', snapshot)).catch(() => {}).finally(() => {
-    if (lastPageWrites.get(key)?.promise === promise) lastPageWrites.delete(key);
-  });
-  lastPageWrites.set(key, { page: snapshot.last_page, intent: snapshot.last_page_intent, promise });
+  const previous = lastPageWrites.get(key);
+  const write = { page: snapshot.last_page, intent: snapshot.last_page_intent };
+  lastPageWrites.set(key, write);
+  function forget() {
+    if (lastPageWrites.get(key) === write) lastPageWrites.delete(key);
+  }
+  function retain() {
+    if (lastPageWrites.get(key) !== write) return;
+    // A lost response may follow a commit. Keep a short-lived, edition-bound
+    // resume hint instead of replaying a write on a possibly older gateway.
+    write.expiry = setTimeout(forget, 5 * 60_000);
+    console.warn('[pdf-reader] Reading position save not confirmed. Keeping a temporary resume point in this tab.');
+  }
+  function send() {
+    if (lastPageWrites.get(key) !== write) return;
+    write.queued = null;
+    write.promise = api('/api/doc/meta', snapshot, { keepalive: true }).then(({ ok, doc }) => {
+      if (ok && doc?.id === snapshot.doc && doc.fp === snapshot.fp) forget();
+      else retain();
+    }, retain);
+    return write.promise;
+  }
+  // Normally wait for the previous save of this edition, retaining only
+  // the latest unsent turn. Switching books never waits for a save.
+  if (previous) {
+    clearTimeout(previous.expiry);
+    write.queued = send;
+    write.promise = previous.promise.then(() => write.queued?.());
+  } else send();
 }
+
+function flushPositionsOnHide() {
+  flushLastPage();
+  // Start queued requests before this page can be frozen. The gateway
+  // compares the original turn stamps if requests arrive out of order.
+  for (const write of lastPageWrites.values()) write.queued?.();
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') flushPositionsOnHide();
+});
+window.addEventListener('pagehide', flushPositionsOnHide);
 
 function updatePageUI() {
   const input = $('page-input');
@@ -1273,11 +1362,20 @@ function syncResponsiveLayout() {
   const sw = stage.clientWidth;
   stage.classList.toggle('wide', sw >= 680);
   stage.classList.toggle('split-vertical', sw < 640);
-  const aw = appEl?.clientWidth || sw;
-  appEl?.classList.toggle('compact', aw < 620);
-  appEl?.classList.toggle('menu-history', aw < 480);
-  appEl?.classList.toggle('ultra-compact', aw < 400);
+  const aw = appEl.clientWidth || sw;
+  appEl.classList.toggle('wide-bar', aw >= 900);
+  appEl.classList.toggle('micro', aw < 360);
+  appEl.classList.toggle('compact', aw < 620);
+  appEl.classList.toggle('menu-history', aw < 480);
+  appEl.classList.toggle('ultra-compact', aw < 400);
+  syncSidebarChat();
   const vw = viewerShell.clientWidth;
+  // Let PDF.js reserve its own fit-width gutter. The page and every
+  // annotation layer continue to share a single, borderless viewport.
+  if (pdfViewer.removePageBorders !== (vw < 760)) {
+    pdfViewer.removePageBorders = vw < 760;
+    $('viewer').classList.toggle('removePageBorders', pdfViewer.removePageBorders);
+  }
   viewerShell.classList.toggle('compact', vw < 620);
   viewerShell.classList.toggle('ultra-compact', vw < 400);
 }
@@ -1286,18 +1384,71 @@ const layoutResizeObserver = new ResizeObserver(() => {
   hideSelToolbar();
   hideLinkPeek();
   if (areaDraft && !pendingAreaCrop) cancelAreaDraft();
-  if (!S.pdf || (S.zoomMode !== 'page-width' && S.zoomMode !== 'page-fit')) return;
+  const { pdf, zoomMode } = S;
+  if (!pdf || (zoomMode !== 'page-width' && zoomMode !== 'page-fit')) return;
   cancelAnimationFrame(resizeRaf);
   resizeRaf = requestAnimationFrame(() => {
-    pdfViewer.currentScaleValue = S.zoomMode;
+    if (pdfViewer.pdfDocument !== pdf || !pdfViewer.pagesCount || S.zoomMode !== zoomMode) return;
+    // A page turn can precede PDF.js's scroll frame. Refresh the visible
+    // position before fitting so the zoom anchors to the new reading location.
+    pdfViewer.update();
+    pdfViewer.currentScaleValue = zoomMode;
   });
 });
 layoutResizeObserver.observe(stage);
 layoutResizeObserver.observe(viewerShell);
 
+// A docked panel can leave much less room than the window width suggests.
+// Use the existing collapse action so drafts, attached text and active turns
+// retain the same lifetime as when the reader collapses chat manually.
+const MIN_SPLIT_VIEWER_HEIGHT = 220;
+function crampedSidebar() {
+  if (stage.classList.contains('notes-split-open') && stage.classList.contains('split-vertical')) {
+    return viewerShell.clientHeight < MIN_SPLIT_VIEWER_HEIGHT;
+  }
+  return (drawerOpen() || stage.classList.contains('notes-split-open')) && viewerShell.clientWidth < 320;
+}
+
+function syncSidebarChat() {
+  const chat = $('reader-chat');
+  const resume = stage.classList.contains('notes-yield');
+  const focus = document.activeElement;
+  const stacked = stage.classList.contains('split-vertical');
+  const keepChat = !chat.hidden && stage.classList.contains('notes-split-open')
+    && (resume || (stacked && chat.contains(focus)));
+  // Stacked notes take at least half the available height. Skip restoring
+  // them if even the largest possible split viewer would still be cramped.
+  if (resume && keepChat && stacked
+      && Math.ceil(viewerShell.clientHeight / 2) < MIN_SPLIT_VIEWER_HEIGHT) return;
+  if (resume) stage.classList.remove('notes-yield');
+  const tight = crampedSidebar();
+  if (keepChat && tight) {
+    stage.classList.add('notes-yield');
+    stage.classList.remove('tight-sidebar');
+    return;
+  }
+  stage.classList.toggle('tight-sidebar', tight);
+  if (!tight || chat.hidden) return;
+  $('reader-chat-collapse').click();
+  if (!chat.contains(focus)) focus?.focus({ preventScroll: true });
+}
+
+// Make room before chat measures its anchor. Waiting for a mutation callback
+// would give its first layout the width of the strip beside the drawer.
+function arrangeChatSidebar(open) {
+  if (open && crampedSidebar()) {
+    if (drawerOpen()) return closeDrawer();
+    stage.classList.add('notes-yield');
+    stage.classList.remove('tight-sidebar');
+  } else if (!open) {
+    stage.classList.remove('notes-yield');
+  }
+}
+
 // ---- Fixed 38px top bar (opt-in Auto-hide when S.autoHideBar === true) ----
 
 const topbar = $('topbar');
+topbar.addEventListener('focusin', showBar);
 
 function barLocked() {
   return !S.autoHideBar || !S.pdf
@@ -1601,6 +1752,7 @@ $('btn-reopen-range').addEventListener('click', () => {
 });
 
 function showEmpty() {
+  appEl.classList.toggle('is-empty', !S.doc && !pendingOpen);
   const list = $('empty-recent');
   list.replaceChildren();
   const recent = S.library.filter((d) => !d.missing).slice(0, 6);
@@ -1829,6 +1981,7 @@ async function requestDocument(resolveDoc, { page = 0, loading = '', requestedAt
   const cancelled = new Promise(resolve => { cancel = () => resolve(null); });
   const resumePages = new Map(lastPageWrites);
   const attempt = pendingOpen = { cancelled, cancel, resumePages, load: null, closePassword: null };
+  appEl.classList.remove('is-empty');
   openGeneration++;
   disposeOpen(previous);
   closeFloating();
@@ -1843,13 +1996,13 @@ async function requestDocument(resolveDoc, { page = 0, loading = '', requestedAt
     if (pendingOpen !== attempt) return false;
     globalThis.__pdfReaderReport?.('error', `open PDF: ${err?.message || err}`, err?.stack);
     if (!/destroyed|cancel/i.test(String(err?.message))) toast(err?.message || String(err));
-    if (!S.pdf) showEmpty();
     return false;
   } finally {
     disposeOpen(attempt);
     if (pendingOpen === attempt) {
       pendingOpen = null;
       hideLoading();
+      if (!S.doc) showEmpty();
     }
   }
 }
@@ -2022,8 +2175,15 @@ function pickAndOpen() {
   return requestDocument(async () => (await api('/api/pick')).doc);
 }
 
-async function loadLibrary() {
+let libraryRequest = 0;
+let appliedLibraryRequest = 0;
+
+async function loadLibrary(current) {
+  const request = ++libraryRequest;
   const r = await api('/api/library');
+  // A dismissed or failed menu refresh must not supersede a valid boot or document load.
+  if (request < appliedLibraryRequest || (current && !current())) return;
+  appliedLibraryRequest = request;
   S.library = r.docs || [];
   S.typora = Boolean(r.typora);
   if (r.version) S.version = String(r.version).replace(/^v/i, '');
@@ -2082,14 +2242,8 @@ let offsetEditor = null;
 let offsetWrite = 0;
 let offsetRevision = 0;
 
-function openOffsetPopover() {
-  if (!S.doc || !S.pdf) return;
-  const pop = $('offset-popover');
-  if (!pop.classList.contains('hidden')) {
-    pop.classList.add('hidden');
-    return;
-  }
-  closeFloating();
+function prepareOffset() {
+  if (!S.doc || !S.pdf) return false;
   const phys = S.page || 1;
   offsetEditor = { pdf: S.pdf, page: phys };
   const curOffset = Number(S.doc.pdf_offset) || 0;
@@ -2097,14 +2251,7 @@ function openOffsetPopover() {
   $('offset-prefix').textContent = `${T().offsetPrefix(phys)} `;
   $('offset-input').value = String(curOffset === 0 ? 1 : suggestedBook);
   $('offset-hint').textContent = curOffset === 0 ? T().offsetHintZero : T().offsetHintVal(curOffset);
-  const btn = $('btn-page-offset').getBoundingClientRect();
-  const host = (appEl || viewerShell).getBoundingClientRect();
-  pop.classList.remove('hidden');
-  const w = pop.offsetWidth;
-  pop.style.left = `${clamp((btn.left + btn.right) / 2 - host.left - w / 2, 6, Math.max(6, host.width - w - 6))}px`;
-  pop.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
-  $('offset-input').focus();
-  $('offset-input').select();
+  return true;
 }
 
 function mergeDocMetadata(doc, revision) {
@@ -2126,7 +2273,7 @@ async function savePageOffset(off) {
     const appliedOffset = Number(r.doc.pdf_offset) || 0;
     offsetRevision++;
     S.doc = { ...S.doc, pdf_offset: appliedOffset };
-    if (editor === offsetEditor) $('offset-popover').classList.add('hidden');
+    if (editor === offsetEditor && !$('offset-popover').classList.contains('hidden')) menus.close(true);
     updatePageUI();
     if (drawerOpen()) renderDrawer();
     window.__pdfReaderM1?.onDocMetaChanged?.();
@@ -2137,7 +2284,6 @@ async function savePageOffset(off) {
   }
 }
 
-$('btn-page-offset').addEventListener('click', openOffsetPopover);
 $('offset-save').addEventListener('click', () => {
   const bookNum = parseInt($('offset-input').value, 10);
   if (!Number.isFinite(bookNum) || offsetEditor?.pdf !== S.pdf) return;
@@ -2148,9 +2294,6 @@ $('offset-input').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
     $('offset-save').click();
-  } else if (e.key === 'Escape') {
-    e.preventDefault();
-    $('offset-popover').classList.add('hidden');
   }
 });
 
@@ -2242,7 +2385,12 @@ function afterItemsChanged() {
   window.__pdfReaderM1?.onItemsChanged?.(S.items);
 }
 
+function updateExportButton() {
+  $('btn-export').classList.toggle('is-empty-notes', !S.items.length && !S.markdownPending);
+}
+
 function updateCounts() {
+  updateExportButton();
   const total = S.items.length + (S.showNativeAnnots ? S.nativeAnnots.length : 0);
   const hasQa = S.items.some((x) => x.kind === 'qa');
   const hasNative = S.showNativeAnnots && S.nativeAnnots.length > 0;
@@ -2257,9 +2405,6 @@ function updateCounts() {
   $('fchip-qa').classList.toggle('hidden', !hasQa && S.filter !== 'qa');
   $('fchip-native').classList.toggle('hidden', !hasNative && S.filter !== 'native');
   $('tab-notes-count').textContent = total ? String(total) : '';
-  const badge = $('badge-count');
-  badge.textContent = String(total);
-  badge.classList.toggle('hidden', total === 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -2684,6 +2829,7 @@ function reportMirrorStatus(result) {
   if (typeof revision !== 'number') {
     if (result.markdown_pending) {
       S.markdownPending = true;
+      updateExportButton();
       mirrorEpoch++;
     }
     return;
@@ -2695,6 +2841,7 @@ function reportMirrorStatus(result) {
   if (revision === S.markdownRevision && result.markdown_pending === S.markdownPending) return;
   S.markdownRevision = revision;
   S.markdownPending = result.markdown_pending;
+  updateExportButton();
   if (S.markdownPending) {
     toast(S.lang === 'zh' ? '批注已保存。请在笔记面板中检查并合并 Markdown。'
       : 'Annotation saved. Review the Markdown merge in Notes.');
@@ -3631,6 +3778,12 @@ function openPageNote() {
   if (!window.__pdfReaderM1?.openNotesSplit) return;
   closeFloating();
   showBar();
+  if (stage.classList.contains('notes-yield')) {
+    $('reader-chat-collapse').click();
+    stage.classList.remove('notes-yield');
+    $('notes-split').querySelector('.ns-tab.active').focus({ preventScroll: true });
+    return;
+  }
   if (window.__pdfReaderM1.isNotesSplitOpen?.()) {
     window.__pdfReaderM1.closeNotesSplit();
     return;
@@ -3648,8 +3801,7 @@ function libraryButton(d) {
   const c = d.counts || {};
   const n = (c.highlights || 0) + (c.areas || 0) + (c.notes || 0) + (c.questions || 0);
   const meta = [
-    d.pages ? (S.lang === 'zh' ? `${d.pages} 页` : `${d.pages} pp`) : '',
-    d.last_page > 1 ? (S.lang === 'zh' ? `第 ${d.last_page} 页` : `p. ${d.last_page}`) : '',
+    d.pages ? (S.lang === 'zh' ? `第 ${d.last_page || 1}/${d.pages} 页` : `p. ${d.last_page || 1}/${d.pages}`) : '',
     n ? `${n} ${T().notes}` : '',
     d.missing ? T().fileMoved : relTime(d.opened_at),
   ].filter(Boolean).join(' · ');
@@ -3662,46 +3814,26 @@ function libraryButton(d) {
   return b;
 }
 
-async function toggleLibraryMenu() {
-  const menu = $('library-menu');
-  if (!menu.classList.contains('hidden')) return closeFloating();
-  closeFloating();
-  try {
-    await loadLibrary();
-  } catch {}
-  const list = $('library-list');
-  list.replaceChildren();
-  if (!S.library.length) list.append(el('div', 'menu-empty', T().noRecent));
-  for (const d of S.library.slice(0, 50)) list.append(libraryButton(d));
-  menu.classList.remove('hidden');
-  const btn = $('btn-library').getBoundingClientRect();
-  const host = (appEl || viewerShell).getBoundingClientRect();
-  menu.style.left = `${clamp(btn.left - host.left, 6, Math.max(6, host.width - menu.offsetWidth - 6))}px`;
-  menu.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
-}
+const menus = window.__pdfReaderM1.createReaderMenus({
+  beforeOpen: closePageOverlays,
+  prepareOffset,
+  library: () => S.library,
+  libraryButton,
+  noRecent: () => T().noRecent,
+  refreshLibrary: loadLibrary,
+});
 
-function toggleMoreMenu() {
-  const menu = $('more-menu');
-  if (!menu.classList.contains('hidden')) return closeFloating();
-  closeFloating();
-  menu.classList.remove('hidden');
-  const btn = $('btn-more').getBoundingClientRect();
-  const host = (appEl || viewerShell).getBoundingClientRect();
-  menu.style.left = `${clamp(btn.right - host.left - menu.offsetWidth, 6, Math.max(6, host.width - menu.offsetWidth - 6))}px`;
-  menu.style.top = `${Math.max(42, btn.bottom - host.top + 4)}px`;
-}
-
-function closeFloating() {
+function closePageOverlays() {
   hideSelToolbar();
   closePopover(true);
   hideLinkPeek();
-  $('library-menu').classList.add('hidden');
-  $('more-menu').classList.add('hidden');
-  $('offset-popover').classList.add('hidden');
 }
 
-$('btn-library').addEventListener('click', toggleLibraryMenu);
-$('btn-more').addEventListener('click', toggleMoreMenu);
+function closeFloating() {
+  closePageOverlays();
+  menus.close();
+}
+
 const readerSettings = $('reader-settings');
 
 function syncReaderSettings() {
@@ -3723,10 +3855,13 @@ $('btn-settings').addEventListener('click', () => {
   window.__pdfReaderM1?.cancelKnowledgeOpen?.();
   // Do not commit/close annotation editors or discard an unsaved area draft
   // when opening a settings sheet. Existing task and note controllers stay on.
-  for (const id of ['library-menu', 'more-menu', 'offset-popover']) $(id).classList.add('hidden');
+  menus.close();
   showBar();
   hideLinkPeek();
   syncReaderSettings();
+  // Some browsers don't focus buttons on pointer activation. Give the
+  // native dialog a consistent return target before it takes focus.
+  $('btn-settings').focus({ preventScroll: true });
   readerSettings.showModal();
   $('settings-title').focus({ preventScroll: true });
 });
@@ -3747,6 +3882,9 @@ readerSettings.querySelector('form').addEventListener('submit', async event => {
 });
 
 readerSettings.addEventListener('close', () => {
+  // Native focus restoration is synchronous, but this event arrives later.
+  const active = document.activeElement;
+  if (active && active !== document.body && !readerSettings.contains(active)) return;
   if (!document.querySelector('dialog:modal')) $('btn-settings').focus({ preventScroll: true });
 });
 
@@ -3828,13 +3966,13 @@ $('btn-open-notes-root').addEventListener('click', () => {
 $('more-menu').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (!act) return;
-  closeFloating();
   if (act === 'jump-back' || act === 'jump-forward') {
-    $('btn-more').focus();
+    menus.close(true);
     if (act === 'jump-back') navBack();
     else navForward();
     return;
   }
+  closeFloating();
   if (act === 'initialize') {
     if (S.knowledgeEnabled) return window.__pdfReaderM1.openKnowledge(true);
     return;
@@ -3859,9 +3997,6 @@ $('more-menu').addEventListener('click', async (e) => {
 document.addEventListener('pointerdown', (e) => {
   const t = e.target;
   if (t.closest?.('#reader-settings, #btn-settings')) return;
-  if (!t.closest?.('#library-menu, #btn-library')) $('library-menu').classList.add('hidden');
-  if (!t.closest?.('#more-menu, #btn-more')) $('more-menu').classList.add('hidden');
-  if (!t.closest?.('#offset-popover, #btn-page-offset')) $('offset-popover').classList.add('hidden');
   if (!t.closest?.('#hl-popover') && !$('hl-popover').classList.contains('hidden') && !t.closest?.('.pdfViewer')) closePopover(true);
   if (!t.closest?.('#sel-toolbar') && t.closest?.('.pdfViewer')) hideSelToolbar();
   if ((areaDraft || pendingAreaCrop) && !t.closest?.('#area-toolbar')) cancelAreaDraft();
@@ -3995,8 +4130,20 @@ document.addEventListener('selectionchange', () => {
 // drawer: Contents (TOC) & Notes (highlights, areas, page notes, legacy Q&A, native PDF)
 // ---------------------------------------------------------------------------
 
+let drawerOpenedByKeyboard = false;
+
 function drawerOpen() {
   return !$('drawer').classList.contains('hidden');
+}
+
+function setDrawerOpen(open) {
+  if (drawerOpen() === open) return;
+  $('drawer').classList.toggle('hidden', !open);
+  $('btn-drawer').classList.toggle('active', open);
+  $('btn-drawer').setAttribute('aria-expanded', String(open));
+  window.__pdfReaderM1?.relayoutSidebars?.();
+  // Closing and reopening within one frame can leave ResizeObserver with the same width.
+  syncSidebarChat();
 }
 
 function openDrawer(tab = S.drawerTab, focusId = null) {
@@ -4006,20 +4153,57 @@ function openDrawer(tab = S.drawerTab, focusId = null) {
     window.__pdfReaderM1.closeKnowledge();
   }
   S.drawerTab = tab;
-  $('drawer').classList.remove('hidden');
-  $('btn-drawer').classList.add('active');
-  window.__pdfReaderM1?.relayoutSidebars?.();
+  setDrawerOpen(true);
   renderDrawer(focusId);
 }
 
 function closeDrawer() {
-  $('drawer').classList.add('hidden');
-  $('btn-drawer').classList.remove('active');
-  window.__pdfReaderM1?.relayoutSidebars?.();
+  drawerOpenedByKeyboard = false;
+  setDrawerOpen(false);
 }
 
-$('btn-drawer').addEventListener('click', () => (drawerOpen() ? closeDrawer() : openDrawer()));
-$('drawer-close').addEventListener('click', closeDrawer);
+$('btn-drawer').addEventListener('click', event => {
+  if (drawerOpen()) return dismissDrawer(event);
+  drawerOpenedByKeyboard = event.detail === 0;
+  openDrawer();
+  if (drawerOpenedByKeyboard) $('drawer').querySelector('.tab.active')?.focus({ preventScroll: true });
+});
+function dismissDrawer(event) {
+  const target = drawerOpenedByKeyboard && !event?.detail ? $('btn-drawer') : container;
+  closeDrawer();
+  target.focus({ preventScroll: true });
+}
+$('drawer-close').addEventListener('click', dismissDrawer);
+
+// Changing the editor scope can require a save. Leave activation to the
+// button's native Enter/Space click there, unlike the immediate drawer tabs.
+function bindPanelTabs(list, automatic) {
+  const tabs = [...list.querySelectorAll('[role=tab]')];
+  list.addEventListener('keydown', e => {
+    if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+    const index = tabs.indexOf(e.target);
+    if (index < 0) return;
+    let next;
+    if (e.key === 'Home') next = tabs[0];
+    else if (e.key === 'End') next = tabs.at(-1);
+    else if (e.key === 'ArrowLeft') next = tabs.at(index - 1);
+    else if (e.key === 'ArrowRight') next = tabs[(index + 1) % tabs.length];
+    else return;
+    e.preventDefault();
+    if (next === e.target) return;
+    e.target.tabIndex = -1;
+    next.tabIndex = 0;
+    next.focus({ preventScroll: true });
+    if (automatic) next.click();
+  });
+  list.addEventListener('focusout', e => {
+    if (list.contains(e.relatedTarget)) return;
+    for (const tab of tabs) tab.tabIndex = tab.getAttribute('aria-selected') === 'true' ? 0 : -1;
+  });
+}
+bindPanelTabs($('drawer-tabs'), true);
+bindPanelTabs($('ns-tabs'), false);
+
 for (const t of document.querySelectorAll('#drawer .tab')) {
   t.addEventListener('click', () => openDrawer(t.dataset.tab));
 }
@@ -4353,10 +4537,10 @@ function renderToc(body) {
       b.type = 'button';
       b.dataset.first = first;
       b.dataset.last = last;
-      b.addEventListener('click', () => {
+      b.addEventListener('click', event => {
         if (pdf !== S.pdf) return;
         goToPage(first, { recordHistory: true });
-        if ((stage.clientWidth || 0) < 440) closeDrawer();
+        if (stage.clientWidth < 440) dismissDrawer(event);
       });
       body.append(b);
     }
@@ -4368,11 +4552,11 @@ function renderToc(body) {
       b.type = 'button';
       b.style.paddingLeft = `${6 + level * 14}px`;
       b.title = item.title || '';
-      b.addEventListener('click', () => {
+      b.addEventListener('click', event => {
         if (item.dest) linkService.goToDestination(item.dest);
         else if (item.url) window.open(item.url, '_blank', 'noreferrer');
         // Keep docked drawer open except on ultra-narrow panes
-        if ((stage.clientWidth || 0) < 440) closeDrawer();
+        if (stage.clientWidth < 440) dismissDrawer(event);
       });
       body.append(b);
       if (item.items?.length && level < 4) walk(item.items, level + 1);
@@ -4383,10 +4567,16 @@ function renderToc(body) {
 
 function renderDrawer(focusId = null) {
   if (!drawerOpen()) return;
-  for (const t of document.querySelectorAll('#drawer .tab')) t.classList.toggle('active', t.dataset.tab === S.drawerTab);
+  for (const t of document.querySelectorAll('#drawer .tab')) {
+    const selected = t.dataset.tab === S.drawerTab;
+    t.classList.toggle('active', selected);
+    t.setAttribute('aria-selected', String(selected));
+    t.tabIndex = selected ? 0 : -1;
+  }
   $('notes-filter').classList.toggle('hidden', S.drawerTab !== 'notes');
   for (const c of document.querySelectorAll('#notes-filter .fchip[data-filter]')) c.classList.toggle('active', c.dataset.filter === S.filter);
   const body = $('drawer-body');
+  body.setAttribute('aria-labelledby', `tab-${S.drawerTab}`);
   const keepScroll = body.scrollTop;
   if (body.contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA') return;
   body.replaceChildren();
@@ -4517,20 +4707,22 @@ pageInput.addEventListener('keydown', (e) => {
 });
 pageInput.addEventListener('blur', () => updatePageUI());
 
-function openFind() {
+let findReturnFocus = container;
+function openFind(returnFocus = container) {
   if (!S.pdf) return;
+  findReturnFocus = returnFocus;
   showBar();
   $('findbar').classList.remove('hidden');
   const i = $('find-input');
-  i.focus();
+  i.focus({ preventScroll: true });
   i.select();
 }
 
-function closeFind() {
+function closeFind(target = findReturnFocus) {
   $('findbar').classList.add('hidden');
   $('find-count').textContent = '';
   eventBus.dispatch('findbarclose', { source: window });
-  container.focus({ preventScroll: true });
+  target.focus({ preventScroll: true });
 }
 
 let findStartPos = null;
@@ -4559,7 +4751,10 @@ function showFindCount(mc) {
   $('find-count').textContent = mc.total ? `${mc.current || 0}/${mc.total}` : '';
 }
 
-$('btn-find').addEventListener('click', () => ($('findbar').classList.contains('hidden') ? openFind() : closeFind()));
+$('btn-find').addEventListener('click', event => {
+  if ($('findbar').classList.contains('hidden')) openFind(event.currentTarget);
+  else closeFind();
+});
 $('find-input').addEventListener('input', debounce(() => dispatchFind(''), 220));
 $('find-input').addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229) return;
@@ -4568,12 +4763,13 @@ $('find-input').addEventListener('keydown', (e) => {
     dispatchFind('again', e.shiftKey);
   } else if (e.key === 'Escape') {
     e.preventDefault();
+    e.stopPropagation();
     closeFind();
   }
 });
 $('find-prev').addEventListener('click', () => dispatchFind('again', true));
 $('find-next').addEventListener('click', () => dispatchFind('again', false));
-$('find-close').addEventListener('click', closeFind);
+$('find-close').addEventListener('click', event => closeFind(event.detail ? container : findReturnFocus));
 eventBus.on('updatefindmatchescount', ({ matchesCount }) => showFindCount(matchesCount));
 eventBus.on('updatefindcontrolstate', ({ state, matchesCount }) => {
   if (state === pdfjsViewer.FindState.NOT_FOUND) {
@@ -4720,10 +4916,7 @@ function closeTopmost() {
     cancelAreaDraft();
     return true;
   }
-  if (!$('offset-popover').classList.contains('hidden')) {
-    $('offset-popover').classList.add('hidden');
-    return true;
-  }
+  if (menus.close(true)) return true;
   if (!$('hl-popover').classList.contains('hidden')) {
     closePopover(true);
     return true;
@@ -4733,12 +4926,12 @@ function closeTopmost() {
     window.getSelection()?.removeAllRanges();
     return true;
   }
-  if (!$('library-menu').classList.contains('hidden') || !$('more-menu').classList.contains('hidden')) {
-    closeFloating();
-    return true;
-  }
   if (!$('findbar').classList.contains('hidden')) {
     closeFind();
+    return true;
+  }
+  if (stage.classList.contains('notes-yield')) {
+    $('reader-chat-collapse').click();
     return true;
   }
   if (window.__pdfReaderM1?.isNotesSplitOpen?.()) {
@@ -4750,7 +4943,7 @@ function closeTopmost() {
     return true;
   }
   if (drawerOpen() && !stage.classList.contains('wide')) {
-    closeDrawer();
+    dismissDrawer();
     return true;
   }
   if (S.areaMode) {
@@ -4764,7 +4957,7 @@ function closeTopmost() {
     return true;
   }
   if (drawerOpen()) {
-    closeDrawer();
+    dismissDrawer();
     return true;
   }
   return false;
@@ -4782,6 +4975,9 @@ window.addEventListener('keydown', (e) => {
   const openModals = [...document.querySelectorAll('dialog[open]')].filter((d) => d.matches(':modal'));
   const otherModal = openModals.some((d) => d.id !== 'knowledge-map');
   const inKnowledge = Boolean(e.target?.closest?.('#knowledge-map, #kg-resizer'));
+  // Menu key events reach this capture listener before the local handlers.
+  if (((!mod && !e.altKey) || e.key === 'Escape') && e.target?.closest?.('#library-menu, #more-menu')) return;
+  if (e.key === 'Escape' && e.target?.closest?.('#offset-popover')) return;
   if (e.key === 'Escape' && !otherModal) {
     if (inKnowledge && e.target?.tagName === 'SELECT' && CSS.supports('selector(:open)') && e.target.matches(':open')) return;
     if (window.__pdfReaderM1?.cancelKnowledgeInteraction?.()) {
@@ -4854,6 +5050,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (inField || mod || e.altKey || e.shiftKey || !S.pdf) return;
+  // Window capture runs before the tabs' and separator's own key handlers.
+  if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+      && e.target.closest?.('#drawer-tabs, #ns-tabs, #split-resizer')) return;
   if (e.key === 'ArrowLeft') {
     stop();
     pdfViewer.previousPage();
@@ -5117,6 +5316,7 @@ async function poll() {
       if (!r.markdown_revision && !S.markdownRevision && r.draftSig !== undefined
           && r.draftSig !== window.__pdfReaderM1?.state?.draftSig) {
         S.markdownPending = r.draftSig !== '0:0';
+        updateExportButton();
       }
       reportMirrorStatus(r);
     }
@@ -5159,7 +5359,7 @@ async function boot() {
     get knowledgeEnabled() { return S.knowledgeEnabled; },
     get settingsOpen() { return readerSettings.open; },
     get items() { return S.items; },
-    set markdownPending(value) { S.markdownPending = value; mirrorEpoch++; },
+    set markdownPending(value) { S.markdownPending = value; updateExportButton(); mirrorEpoch++; },
     get markdownPending() { return S.markdownPending; },
     get itemsReady() { return S.itemsReady; },
     get pageCount() { return S.pages; },
@@ -5170,7 +5370,10 @@ async function boot() {
       if (S.pdf !== pdf) throw new Error('Document changed');
       return content.items.map(it => (it.str || '') + (it.hasEOL ? '\n' : '')).join('');
     },
+    arrangeChatSidebar,
     chatSelectionRect(page, rects) {
+      // The collapsed launcher has its own gutter beside a cramped sidebar.
+      if (stage.classList.contains('tight-sidebar') && !$('reader-chat-open').hidden) return null;
       const div = pageView(page)?.div;
       if (!div?.isConnected || !rects?.length) return null;
       const p = div.getBoundingClientRect();

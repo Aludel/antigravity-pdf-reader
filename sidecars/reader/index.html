@@ -10,110 +10,120 @@
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <div id="app" class="app">
-    <!-- ===== full-width 36px top bar above stage (never hidden or squeezed by sidebars/notes) ===== -->
-    <header id="topbar" class="topbar">
-      <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF">
-        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
-        <span id="doc-title" class="doc-title">Open PDF</span>
-        <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-      </button>
+  <div id="app" class="app is-empty">
+    <header>
+      <nav id="reader-navigation" aria-label="Reader controls">
+        <!-- Full-width top bar above the stage, independent of the sidebars. -->
+        <div id="topbar" class="topbar">
+          <h1 class="tb-left">
+            <button id="btn-library" type="button" class="doc-btn" title="Library: Recent PDFs / Open PDF"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="library-menu">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5V5a2 2 0 0 1 2-2h12v15H6a2 2 0 0 0-2 2Zm0 0A2 2 0 0 0 6 21.5h12"/></svg>
+              <span id="doc-title" class="doc-title">Open PDF</span>
+              <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+          </h1>
 
-      <div class="tb-group nav-group" id="nav-group">
-        <button id="btn-back" type="button" class="icon-btn" disabled title="Jump back (⌘[)" aria-label="Jump back">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
-        </button>
-        <button id="btn-forward" type="button" class="icon-btn" disabled title="Jump forward (⌘])" aria-label="Jump forward">
-          <svg class="ico" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
-        </button>
-        <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="Page number">
-        <button id="btn-page-offset" type="button" class="page-total-btn" title="Set book page offset">
-          <span class="page-slash">/</span><span id="page-count">–</span><span id="book-page-pill" class="book-page-pill hidden"></span>
-        </button>
-      </div>
+          <div class="tb-group nav-group" id="nav-group">
+            <button id="btn-back" type="button" class="icon-btn" disabled title="Jump back (⌘[)" aria-label="Jump back">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+            </button>
+            <button id="btn-forward" type="button" class="icon-btn" disabled title="Jump forward (⌘])" aria-label="Jump forward">
+              <svg class="ico" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+            </button>
+            <div class="page-cluster">
+              <input id="page-input" class="page-input" type="text" inputmode="numeric" value="–" aria-label="Page number">
+              <button id="btn-page-offset" type="button" class="page-total-btn" title="Set book page offset"
+                      aria-haspopup="dialog" aria-expanded="false" aria-controls="offset-popover">
+                <span class="page-slash">/</span><span id="page-count">–</span><span id="book-page-pill" class="book-page-pill hidden"></span>
+              </button>
+            </div>
+          </div>
 
-      <div class="tb-group zoom-group" id="zoom-group">
-        <button id="btn-zoom-out" type="button" class="icon-btn" title="Zoom out (⌘-)" aria-label="Zoom out">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
-        </button>
-        <button id="btn-zoom-mode" type="button" class="zoom-label" title="Toggle Fit Width / Fit Page (⌘0)">Width</button>
-        <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
-        </button>
-      </div>
+          <div class="tb-group zoom-group" id="zoom-group">
+            <button id="btn-zoom-out" type="button" class="icon-btn" title="Zoom out (⌘-)" aria-label="Zoom out">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M5 12h14"/></svg>
+            </button>
+            <button id="btn-zoom-mode" type="button" class="zoom-label" title="Toggle Fit Width / Fit Page (⌘0)">Width</button>
+            <button id="btn-zoom-in" type="button" class="icon-btn" title="Zoom in (⌘+)" aria-label="Zoom in">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
 
-      <div class="tb-group tools-group">
-        <button id="btn-pen" type="button" class="icon-btn pen-btn" title="Highlighter Pen (H)" aria-label="Highlighter">
-          <svg class="ico" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
-          <span class="pen-dot"></span>
-        </button>
-        <button id="btn-area" type="button" class="icon-btn" title="Area Marquee (A or Option+Drag)" aria-label="Area marquee">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
-        </button>
-        <button id="btn-page-note" type="button" class="icon-btn" title="Notes Sidebar (N)" aria-label="Page note">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
-        </button>
-        <span class="tb-sep" aria-hidden="true"></span>
-        <button id="btn-knowledge" type="button" class="icon-btn kg-entry-btn" title="Knowledge Map (K)" aria-label="Knowledge Map">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M12 2.5Q13.2 10.8 21.5 12Q13.2 13.2 12 21.5Q10.8 13.2 2.5 12Q10.8 10.8 12 2.5Z"/></svg>
-        </button>
-        <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        </button>
-        <button id="btn-drawer" type="button" class="icon-btn drawer-btn" title="Contents & Notes" aria-label="Contents and notes">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>
-          <span id="badge-count" class="badge hidden">0</span>
-        </button>
-        <button id="btn-settings" type="button" class="icon-btn reader-settings-btn" aria-haspopup="dialog" aria-controls="reader-settings" title="Settings" aria-label="Settings">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.4 3h5.2l.5 2.5 1.6.9 2.4-.8 2.6 4.5-1.9 1.7v1.9l1.9 1.7-2.6 4.5-2.4-.8-1.6.9-.5 2.5H9.4l-.5-2.5-1.6-.9-2.4.8-2.6-4.5 1.9-1.7v-1.9l-1.9-1.7 2.6-4.5 2.4.8 1.6-.9z"/><circle cx="12" cy="12.8" r="2.6"/></svg>
-          <span id="settings-trigger-label" class="reader-settings-trigger-label">Settings</span>
-        </button>
-        <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
-        </button>
-      </div>
+          <div class="tb-group tools-group">
+            <button id="btn-pen" type="button" class="icon-btn pen-btn" title="Highlighter Pen (H)" aria-label="Highlighter">
+              <svg class="ico" viewBox="0 0 24 24"><path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/></svg>
+              <span class="pen-dot"></span>
+            </button>
+            <button id="btn-area" type="button" class="icon-btn" title="Area Marquee (A or Option+Drag)" aria-label="Area marquee">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M4 16v2a2 2 0 0 0 2 2h2M16 4h2a2 2 0 0 1 2 2v2M16 20h2a2 2 0 0 0 2-2v-2"/><rect x="8" y="8" width="8" height="8" rx="1" stroke-dasharray="2 2"/></svg>
+            </button>
+            <button id="btn-page-note" type="button" class="icon-btn" title="Notes Sidebar (N)" aria-label="Page note">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>
+            </button>
+            <span class="tb-sep" aria-hidden="true"></span>
+            <button id="btn-knowledge" type="button" class="icon-btn kg-entry-btn" title="Knowledge Map (K)" aria-label="Knowledge Map">
+              <svg class="ico" viewBox="0 0 24 24"><path d="M12 2.5Q13.2 10.8 21.5 12Q13.2 13.2 12 21.5Q10.8 13.2 2.5 12Q10.8 10.8 12 2.5Z"/></svg>
+            </button>
+            <button id="btn-find" type="button" class="icon-btn" title="Find in document (⌘F)" aria-label="Find">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button id="btn-drawer" type="button" class="icon-btn" title="Contents & Annotations" aria-label="Contents & Annotations" aria-controls="drawer" aria-expanded="false">
+              <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="M15 3v18M5.5 8h6m-6 4h4"/></svg>
+            </button>
+            <button id="btn-settings" type="button" class="icon-btn reader-settings-btn" aria-haspopup="dialog" aria-controls="reader-settings" title="Settings" aria-label="Settings">
+              <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.4 3h5.2l.5 2.5 1.6.9 2.4-.8 2.6 4.5-1.9 1.7v1.9l1.9 1.7-2.6 4.5-2.4-.8-1.6.9-.5 2.5H9.4l-.5-2.5-1.6-.9-2.4.8-2.6-4.5 1.9-1.7v-1.9l-1.9-1.7 2.6-4.5 2.4.8 1.6-.9z"/><circle cx="12" cy="12.8" r="2.6"/></svg>
+              <span id="settings-trigger-label" class="sr-only">Settings</span>
+            </button>
+            <button id="btn-more" type="button" class="icon-btn" title="More options" aria-label="More"
+                    aria-haspopup="menu" aria-expanded="false" aria-controls="more-menu">
+              <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- ===== top-bar anchored menus & offset popover ===== -->
+        <div id="offset-popover" class="floating popover offset-popover hidden" role="dialog" aria-labelledby="offset-title">
+          <div class="pn-head" id="offset-title">Book Page Numbering</div>
+          <div class="offset-row">
+            <span id="offset-prefix">Physical p. 1 = Book p.</span>
+            <input id="offset-input" class="offset-input" type="number" step="1" value="1" aria-label="Book page number">
+          </div>
+          <div id="offset-hint" class="offset-hint"></div>
+          <div class="pn-actions">
+            <button id="offset-reset" type="button" class="ghost-btn small">Reset (0)</button>
+            <button id="offset-save" type="button" class="primary-btn small">Apply</button>
+          </div>
+        </div>
+
+        <div id="library-menu" class="floating menu library-menu hidden" role="menu" aria-labelledby="btn-library">
+          <div class="menu-head" id="lib-menu-head">Recent PDFs</div>
+          <div id="library-list" class="menu-list"></div>
+          <div class="menu-sep"></div>
+          <button id="btn-pick" type="button" role="menuitem" class="menu-item">Open Local PDF…</button>
+          <button id="btn-open-notes-root" type="button" role="menuitem" class="menu-item">Open Notes Folder</button>
+        </div>
+
+        <div id="more-menu" class="floating menu more-menu hidden" role="menu" aria-labelledby="btn-more">
+          <div class="menu-head" id="mh-view">View &amp; Tools</div>
+          <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-back" id="mi-jump-back" hidden>Jump back</button>
+          <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-forward" id="mi-jump-forward" hidden>Jump forward</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="rotate" id="mi-rotate">Rotate 90°</button>
+          <div class="menu-sep"></div>
+          <div class="menu-head" id="mh-export">Export &amp; Files</div>
+          <button type="button" role="menuitem" class="menu-item" data-act="export" id="mi-export">Open Notes in Typora</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="export-pdf" id="mi-export-pdf">Export Annotated PDF</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="project" id="mi-project">Open Book Project Folder</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="reveal" id="mi-reveal">Show PDF in Finder</button>
+          <button type="button" role="menuitem" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
+          <div class="menu-sep"></div>
+          <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Notes · K Map · ⌘F Find</div>
+          <div class="menu-sep"></div>
+          <button type="button" role="menuitem" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v3.0.0 · Check for Updates</button>
+        </div>
+      </nav>
     </header>
-
-    <!-- ===== top-bar anchored menus & offset popover ===== -->
-    <div id="offset-popover" class="floating popover offset-popover hidden" role="dialog" aria-label="Book page offset">
-      <div class="pn-head" id="offset-title">Book Page Numbering</div>
-      <div class="offset-row">
-        <span id="offset-prefix">Physical p. 1 = Book p.</span>
-        <input id="offset-input" class="offset-input" type="number" step="1" value="1" aria-label="Book page number">
-      </div>
-      <div id="offset-hint" class="offset-hint"></div>
-      <div class="pn-actions">
-        <button id="offset-reset" type="button" class="ghost-btn small">Reset (0)</button>
-        <button id="offset-save" type="button" class="primary-btn small">Apply</button>
-      </div>
-    </div>
-
-    <div id="library-menu" class="floating menu library-menu hidden" role="menu">
-      <div class="menu-head" id="lib-menu-head">Recent PDFs</div>
-      <div id="library-list" class="menu-list"></div>
-      <div class="menu-sep"></div>
-      <button id="btn-pick" type="button" class="menu-item">Open Local PDF…</button>
-      <button id="btn-open-notes-root" type="button" class="menu-item">Open Notes Folder</button>
-    </div>
-
-    <div id="more-menu" class="floating menu more-menu hidden" role="menu">
-      <div class="menu-head" id="mh-view">View &amp; Tools</div>
-      <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-back" id="mi-jump-back" hidden>Jump back</button>
-      <button type="button" role="menuitem" class="menu-item compact-history" data-act="jump-forward" id="mi-jump-forward" hidden>Jump forward</button>
-      <button type="button" class="menu-item" data-act="initialize" id="mi-initialize">Initialize PDF</button>
-      <button type="button" class="menu-item" data-act="rotate" id="mi-rotate">Rotate 90°</button>
-      <div class="menu-sep"></div>
-      <div class="menu-head" id="mh-export">Export &amp; Files</div>
-      <button type="button" class="menu-item" data-act="export" id="mi-export">Open Notes in Typora</button>
-      <button type="button" class="menu-item" data-act="export-pdf" id="mi-export-pdf">Export Annotated PDF</button>
-      <button type="button" class="menu-item" data-act="project" id="mi-project">Open Book Project Folder</button>
-      <button type="button" class="menu-item" data-act="reveal" id="mi-reveal">Show PDF in Finder</button>
-      <button type="button" class="menu-item" data-act="external" id="mi-external">Open in Default App</button>
-      <div class="menu-sep"></div>
-      <div class="menu-tip" id="mi-tip">H Pen · A / ⌥Drag Area · N Notes · K Map · ⌘F Find</div>
-      <div class="menu-sep"></div>
-      <button type="button" class="menu-item update-menu-item" data-act="check-update" id="mi-update">v3.0.0 · Check for Updates</button>
-    </div>
 
     <dialog id="reader-settings" class="reader-settings" aria-labelledby="settings-title" aria-describedby="settings-intro">
       <header class="reader-settings-head">
@@ -123,44 +133,48 @@
       <div class="reader-settings-content">
         <fieldset class="reader-settings-group">
           <legend id="settings-reading">Reading</legend>
-          <label class="reader-settings-row reader-settings-language">
-            <span id="settings-lang-label">Interface language</span>
-            <select id="settings-lang">
-              <option value="en" lang="en">English</option>
-              <option value="zh" lang="zh-CN">简体中文</option>
-            </select>
-          </label>
-          <label class="reader-settings-row">
-            <span id="settings-night-label">Dark PDF pages</span>
-            <input id="settings-night" type="checkbox" role="switch">
-          </label>
-          <label class="reader-settings-row">
-            <span id="settings-autohide-label">Auto-hide top bar</span>
-            <input id="settings-autohide" type="checkbox" role="switch">
-          </label>
+          <div class="reader-settings-card">
+            <label class="reader-settings-row reader-settings-language">
+              <span id="settings-lang-label">Interface language</span>
+              <select id="settings-lang">
+                <option value="en" lang="en">English</option>
+                <option value="zh" lang="zh-CN">简体中文</option>
+              </select>
+            </label>
+            <label class="reader-settings-row">
+              <span id="settings-night-label">Dark PDF pages</span>
+              <input id="settings-night" type="checkbox" role="switch">
+            </label>
+            <label class="reader-settings-row">
+              <span id="settings-autohide-label">Auto-hide top bar</span>
+              <input id="settings-autohide" type="checkbox" role="switch">
+            </label>
+          </div>
         </fieldset>
         <fieldset class="reader-settings-group">
           <legend id="settings-features">Optional features</legend>
-          <div class="reader-settings-choice">
-            <label class="reader-settings-row">
-              <span id="settings-map-label">Knowledge map and PDF initialization</span>
-              <input id="settings-map" type="checkbox" role="switch" aria-describedby="settings-map-help">
-            </label>
-            <p id="settings-map-help"></p>
-          </div>
-          <div class="reader-settings-choice">
-            <label class="reader-settings-row">
-              <span id="settings-previews-label">Preview internal PDF links on hover</span>
-              <input id="settings-previews" type="checkbox" role="switch" aria-describedby="settings-previews-help">
-            </label>
-            <p id="settings-previews-help"></p>
-          </div>
-          <div class="reader-settings-choice">
-            <label class="reader-settings-row">
-              <span id="settings-native-label">List annotations embedded in the PDF</span>
-              <input id="settings-native" type="checkbox" role="switch" aria-describedby="settings-native-help">
-            </label>
-            <p id="settings-native-help"></p>
+          <div class="reader-settings-card">
+            <div class="reader-settings-choice">
+              <label class="reader-settings-row">
+                <span id="settings-map-label">Knowledge map and PDF initialization</span>
+                <input id="settings-map" type="checkbox" role="switch" aria-describedby="settings-map-help">
+              </label>
+              <p id="settings-map-help"></p>
+            </div>
+            <div class="reader-settings-choice">
+              <label class="reader-settings-row">
+                <span id="settings-previews-label">Preview internal PDF links on hover</span>
+                <input id="settings-previews" type="checkbox" role="switch" aria-describedby="settings-previews-help">
+              </label>
+              <p id="settings-previews-help"></p>
+            </div>
+            <div class="reader-settings-choice">
+              <label class="reader-settings-row">
+                <span id="settings-native-label">List annotations embedded in the PDF</span>
+                <input id="settings-native" type="checkbox" role="switch" aria-describedby="settings-native-help">
+              </label>
+              <p id="settings-native-help"></p>
+            </div>
           </div>
         </fieldset>
       </div>
@@ -171,7 +185,7 @@
 
     <main id="stage" class="stage">
       <div id="viewer-shell" class="viewer-shell">
-        <!-- the page fills the whole pane; padding-bottom: 96px clears the host Ask pill -->
+        <!-- Bottom padding clears the host Ask pill. -->
         <div id="viewer-container" class="viewer-container" tabindex="-1">
           <div id="viewer" class="pdfViewer"></div>
         </div>
@@ -265,7 +279,7 @@
 
         <!-- ===== find bar ===== -->
         <div id="findbar" class="floating findbar hidden">
-          <input id="find-input" type="text" placeholder="Find in document… (Enter next, Shift+Enter previous)" autocomplete="off">
+          <input id="find-input" type="text" placeholder="Find in document…" autocomplete="off">
           <span id="find-count" class="find-count"></span>
           <button id="find-prev" type="button" class="icon-btn" title="Previous match" aria-label="Previous match"><svg class="ico" viewBox="0 0 24 24"><path d="m18 15-6-6-6 6"/></svg></button>
           <button id="find-next" type="button" class="icon-btn" title="Next match" aria-label="Next match"><svg class="ico" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
@@ -277,10 +291,10 @@
             <div class="empty-icon">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>
             </div>
-            <h2 id="empty-title">Read PDFs with Live Context</h2>
-            <p id="empty-desc">Select text or Option-drag a figure. Ask for an annotation beside it, or collect items to ask in chat.</p>
-            <button id="btn-empty-open" type="button" class="primary-btn">Open Local PDF…</button>
-            <p id="empty-hint" class="hint">Or drag a PDF here, click any .pdf link in chat, or ask to open a PDF path.</p>
+            <h2 id="empty-title">Open a PDF to start reading</h2>
+            <p id="empty-desc">Drop a PDF here or use the button below.</p>
+            <button id="btn-empty-open" type="button" class="primary-btn" aria-describedby="empty-hint">Open Local PDF…</button>
+            <p id="empty-hint" class="hint">You can also ask the assistant in chat to open a local PDF.</p>
             <div id="empty-recent" class="empty-recent"></div>
           </div>
         </section>
@@ -509,14 +523,15 @@
           <button id="ns-merge-confirm" class="primary-btn small" type="button"></button>
         </div>
       </dialog>
-      <div id="split-resizer" class="split-resizer hidden" role="separator" aria-orientation="vertical" tabindex="0"></div>
+      <div id="split-resizer" class="split-resizer hidden" role="separator" aria-orientation="vertical"
+           aria-controls="notes-split" aria-label="Notes panel width" tabindex="0"></div>
       <section id="notes-split" class="notes-split hidden" aria-label="Notes split panel">
         <div class="ns-head">
-          <div class="ns-tabs" role="tablist">
-            <button id="ns-tab-page" type="button" class="ns-tab active" role="tab" aria-selected="true">Page 1</button>
-            <button id="ns-tab-book" type="button" class="ns-tab" role="tab" aria-selected="false">Book Notes</button>
+          <div id="ns-tabs" class="ns-tabs" role="tablist" aria-label="Note scope">
+            <button id="ns-tab-page" type="button" class="ns-tab active" role="tab" aria-controls="ns-body" aria-selected="true" tabindex="0">Page 1</button>
+            <button id="ns-tab-book" type="button" class="ns-tab" role="tab" aria-controls="ns-body" aria-selected="false" tabindex="-1">Book Notes</button>
           </div>
-          <div class="ns-modes" role="group" aria-label="View mode">
+          <div id="ns-modes" class="ns-modes" role="group" aria-label="View mode">
             <button id="ns-mode-edit" type="button" class="ns-mode-btn">Edit</button>
             <button id="ns-mode-split" type="button" class="ns-mode-btn active">Split</button>
             <button id="ns-mode-overview" type="button" class="ns-mode-btn">Overview</button>
@@ -540,7 +555,7 @@
             <button id="ns-conflict-overwrite" type="button" class="primary-btn small">Use editor text</button>
           </div>
         </div>
-        <div id="ns-body" class="ns-body mode-split">
+        <div id="ns-body" class="ns-body mode-split" role="tabpanel" aria-labelledby="ns-tab-page">
           <div id="ns-editor-wrap" class="ns-editor-wrap">
             <textarea id="ns-textarea" class="ns-textarea" spellcheck="false" placeholder="Write takeaways, formulas ($...$ or $$...$$), or questions for this page…"></textarea>
           </div>
@@ -556,9 +571,9 @@
       <!-- ===== docked right sidebar drawer (Contents & Notes) ===== -->
       <aside id="drawer" class="drawer hidden" aria-label="Contents and Notes">
         <div class="drawer-head">
-          <div class="tabs" role="tablist">
-            <button type="button" class="tab" data-tab="toc"><span id="tab-toc-label">Contents</span></button>
-            <button type="button" class="tab active" data-tab="notes"><span id="tab-notes-label">Notes</span> <span id="tab-notes-count" class="tab-count"></span></button>
+          <div id="drawer-tabs" class="tabs" role="tablist" aria-label="Contents and Notes">
+            <button id="tab-toc" type="button" class="tab" data-tab="toc" role="tab" aria-controls="drawer-body" aria-selected="false" tabindex="-1"><span id="tab-toc-label">Contents</span></button>
+            <button id="tab-notes" type="button" class="tab active" data-tab="notes" role="tab" aria-controls="drawer-body" aria-selected="true" tabindex="0"><span id="tab-notes-label">Notes</span> <span id="tab-notes-count" class="tab-count"></span></button>
           </div>
           <button id="drawer-close" type="button" class="icon-btn" title="Close (Esc)" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
         </div>
@@ -574,7 +589,7 @@
           <button type="button" class="fchip hidden" data-filter="native" id="fchip-native">PDF</button>
           <button id="drawer-add-note" type="button" class="fchip add-chip" title="Open Notes sidebar for current page (N)">＋ Note</button>
         </div>
-        <div id="drawer-body" class="drawer-body"></div>
+        <div id="drawer-body" class="drawer-body" role="tabpanel" aria-labelledby="tab-notes" tabindex="0"></div>
         <div class="drawer-foot">
           <button id="btn-export" type="button" class="primary-btn small">Open Notes in Typora</button>
           <button id="btn-export-pdf" type="button" class="ghost-btn small">Export PDF</button>

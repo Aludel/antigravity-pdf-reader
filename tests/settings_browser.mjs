@@ -75,6 +75,75 @@ book.save(sys.argv[1])
   };
   assert.deepEqual(assets, [], 'normal reading never fetches optional graph assets');
   assert.deepEqual(native, [], 'native reader annotations are opt-in');
+
+  const pages = page.locator('#viewer > .page[role="region"]');
+  const pageNames = () => pages.evaluateAll(nodes => nodes.map(el => el.getAttribute('aria-label')));
+  await pages.nth(2).waitFor({ state: 'attached' });
+  assert.deepEqual(await pageNames(), ['Page 1', 'Page 2', 'Page 3']);
+  assert.equal(await page.getByRole('heading', { level: 1, name: 'Link and notes', exact: true }).count(), 1);
+  const navigation = page.getByRole('navigation', { name: 'Reader controls' });
+  await navigation.locator('#btn-library').press('Enter');
+  assert.ok(await navigation.getByRole('menu').isVisible());
+  await page.keyboard.press('Escape');
+  await navigation.locator('#btn-more').press('Enter');
+  assert.ok(await navigation.getByRole('menu').isVisible());
+  await page.keyboard.press('Escape');
+
+  for (const shortcut of ['Meta+f', 'Control+f']) {
+    await page.keyboard.press(shortcut);
+    assert.equal(await page.locator('#find-input:focus').count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#viewer-container:focus').count(), 1, shortcut);
+  }
+  await page.locator('#btn-find').press('Enter');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#btn-find:focus').count(), 1);
+  await page.click('#btn-find');
+  await page.click('#find-close');
+  assert.equal(await page.locator('#viewer-container:focus').count(), 1);
+
+  // Hosts can supply colors in any space the browser supports.
+  for (const [background, theme] of [
+    ['color(display-p3 .12 .14 .15)', 'dark'], ['oklch(96% .01 80)', 'light'],
+    ['rgb(16 16 16)', 'dark'], ['#fbf1eb', 'light'],
+  ]) {
+    const result = await page.evaluate(async color => {
+      const root = document.documentElement;
+      root.style.setProperty('--background', color);
+      await new Promise(requestAnimationFrame);
+      return [root.style.getPropertyValue('--background'), root.dataset.theme];
+    }, background);
+    assert.deepEqual(result, [background, theme]);
+  }
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme });
+    await page.waitForFunction(scheme => document.documentElement.dataset.theme === scheme, colorScheme);
+  }
+
+  // Run the next command between native focus restoration and the queued
+  // close event. A delayed handler must not steal focus back from More.
+  await gear.press('Enter');
+  const focus = await settings.evaluate(async dialog => {
+    const closed = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+    await new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(dialog, { attributeFilter: ['open'] });
+      dialog.querySelector('#settings-done').click();
+    });
+    const more = document.getElementById('btn-more');
+    more.focus();
+    more.click();
+    const role = document.activeElement.getAttribute('role');
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    const beforeCloseEvent = document.activeElement.id;
+    await closed;
+    return [role, beforeCloseEvent, document.activeElement.id];
+  });
+  assert.deepEqual(focus, ['menuitem', 'btn-more', 'btn-more']);
+
   await gear.press('Enter');
   assert.ok(await settings.evaluate(d => d.matches(':modal')));
   assert.equal(await page.evaluate(() => document.activeElement.id), 'settings-title');
@@ -93,15 +162,20 @@ book.save(sys.argv[1])
   await settings.locator('#settings-previews').uncheck();
   await settings.locator('#settings-night').check();
   await settings.locator('#settings-autohide').check();
+  // A name supplied later by the host takes precedence over our fallback.
+  await pages.nth(1).evaluate(el => el.setAttribute('aria-label', 'Appendix'));
   await settings.locator('#settings-lang').selectOption('zh');
   assert.equal(await settings.locator('#settings-title').innerText(), '阅读器设置');
   await close();
+  assert.deepEqual(await pageNames(), ['第 1 页', 'Appendix', '第 3 页']);
   // A stale tab's unrelated zoom update must not restore old feature flags.
   await olderTab.click('#btn-zoom-in');
   await olderTab.close();
   await page.reload();
   await page.waitForFunction(() => window.__pdfReaderBridge?.itemsReady);
   assert.equal(await page.locator('html').getAttribute('lang'), 'zh-CN');
+  await pages.nth(2).waitFor({ state: 'attached' });
+  assert.deepEqual(await pageNames(), ['第 1 页', '第 2 页', '第 3 页']);
   assert.ok(await page.locator('body').evaluate(el => el.classList.contains('night-pages')));
   assert.equal(await page.locator('#btn-knowledge').isVisible(), false);
   await page.click('#btn-more');
@@ -301,12 +375,60 @@ book.save(sys.argv[1])
   await phone.locator('#mi-jump-back').tap();
   await phone.waitForFunction(() => window.__pdfReaderBridge.page === 2
     && document.querySelector('#book-page-pill').textContent.includes('Appendix-B'));
-  for (const width of [400, 420, 480, 620, 1280]) {
-    await phone.setViewportSize({ width, height: 720 });
-    await phone.locator('#book-page-pill').waitFor();
-    assert.ok(await phone.locator('#topbar').evaluate(bar => bar.scrollWidth <= bar.clientWidth),
-      `Toolbar overflow at ${width}px`);
+  for (const width of [320, 360, 390, 400, 420, 480, 620, 1280]) {
+    await phone.setViewportSize({ width, height: width === 320 ? 310 : 720 });
+    const pill = phone.locator('#book-page-pill');
+    await pill.waitFor({ state: width < 400 ? 'hidden' : 'visible' });
+    // The page label can stay hidden across a breakpoint. Let ResizeObserver
+    // finish, then measure both edges in one frame to avoid mixing two layouts.
+    const ids = ['btn-page-offset', 'page-count', ...(width >= 400 ? ['book-page-pill'] : [])];
+    const toolbar = await phone.locator('#topbar').evaluate(async (bar, ids) => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const pen = bar.querySelector('#btn-pen').getBoundingClientRect();
+      return {
+        overflow: bar.scrollWidth > bar.clientWidth,
+        overlaps: ids.filter(id => bar.querySelector('#' + id).getBoundingClientRect().right > pen.left),
+      };
+    }, ids);
+    assert.ok(!toolbar.overflow, `Toolbar overflow at ${width}px`);
+    assert.deepEqual(toolbar.overlaps, [], `Page controls overlap the highlighter at ${width}px`);
+    if (width === 400 || width === 420) {
+      assert.ok(await pill.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+    }
+    if (width <= 390) {
+      for (const id of ['library', 'pen', 'area', 'page-note', 'knowledge', 'find', 'drawer', 'settings', 'more']) {
+        assert.ok(await phone.locator('#btn-' + id).evaluate(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.width >= 24 && rect.height >= 24 && rect.left >= 0 && rect.right <= innerWidth
+            && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        }), `${id} is not directly tappable at ${width}px`);
+      }
+    }
+    if (width <= 480) {
+      const chat = await phone.getByRole('button', { name: 'Chat', exact: true }).boundingBox();
+      assert.deepEqual([chat.width, chat.height], [36, 36]);
+    }
+    if (width === 1280) assert.ok((await phone.locator('#btn-library').boundingBox()).width <= 360);
+    await phone.locator('#btn-page-offset').tap();
+    assert.ok(await phone.locator('#offset-popover').evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight;
+    }), `Page offset dialog outside the viewport at ${width}px`);
+    await phone.keyboard.press('Escape');
     await phone.locator('#btn-more').tap();
+    assert.ok(await phone.locator('#more-menu').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
+    if (width === 320) {
+      for (const key of ['End', 'ArrowDown', 'ArrowUp', 'Home']) {
+        await phone.keyboard.press(key);
+        assert.ok(await phone.locator('#more-menu').evaluate((menu, key) => {
+          const items = [...menu.querySelectorAll('[role="menuitem"]:enabled')].filter(el => el.getClientRects().length);
+          const target = items.at(key === 'End' || key === 'ArrowUp' ? -1 : 0);
+          const rect = target.getBoundingClientRect();
+          const bounds = menu.getBoundingClientRect();
+          return target === document.activeElement && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+        }, key), key + ' should reveal the focused action on a short screen');
+      }
+    }
     for (const direction of ['back', 'forward']) {
       assert.ok(await phone.locator('#btn-' + direction).isVisible()
         || await phone.locator('#mi-jump-' + direction).isVisible(), `Missing ${direction} at ${width}px`);

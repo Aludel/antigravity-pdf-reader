@@ -32,6 +32,7 @@
     'question.js',
     'notes-split.js',
     'page-groups.js',
+    'menus.js',
     'pdf-export.js',
     'main.js',
   ];
@@ -204,13 +205,14 @@
     box.innerHTML = '';
     var card = document.createElement('div');
     card.className = 'empty-card';
+    var zh = /^zh(?:-|$)/i.test(navigator.language || '');
     var h = document.createElement('h2');
-    h.textContent = 'PDF Reader failed to load';
+    h.textContent = zh ? 'PDF 阅读器加载失败' : 'PDF Reader failed to load';
     var p = document.createElement('p');
     p.textContent = msg;
     var b = document.createElement('button');
     b.className = 'primary-btn';
-    b.textContent = 'Reload';
+    b.textContent = zh ? '重新加载' : 'Reload';
     b.onclick = function () { location.reload(); };
     card.appendChild(h);
     card.appendChild(p);

@@ -106,7 +106,7 @@ const MIME = {
 };
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.css'];
-const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
+const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'menus.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs', 'store-worker.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
@@ -498,7 +498,10 @@ if (IS_STANDALONE) {
   const mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
   const apply = () => {
     const dark = mq ? mq.matches : true;
-    document.documentElement.style.setProperty('--background', dark ? '#141416' : '#ffffff');
+    const root = document.documentElement;
+    root.dataset.theme = dark ? 'dark' : 'light';
+    root.style.setProperty('--background', dark ? '#151517' : '#faf9f5');
+    root.style.setProperty('--reading-bg', dark ? '#0d0d0f' : '#eeece6');
   };
   apply();
   if (mq && mq.addEventListener) mq.addEventListener('change', apply);
