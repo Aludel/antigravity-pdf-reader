@@ -45,6 +45,15 @@ class TestStoreProtocol(unittest.TestCase):
         for name in expected:
             self.assertTrue(callable(pdf_store._RPC_METHODS[name]), name)
 
+    def test_dispatch_rejects_unregistered_helper_without_calling_it(self):
+        with patch.object(sys, "path", [str(ROOT / "server"), *sys.path]):
+            import pdf_store
+
+        with patch.object(pdf_store, "refresh_paths") as refresh_paths:
+            with self.assertRaisesRegex(pdf_store.PdfError, "^Unknown RPC method: refresh_paths$"):
+                pdf_store._dispatch_rpc("refresh_paths", None)
+            refresh_paths.assert_not_called()
+
     def test_unknown_method_cannot_invoke_storage_helpers_or_disrupt_the_next_request(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
