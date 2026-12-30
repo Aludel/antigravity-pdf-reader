@@ -74,7 +74,10 @@ test('quote cleanup and matching map normalized text back to native UTF-16 offse
   assert.equal(cleanQuote(' \n\r\n'), '');
   assert.equal(cleanQuote('Near-\nshore\t  waves\r\nand tides'), 'Nearshore waves and tides');
   assert.equal(cleanQuote('海岸\n波浪\n与潮汐'), '海岸波浪与潮汐');
-  assert.equal(cleanQuote('a'.repeat(4020)).length, 4000);
+  const longQuote = 'HEAD' + 'ab'.repeat(2000) + 'TAIL';
+  const cleaned = cleanQuote(longQuote);
+  assert.equal(cleaned.length, 4000);
+  assert.equal(cleaned, longQuote.slice(0, 4000));
   assert.equal(matchQuote(['waves'], ' - '), null);
   assert.equal(matchQuote([], 'waves'), null);
   assert.deepEqual(matchQuote(['🌊  ﬁeld-', 'no\u00adtes, 2'], 'FIELD notes'), {
