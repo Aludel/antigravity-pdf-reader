@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refine the reader toolbar, notes drawer and split view across screen sizes. Improve keyboard focus, page names and saving reading position when a tab goes into the background.
+
 ## v3.0.0 - 2026-12-14
 
 - Upgrade note: close the reader and MCP host and back up the entire notes directory first. This release migrates v2 data to SQLite; to roll back, run v2 on the pre-upgrade backup.

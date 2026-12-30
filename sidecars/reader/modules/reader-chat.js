@@ -205,6 +205,7 @@ function paintSelection(open) {
 }
 
 function toggle(open) {
+  window.__pdfReaderBridge?.arrangeChatSidebar?.(open);
   $().hidden = !open;
   paintSelection(open);
   $('open').classList.remove('unread');
@@ -485,6 +486,7 @@ export function syncReaderChat() {
   $('question').value = '';
   $('log').replaceChildren();
   $('open').classList.remove('unread');
+  if (!doc?.fp) window.__pdfReaderBridge?.arrangeChatSidebar?.(false);
   $().hidden = !doc?.fp || $().hidden;
   scope = { id: doc?.id, fp: doc?.fp, chat: currentChat(), conversation: conversation() };
   status(hadHistory ? tr('PDF or conversation changed. The local chat was cleared.', 'PDF 或对话已切换，此窗口的记录已清空。') : '');

@@ -130,6 +130,10 @@ function applyWidthPct(pct) {
   NS.widthPct = clamp(pct, MIN_WIDTH_PCT, MAX_WIDTH_PCT);
   const stage = $('stage');
   if (stage) stage.style.setProperty('--notes-split-width', `${NS.widthPct}%`);
+  const value = String(Math.round(NS.widthPct * 10) / 10);
+  const resizer = $('split-resizer');
+  resizer?.setAttribute('aria-valuenow', value);
+  resizer?.setAttribute('aria-valuetext', `${value}%`);
 }
 
 function clearSaveTimer() {
@@ -361,13 +365,23 @@ function syncTabsAndModesUi() {
   const overviewWrap = $('ns-overview-wrap');
   const ta = $('ns-textarea');
 
+  $('notes-split')?.setAttribute('aria-label', tr('Notes panel', '笔记面板'));
+  $('ns-tabs')?.setAttribute('aria-label', tr('Note scope', '笔记范围'));
+  $('ns-modes')?.setAttribute('aria-label', tr('View mode', '视图模式'));
+  $('split-resizer')?.setAttribute('aria-label', tr('Notes panel width', '笔记面板宽度'));
+  const selected = NS.tab === 'page' ? tabPage : tabBook;
+  // A refresh must not move the tab stop away from a pending keyboard choice.
+  const focused = document.activeElement;
+  const tabStop = focused === tabPage || focused === tabBook ? focused : selected;
   if (tabPage) {
     tabPage.textContent = formatPageLabel(NS.page);
+    tabPage.tabIndex = tabStop === tabPage ? 0 : -1;
     tabPage.classList.toggle('active', NS.tab === 'page');
     tabPage.setAttribute('aria-selected', String(NS.tab === 'page'));
   }
   if (tabBook) {
     tabBook.textContent = tr('Book Notes', '全书笔记');
+    tabBook.tabIndex = tabStop === tabBook ? 0 : -1;
     tabBook.classList.toggle('active', NS.tab === 'book');
     tabBook.setAttribute('aria-selected', String(NS.tab === 'book'));
   }
@@ -395,9 +409,11 @@ function syncTabsAndModesUi() {
   }
   if (closeBtn) {
     closeBtn.title = tr('Close notes panel (Esc)', '关闭笔记面板 (Esc)');
+    closeBtn.setAttribute('aria-label', closeBtn.title);
   }
 
   if (body) {
+    body.setAttribute('aria-labelledby', selected.id);
     body.classList.toggle('mode-edit', NS.mode === 'edit');
     body.classList.toggle('mode-split', NS.mode === 'split');
     body.classList.toggle('mode-overview', NS.mode === 'overview');
@@ -652,7 +668,7 @@ function onTextareaKeydown(e) {
   }
 }
 
-async function switchTab(target, noteId = null) {
+async function switchTab(target, noteId = null, focusEditor = true) {
   const seq = ++NS.selectionSeq;
   if (target !== NS.tab || noteId) {
     if (!await flushNotes() || seq !== NS.selectionSeq) return;
@@ -675,8 +691,8 @@ async function switchTab(target, noteId = null) {
     syncTabsAndModesUi();
     if (!NS.bookLoaded) await loadBookNotes(NS.docId);
   }
-  requestAnimationFrame(() => {
-    if (NS.open && seq === NS.selectionSeq) ta?.focus();
+  if (focusEditor) requestAnimationFrame(() => {
+    if (NS.open && seq === NS.selectionSeq) ta?.focus({ preventScroll: true });
   });
 }
 
@@ -696,6 +712,8 @@ function bindResizer() {
   const resizer = $('split-resizer');
   const stage = $('stage');
   if (!resizer || !stage) return;
+  resizer.setAttribute('aria-valuemin', String(MIN_WIDTH_PCT));
+  resizer.setAttribute('aria-valuemax', String(MAX_WIDTH_PCT));
 
   resizer.addEventListener('pointerdown', (e) => {
     if (stage.classList.contains('split-vertical')) return;
@@ -728,6 +746,7 @@ function bindResizer() {
   resizer.addEventListener('pointercancel', endResize);
 
   resizer.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (stage.classList.contains('split-vertical')) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
@@ -749,6 +768,7 @@ export function isNotesSplitOpen() {
   return NS.open;
 }
 
+let returnToNotesButton = false;
 export function openNotesSplit(tab = 'page') {
   if (!M1State.doc) return;
   const panel = $('notes-split');
@@ -764,6 +784,7 @@ export function openNotesSplit(tab = 'page') {
     window.__pdfReaderM1.closeKnowledge();
   }
 
+  if (!NS.open) returnToNotesButton = Boolean($('btn-page-note')?.matches(':focus-visible'));
   NS.open = true;
   if (!NS.pageDirty) NS.page = M1State.page;
   panel.classList.remove('hidden');
@@ -778,6 +799,7 @@ export function openNotesSplit(tab = 'page') {
 
 export function closeNotesSplit() {
   if (!NS.open) return;
+  const restore = document.activeElement?.closest('#notes-split, #split-resizer');
   ++NS.selectionSeq;
   saveNotes();
   NS.open = false;
@@ -787,6 +809,7 @@ export function closeNotesSplit() {
   $('stage')?.classList.remove('notes-split-open');
   document.getElementById('btn-page-note')?.classList.remove('active');
   emit('layout:sidebars');
+  if (restore) $(returnToNotesButton ? 'btn-page-note' : 'viewer-container')?.focus({ preventScroll: true });
 }
 
 export function onItemsChanged() {
@@ -1007,8 +1030,8 @@ export function initNotesSplit() {
   applyWidthPct(loadSavedWidthPct());
   bindResizer();
 
-  $('ns-tab-page')?.addEventListener('click', () => switchTab('page'));
-  $('ns-tab-book')?.addEventListener('click', () => switchTab('book'));
+  $('ns-tab-page')?.addEventListener('click', e => switchTab('page', null, e.detail !== 0));
+  $('ns-tab-book')?.addEventListener('click', e => switchTab('book', null, e.detail !== 0));
   $('ns-mode-edit')?.addEventListener('click', () => switchMode('edit'));
   $('ns-mode-split')?.addEventListener('click', () => switchMode('split'));
   $('ns-mode-overview')?.addEventListener('click', () => switchMode('overview'));

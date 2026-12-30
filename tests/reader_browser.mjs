@@ -987,6 +987,10 @@ ai_task_fail(sys.argv[1], "Host fixture declined")
   const boxKeyWidened = await page.locator('#knowledge-map').boundingBox();
   assert.ok(boxKeyWidened.width > boxNarrowed.width + 8, `expected keyboard ArrowRight to widen dock: ${boxNarrowed.width} -> ${boxKeyWidened.width}`);
 
+  // The dock width is synchronous, but its ResizeObserver recenters the graph
+  // after layout. Measure the drag from the first frame after that refit.
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
   // Only the dragged star and incident edge move. Releasing must not fling either endpoint.
   const alphaNode = page.locator('.kg-node').filter({ hasText: /^Alpha$/ });
   const prereqNode = page.locator('.kg-node').filter({ hasText: /^Prerequisite$/ });

@@ -42,7 +42,8 @@ for index, path in enumerate(sys.argv[1:]):
   browser = await chromium.launch();
   const errors = [];
   async function open(file, options = {}) {
-    const page = await browser.newPage({ viewport: { width: 1180, height: 800 }, locale: 'en-US' });
+    const page = options.context ? await options.context.newPage()
+      : await browser.newPage({ viewport: { width: 1180, height: 800 }, locale: 'en-US' });
     page.setDefaultTimeout(8_000);
     page.on('pageerror', error => errors.push(error.message));
     if (options.deferPositionTimer) {
@@ -93,6 +94,44 @@ for index, path in enumerate(sys.argv[1:]):
   }
 
   const cases = {
+    async library() {
+      const page = await open(alpha);
+      const trigger = page.locator('#btn-library');
+      const menu = page.locator('#library-menu');
+      const book = title => menu.getByRole('menuitem').filter({ has: page.getByText(title, { exact: true }) });
+      await trigger.press('Enter');
+      await book('Alpha').waitFor();
+      await page.keyboard.press('Escape');
+
+      // A new book changes the ordering while the reader navigates the cached list.
+      await register(page, beta);
+      const refresh = await holdResponse(page, '/api/library', () => true);
+      await trigger.press('ArrowDown');
+      const release = await refresh.wait();
+      await page.keyboard.press('Home');
+      const selected = await menu.locator('button:focus .mi-title').innerText();
+      await release();
+      await book('Beta').waitFor();
+      assert.equal(await menu.locator('button:focus .mi-title').innerText(), selected);
+      await refresh.unroute();
+      await page.keyboard.press('Escape');
+
+      // Dismissing the popup must invalidate a pending refresh, even if
+      // another popup now owns focus.
+      const late = await holdResponse(page, '/api/library', () => true);
+      await trigger.press('Space');
+      const finish = await late.wait();
+      assert.ok(await menu.isVisible(), 'Show recent books while the library request is pending');
+      await page.keyboard.press('Escape');
+      await page.locator('#btn-more').press('Enter');
+      const response = page.waitForResponse('**/api/library');
+      await finish();
+      await (await response).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await menu.isVisible(), false);
+      assert.equal(await page.locator('#more-menu button:focus').count(), 1);
+      await page.close();
+    },
     async order() {
       const page = await open(alpha);
       const b = await register(page, beta);
@@ -116,6 +155,11 @@ for index, path in enumerate(sys.argv[1:]):
       await page.waitForTimeout(250);
       assert.equal(startedOldLoad.length, 0);
       assert.equal(await page.locator('#doc-title').innerText(), 'Gamma');
+      assert.equal(await page.getByRole('heading', { level: 1, name: 'Gamma', exact: true }).count(), 1);
+      await page.click('#btn-more');
+      await page.click('#mi-rotate');
+      assert.deepEqual(await page.locator('#viewer > .page[role="region"]').evaluateAll(nodes =>
+        nodes.map(el => el.getAttribute('aria-label'))), ['Page 1', 'Page 2', 'Page 3', 'Page 4']);
       await hold.unroute();
       await page.close();
     },
@@ -177,6 +221,60 @@ for index, path in enumerate(sys.argv[1:]):
       await current(page, 'Alpha');
       assert.equal(await visiblePage(page, 4), 'Fixture 0 page 4');
       assert.equal(await page.evaluate(() => window.__pdfReaderBridge.page), 4);
+      await page.close();
+    },
+    async closePosition() {
+      // Close just the tab. Shutting down its browser context would also
+      // terminate outstanding network requests, unlike a normal tab close.
+      const context = await browser.newContext({ locale: 'en-US' });
+      const page = await open(alpha, { context, deferPositionTimer: true });
+      const doc = await page.evaluate(() => window.__pdfReaderBridge.doc);
+      const target = doc.last_page === 2 ? 3 : 2;
+      await jump(page, target);
+      const closed = page.waitForEvent('close');
+      await page.close({ runBeforeUnload: true });
+      await closed;
+      const reopened = await open(alpha, { resume: true });
+      assert.equal((await api(reopened, '/api/doc', { doc: doc.id })).doc.last_page, target,
+        'closing a tab before debounce must save its latest turn to the live gateway');
+      await reopened.waitForFunction(n => window.__pdfReaderBridge.page === n, target);
+      assert.equal(await visiblePage(reopened, target), 'Fixture 0 page ' + target);
+      await reopened.close();
+      await context.close();
+    },
+    async hiddenPosition() {
+      const page = await open(alpha);
+      const writes = [];
+      page.on('request', request => {
+        if (!request.url().endsWith('/api/doc/meta')) return;
+        const n = request.postDataJSON()?.last_page;
+        if (n) writes.push(n);
+      });
+      const held = await holdResponse(page, '/api/doc/meta', body => body.last_page === 2);
+      await jump(page, 2);
+      const release = await held.wait();
+      try {
+        await jump(page, 3);
+        await jump(page, 4);
+        assert.deepEqual(writes, [2], 'ordinary rapid turns are debounced');
+        const saved = page.waitForResponse(response => response.url().endsWith('/api/doc/meta')
+          && response.request().postDataJSON()?.last_page === 4);
+        await page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        assert.ok((await saved).ok(), 'a hidden tab must send the latest turn before the older response arrives');
+        await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
+      } finally {
+        const earlier = page.waitForResponse(response => response.url().endsWith('/api/doc/meta')
+          && response.request().postDataJSON()?.last_page === 2);
+        await release();
+        await (await earlier).finished();
+      }
+      const id = await page.evaluate(() => window.__pdfReaderBridge.doc.id);
+      assert.equal((await api(page, '/api/doc', { doc: id })).doc.last_page, 4);
+      assert.deepEqual(writes, [2, 4], 'hide and pagehide must not replay a turn');
+      await held.unroute();
       await page.close();
     },
     async crossTabPosition() {
