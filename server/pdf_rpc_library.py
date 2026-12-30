@@ -15,7 +15,17 @@ def list_docs(store, _params: dict) -> dict:
 
 
 def get_doc(store, p: dict) -> dict:
-    return {"doc": store.public_doc(store.get_doc(str(p.get("doc") or "")))}
+    doc = store.get_doc(str(p.get("doc") or ""))
+    if "verify_fp" in p:
+        # Verify the file without re-registering a replacement or returning its path.
+        try:
+            if doc and doc["fp"] == p["verify_fp"] and store._verified_book(doc):
+                # PDF.js posts the page count asynchronously after registration.
+                return {"verified_pages": store._resolve_doc_page_count(doc)}
+        except OSError:
+            pass
+        return {"verified_pages": None}
+    return {"doc": store.public_doc(doc)}
 
 
 def register_doc(store, p: dict) -> dict:

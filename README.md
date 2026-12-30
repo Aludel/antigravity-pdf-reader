@@ -34,7 +34,7 @@
 
 ## Why PDF Reader
 
-In-page chat, annotations and tray questions use the receiving Agent conversation’s model settings, including Auto. Switch models in the Agent. The reader passes no model override and its logo identifies only the host. Choose whether an answer belongs in the conversation or beside the source passage.
+By default, the receiving Agent chooses the model for chat, annotations and the collection tray. An optional standalone Orca gateway can start one dedicated chat with a specified model. It is disabled until a local workspace is configured. Review the [privacy notes](PRIVACY.md) before enabling it.
 
 - **Chat where you read**: Select a passage and choose **Chat here** to open a compact pane beside it. Collapse it while reading and reopen it for replies. Your host’s native chat and model controls remain available.
 - **Explicit, Auditable Context Sharing**: Selecting text or collecting crops in the tray stays strictly local until you confirm sending. Nothing is silently streamed to a model, and your original PDF file is never modified.

@@ -23,12 +23,42 @@ NODE = shutil.which("node")
 
 
 class TestStoreProtocol(unittest.TestCase):
+    def test_verify_reader_edition_checks_disk_without_registering_replacement(self):
+        import pymupdf
+
+        with patch.object(sys, "path", [str(ROOT / "server"), *sys.path]), tempfile.TemporaryDirectory() as directory:
+            import pdf_store
+
+            root = Path(directory)
+            book = root / "sample.pdf"
+            with pymupdf.open() as pdf:
+                pdf.new_page()
+                pdf.save(book)
+            try:
+                with patch.dict(os.environ, PDF_READER_NOTES_DIR=str(root / "notes"),
+                                PDF_READER_RUN_DIR=str(root / "run")):
+                    pdf_store.refresh_paths()
+                    doc = pdf_store.register_doc(str(book))
+                    params = {"doc": doc["id"], "verify_fp": doc["fp"]}
+                    self.assertEqual(pdf_store._dispatch_rpc("get_doc", params), {"verified_pages": 1})
+                    stale = {"verified_pages": None}
+                    self.assertEqual(pdf_store._dispatch_rpc("get_doc", {**params, "verify_fp": "0" * 64}), stale)
+                    replacement = root / "other.pdf"
+                    replacement.write_bytes(book.read_bytes() + b"\n% new edition")
+                    replacement.replace(book)
+                    self.assertEqual(pdf_store._dispatch_rpc("get_doc", params), stale)
+                    book.unlink()
+                    self.assertEqual(pdf_store._dispatch_rpc("get_doc", params), stale)
+                    self.assertEqual(pdf_store.get_doc(doc["id"])["fp"], doc["fp"])
+            finally:
+                pdf_store.refresh_paths()
+
     def test_each_reader_method_has_one_registration(self):
         with patch.object(sys, "path", [str(ROOT / "server"), *sys.path]):
             import pdf_store
 
         expected = """
-            reader_preferences reader_chat graph_run graph_batch book_index knowledge_mastery
+            reader_preferences reader_orca_default reader_chat graph_run graph_batch book_index knowledge_mastery
             agent_links knowledge_links knowledge ensure_book_project list_docs get_doc register_doc
             update_doc forget_doc load_doc_bundle load_items upsert_item delete_item save_anchor
             write_markdown export_annotated_pdf read_ocr_cache read_native_annots poll_sigs
@@ -38,7 +68,7 @@ class TestStoreProtocol(unittest.TestCase):
             notes_my_confirm save_upload
         """.split()
         # Check before expansion too: merging dictionaries silently hides duplicate names.
-        declared = ["reader_preferences", *pdf_store.pdf_rpc_library.ROUTES,
+        declared = ["reader_preferences", "reader_orca_default", *pdf_store.pdf_rpc_library.ROUTES,
                     *pdf_store.pdf_rpc_knowledge.ROUTES, *pdf_store.pdf_rpc_tasks.ROUTES]
         self.assertCountEqual(declared, expected)
         self.assertCountEqual(pdf_store._RPC_METHODS, expected)
