@@ -26,6 +26,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { MAX_PNG_BYTES, PdfUploads, requestBodyLimit } from '../sidecars/reader/transfers.mjs';
+import { StoreWorker } from '../sidecars/reader/store-worker.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -187,6 +188,43 @@ function httpRequest(port, path, headers, payload = null) {
   });
 }
 
+test('StoreWorker matches out-of-order replies and never replays a timed-out write', { timeout: 8000 }, async t => {
+  // Hold the first write reply until another request arrives. This guarantees
+  // a late response without relying on how quickly a child process starts.
+  const fixture = `
+    const input = require('node:readline').createInterface({ input: process.stdin });
+    const seen = [];
+    let late, pending;
+    input.on('line', line => {
+      const { id, method, params } = JSON.parse(line);
+      seen.push(method);
+      if (method === 'write') late = id;
+      if (method === 'read') pending = { id, ok: true, result: params };
+      if (method === 'fail') {
+        console.log(JSON.stringify({ id: late, ok: true, result: 'late' }));
+        console.log(JSON.stringify({ id, ok: false, error: 'refused' }));
+        console.log(JSON.stringify({ ...pending, result: { ...pending.result, seen } }));
+      }
+    });
+  `;
+  let launches = 0;
+  const worker = new StoreWorker(() => {
+    launches++;
+    return spawn(process.execPath, ['-e', fixture]);
+  });
+  t.after(() => worker.shutdown());
+  assert.equal(launches, 0);
+  await assert.rejects(worker.call('write', {}, 5), /Storage RPC timeout: write/);
+  const read = worker.call('read', { text: '书签\n第二页' }, null);
+  await Promise.all([
+    assert.rejects(worker.call('fail'), /refused/),
+    read.then(result => assert.deepEqual(result, { text: '书签\n第二页', seen: ['write', 'read', 'fail'] })),
+  ]);
+  worker.shutdown();
+  await assert.rejects(worker.call('read'), /Gateway is shutting down/);
+  assert.equal(launches, 1);
+});
+
 test('manifest.json and server/mcp_server.py declare all 19 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
@@ -222,7 +260,11 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
 
   const pyproject = readFileSync(join(ROOT, 'pyproject.toml'), 'utf-8');
   assert.match(pyproject, new RegExp(`version\\s*=\\s*"${pkg.version.replaceAll('.', '\\.')}"`));
-  for (const mod of ['chatgpt_mcp', 'mcp_server', 'pdf_store', 'pdf_db', 'pdf_knowledge', 'pdf_project', 'pdf_layout', 'pdf_export', 'pdf_appendix', 'pdf_index', 'pdf_graph', 'pdf_chat', 'pdf_ocr_mac']) {
+  for (const mod of [
+    'chatgpt_mcp', 'mcp_server', 'pdf_store', 'pdf_db', 'pdf_knowledge', 'pdf_project', 'pdf_layout',
+    'pdf_export', 'pdf_appendix', 'pdf_index', 'pdf_graph', 'pdf_chat', 'pdf_ocr_mac',
+    'pdf_preferences', 'pdf_rpc_library', 'pdf_rpc_knowledge', 'pdf_rpc_tasks',
+  ]) {
     assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
   }
   assert.ok(!pyproject.includes('lib/*.mjs'), 'pyproject.toml should not reference removed lib/*.mjs');

@@ -46,9 +46,17 @@ Issues = "https://github.com/Aludel/antigravity-pdf-reader/issues"
 "Privacy Policy" = "https://github.com/Aludel/antigravity-pdf-reader/blob/main/PRIVACY.md"
 
 [tool.setuptools]
+# Keep modules/ and vendor/ as explicit package data, not Python namespace packages.
+include-package-data = false
 package-dir = { "" = "server", antigravity_pdf_reader_assets = "sidecars/reader" }
 packages = ["antigravity_pdf_reader_assets"]
-py-modules = ["chatgpt_mcp", "mcp_server", "pdf_store", "pdf_db", "pdf_knowledge", "pdf_project", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index", "pdf_graph", "pdf_card_agent", "pdf_chat", "pdf_ocr_mac", "pdf_mastery", "pdf_relations", "pdf_link_suggestions", "pdf_learning_budget"]
+py-modules = [
+  "chatgpt_mcp", "mcp_server", "pdf_store", "pdf_db", "pdf_preferences",
+  "pdf_rpc_library", "pdf_rpc_knowledge", "pdf_rpc_tasks",
+  "pdf_knowledge", "pdf_project", "pdf_layout", "pdf_export", "pdf_appendix", "pdf_index",
+  "pdf_graph", "pdf_card_agent", "pdf_chat", "pdf_ocr_mac", "pdf_mastery", "pdf_relations",
+  "pdf_link_suggestions", "pdf_learning_budget",
+]
 
 [tool.setuptools.package-data]
 antigravity_pdf_reader_assets = ["*.mjs", "*.js", "*.html", "*.css", "modules/*.js", "vendor/**/*"]

@@ -16,6 +16,7 @@
  */
 
 import { knowledgeLinkRoutes } from './knowledge-link-routes.mjs';
+import { StoreWorker } from './store-worker.mjs';
 import { MAX_PNG_BYTES, MAX_STORED_PNG_BYTES, PdfUploads, requestBodyLimit } from './transfers.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -106,7 +107,7 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
-const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs'];
+const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs', 'store-worker.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
 const READER_VIEW_RE = /^rv_[0-9a-f]{32}$/;
@@ -285,124 +286,21 @@ function locatePython() {
   return 'python3';
 }
 
-class StoreWorker {
-  constructor() {
-    this.child = null;
-    this.nextId = 1;
-    this.pending = new Map();
-    this.closing = false;
-  }
-
-  ensureStarted() {
-    if (this.child && this.child.exitCode === null && !this.child.killed && this.child.stdin?.writable) {
-      return this.child;
-    }
-    const storeScript = locatePdfStore();
-    const pyBin = locatePython();
-    const child = spawn(pyBin, ['-u', storeScript, '--stdio-worker'], {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        PYTHONUTF8: '1',
-        PDF_READER_NOTES_DIR: NOTES_ROOT,
-        PDF_READER_RUN_DIR: RUN_DIR,
-      },
-    });
-    this.child = child;
-    let buf = '';
-
-    child.stdout.setEncoding('utf-8');
-    child.stdout.on('data', (chunk) => {
-      buf += chunk;
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        let msg;
-        try {
-          msg = JSON.parse(line);
-        } catch {
-          console.error('[pdf-reader][py-store] non-JSON stdout:', clip(line, 300));
-          continue;
-        }
-        const entry = this.pending.get(msg?.id);
-        if (entry?.child !== child) continue;
-        this.pending.delete(msg.id);
-        clearTimeout(entry.timer);
-        if (msg.ok) entry.resolve(msg.result);
-        else entry.reject(new Error(String(msg.error || 'Storage RPC failed')));
-      }
-    });
-
-    child.stderr.setEncoding('utf-8');
-    child.stderr.on('data', (chunk) => {
-      const text = String(chunk || '').trim();
-      if (text) console.error('[pdf-reader][py-store]', clip(text, 800));
-    });
-
-    const onDown = (reason) => {
-      if (this.child === child) this.child = null;
-      for (const [id, entry] of this.pending) {
-        if (entry.child !== child) continue;
-        clearTimeout(entry.timer);
-        entry.reject(new Error(reason));
-        this.pending.delete(id);
-      }
-    };
-
-    // A broken pipe is reported asynchronously on stdin, not by throwing
-    // from write(). Fail these calls; a later explicit request can start a
-    // new worker, but replaying a mutation could duplicate an unknown outcome.
-    child.stdin.on('error', (err) => {
-      onDown(`Python store worker input failed: ${err.message}`);
-      if (child.exitCode === null && !child.killed) child.kill();
-    });
-    child.on('error', (err) => onDown(`Python store worker failed: ${err.message}`));
-    child.on('exit', (code, signal) => {
-      onDown(`Python store worker exited (code=${code}, signal=${signal})`);
-    });
-    return child;
-  }
-
-  call(method, params = {}, timeoutMs = 30000) {
-    if (this.closing) return Promise.reject(new Error('Gateway is shutting down'));
-    let child;
-    try {
-      child = this.ensureStarted();
-    } catch (err) {
-      return Promise.reject(err);
-    }
-    const id = this.nextId++;
-    const payload = `${JSON.stringify({ id, method, params })}\n`;
-    return new Promise((resolveCall, rejectCall) => {
-      const timer = timeoutMs === null ? null : setTimeout(() => {
-        this.pending.delete(id);
-        rejectCall(new Error(`Storage RPC timeout: ${method}`));
-      }, timeoutMs);
-      this.pending.set(id, { child, resolve: resolveCall, reject: rejectCall, timer });
-      try {
-        child.stdin.write(payload, 'utf-8');
-      } catch (err) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        rejectCall(new Error(`Failed to write to store worker: ${err.message}`));
-      }
-    });
-  }
-
-  shutdown() {
-    this.closing = true;
-    const child = this.child;
-    this.child = null;
-    if (child && child.exitCode === null && !child.killed) {
-      try { child.stdin?.end(); } catch {}
-      try { child.kill('SIGTERM'); } catch {}
-    }
-  }
+function startStore() {
+  const storeScript = locatePdfStore();
+  const pyBin = locatePython();
+  return spawn(pyBin, ['-u', storeScript, '--stdio-worker'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PDF_READER_NOTES_DIR: NOTES_ROOT,
+      PDF_READER_RUN_DIR: RUN_DIR,
+    },
+  });
 }
 
-const worker = new StoreWorker();
+const worker = new StoreWorker(startStore);
 let visionWorker = null;
 let visionBusy = false;
 let visionIdleTimer = null;
@@ -1191,7 +1089,7 @@ api('/api/book-index', async (d) => {
   visionBusy = true;
   clearTimeout(visionIdleTimer);
   visionIdleTimer = null;
-  if (!visionWorker) visionWorker = new StoreWorker();
+  if (!visionWorker) visionWorker = new StoreWorker(startStore);
   try {
     return await visionWorker.call('book_index', { ...d, doc: doc.id }, null);
   } finally {
@@ -1293,7 +1191,7 @@ api('/api/export', async (d) => {
   if (format === 'annotated_pdf') {
     if (exportWorker) throw new Error('Another PDF export is running.');
     // A stalled save must never block the storage queue or a subsequent export.
-    const isolated = exportWorker = new StoreWorker();
+    const isolated = exportWorker = new StoreWorker(startStore);
     let res;
     try {
       res = await isolated.call('export_annotated_pdf', {

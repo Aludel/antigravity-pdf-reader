@@ -13,7 +13,7 @@ from mcp.client.stdio import stdio_client
 
 MARKER = "PDF Reader release smoke fixture"
 ASSETS = (
-    "index.html", "modules/main.js", "modules/knowledge.js",
+    "index.html", "main.mjs", "store-worker.mjs", "modules/main.js", "modules/knowledge.js",
     "vendor/pdfjs/build/pdf.worker.min.mjs", "vendor/katex/katex.min.js",
     "vendor/katex/fonts/KaTeX_Main-Regular.woff2",
 )

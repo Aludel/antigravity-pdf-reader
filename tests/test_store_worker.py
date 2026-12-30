@@ -15,10 +15,68 @@ import unittest
 import urllib.request
 from contextlib import suppress
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which("node")
+
+
+class TestStoreProtocol(unittest.TestCase):
+    def test_each_reader_method_has_one_registration(self):
+        with patch.object(sys, "path", [str(ROOT / "server"), *sys.path]):
+            import pdf_store
+
+        expected = """
+            reader_preferences reader_chat graph_run graph_batch book_index knowledge_mastery
+            agent_links knowledge_links knowledge ensure_book_project list_docs get_doc register_doc
+            update_doc forget_doc load_doc_bundle load_items upsert_item delete_item save_anchor
+            write_markdown export_annotated_pdf read_ocr_cache read_native_annots poll_sigs
+            tray_list tray_add tray_update tray_remove tray_clear tray_handoff ai_task_create
+            ai_claim_direct ai_revoke_view ai_task_update ai_task_list ai_task_get ai_task_cancel
+            ai_task_fail ai_task_expire_stale ai_task_complete notes_my_read notes_my_write
+            notes_my_confirm save_upload
+        """.split()
+        # Check before expansion too: merging dictionaries silently hides duplicate names.
+        declared = ["reader_preferences", *pdf_store.pdf_rpc_library.ROUTES,
+                    *pdf_store.pdf_rpc_knowledge.ROUTES, *pdf_store.pdf_rpc_tasks.ROUTES]
+        self.assertCountEqual(declared, expected)
+        self.assertCountEqual(pdf_store._RPC_METHODS, expected)
+        for name in expected:
+            self.assertTrue(callable(pdf_store._RPC_METHODS[name]), name)
+
+    def test_dispatch_rejects_unregistered_helper_without_calling_it(self):
+        with patch.object(sys, "path", [str(ROOT / "server"), *sys.path]):
+            import pdf_store
+
+        with patch.object(pdf_store, "refresh_paths") as refresh_paths:
+            with self.assertRaisesRegex(pdf_store.PdfError, "^Unknown RPC method: refresh_paths$"):
+                pdf_store._dispatch_rpc("refresh_paths", None)
+            refresh_paths.assert_not_called()
+
+    def test_unknown_method_cannot_invoke_storage_helpers_or_disrupt_the_next_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {**os.environ, "PDF_READER_NOTES_DIR": str(root / "notes"),
+                   "PDF_READER_RUN_DIR": str(root / "run")}
+            requests = [
+                {"id": "private", "method": "refresh_paths"},
+                {"id": "bad", "method": "reader_preferences", "params": {"seed": {"night": 1}}},
+                {"id": "ok", "method": "reader_preferences", "params": {"seed": {"night": False}}},
+                {"id": 4, "method": "reader_preferences", "params": []},
+            ]
+            result = subprocess.run(
+                [sys.executable, "-u", ROOT / "server/pdf_store.py", "--stdio-worker"],
+                input="".join(json.dumps(r) + "\n" for r in requests), cwd=root, env=env,
+                capture_output=True, text=True, check=True, timeout=10,
+            )
+            saved = {"ok": True, "preferences": {"night": False}}
+            self.assertEqual([json.loads(line) for line in result.stdout.splitlines()], [
+                {"id": "private", "ok": False, "error": "Unknown RPC method: refresh_paths"},
+                {"id": "bad", "ok": False, "error": "Invalid reader preferences"},
+                {"id": "ok", "ok": True, "result": saved},
+                {"id": 4, "ok": True, "result": saved},
+            ])
 
 
 @unittest.skipUnless(NODE and os.name == "posix", "requires POSIX pipe behavior")
