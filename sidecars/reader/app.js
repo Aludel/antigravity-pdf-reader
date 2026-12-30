@@ -2081,7 +2081,7 @@ function pageTextLayer(div, range = null) {
   return null;
 }
 
-function captureSelection() {
+function captureSelection(quoteLimit = 4000) {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount || !S.pdf) return [];
   const range = sel.getRangeAt(0);
@@ -2107,7 +2107,7 @@ function captureSelection() {
     if (!rects.length) continue;
     sel.removeAllRanges();
     sel.addRange(sub);
-    const quote = cleanQuote(sel.toString());
+    const quote = cleanQuote(sel.toString(), quoteLimit);
     if (!quote) continue;
     const before = document.createRange();
     before.setStart(tlr.startContainer, tlr.startOffset);
@@ -3068,7 +3068,8 @@ $('sel-toolbar').addEventListener('click', async (e) => {
     return;
   }
   if (act === 'comment') return createFromSelection(S.color, { withComment: true });
-  const parts = captureSelection();
+  // One extra code unit lets chat flag a clipped first page before sending.
+  const parts = captureSelection(act === 'chat' ? 4001 : 4000);
   if (!parts.length) return hideSelToolbar();
   const q = mergeParts(parts);
   if (act === 'chat') {

@@ -13,6 +13,7 @@ function rawFetch(url, opts = {}) {
 export async function apiPost(path, body = {}) {
   const res = await rawFetch(path, {
     method: 'POST',
+    ...(path === '/api/reader-orca' && { mode: 'same-origin', redirect: 'error', cache: 'no-store' }),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });

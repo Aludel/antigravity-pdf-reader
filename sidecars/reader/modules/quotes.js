@@ -1,5 +1,5 @@
 const CJK = /[\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef]/;
-export function cleanQuote(s) {
+export function cleanQuote(s, limit = 4000) {
   const lines = String(s || '').replace(/\r\n?/g, '\n').split('\n')
     .map((l) => l.replace(/[ \t\u00a0]+/g, ' ').trim())
     .filter(Boolean);
@@ -15,7 +15,25 @@ export function cleanQuote(s) {
     else if (a === '-' && /[a-z]/.test(b)) out = out.slice(0, -1) + l;
     else out += ` ${l}`;
   }
-  return out.slice(0, 4000);
+  return out.slice(0, limit);
+}
+
+// Count only pages actually included, even when a separator or a surrogate
+// pair would take us past the end of the excerpt.
+export function selectionExcerpt(parts, limit) {
+  const page = parts[0].page;
+  let text = '', lastPage = null, truncated = false;
+  for (const part of parts) {
+    const join = text ? '\n\n' : '';
+    const remaining = limit - text.length - join.length;
+    const fragment = part.quote.slice(0, Math.max(0, remaining)).replace(/[\ud800-\udbff]$/, '');
+    if (fragment) {
+      text += join + fragment;
+      if (part.page !== page) lastPage = part.page;
+    }
+    if (fragment.length < part.quote.length) { truncated = true; break; }
+  }
+  return { page, lastPage, text, selected: true, truncated };
 }
 
 const SKIP_CHAR = /[\s\u00ad\u2010\u2011-]/;

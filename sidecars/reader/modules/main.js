@@ -57,8 +57,8 @@ async function openReaderChat(selection) {
     launch.disabled = select.disabled = true;
     try {
       chatLoading = window.__pdfReaderLoadChat();
-      const module = await chatLoading;
-      module.initReaderChat();
+      const [module, orca] = await chatLoading;
+      module.initReaderChat(orca);
       readerChat = module;
     } catch {
       window.__pdfReaderBridge?.toast(tr('Could not open chat. Try again.', '无法打开对话，请重试。'));
