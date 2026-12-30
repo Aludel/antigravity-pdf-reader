@@ -43,7 +43,7 @@ import urllib.parse
 import unicodedata
 import zlib
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 if os.name == "nt":
     import msvcrt
@@ -55,6 +55,7 @@ if str(MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(MODULE_DIR))
 
 import pdf_db  # noqa: E402
+import pdf_orca_defaults  # noqa: E402
 import pdf_preferences  # noqa: E402
 import pdf_rpc_knowledge  # noqa: E402
 import pdf_rpc_library  # noqa: E402
@@ -276,15 +277,16 @@ def write_json_atomic(path: Path, obj: Any) -> None:
 class FileLock:
     """An OS-managed exclusive lock held open for the entire critical section."""
 
-    def __init__(self, target: Path, timeout: float = 15.0):
+    def __init__(self, target: Path, timeout: float = 15.0, *, opener: Callable[[str, int], int] | None = None):
         # Use a distinct path from the old mkdir locks so stale directories can be left alone.
         self.lock = Path(f"{target}.lockfile")
         self.timeout = max(0.1, float(timeout))
+        self._opener = opener
         self._file: BinaryIO | None = None
 
     def __enter__(self) -> "FileLock":
         self.lock.parent.mkdir(parents=True, exist_ok=True)
-        lock_file = self.lock.open("a+b")
+        lock_file = open(self.lock, "a+b", opener=self._opener)
         deadline = time.monotonic() + self.timeout
         try:
             while True:
@@ -3948,6 +3950,7 @@ def poll_sigs(doc_id: str) -> dict:
 # JSON-Lines stdio RPC worker (`python3 -u pdf_store.py --stdio-worker`).
 # Only explicitly registered reader operations are reachable over the wire.
 _RPC_METHODS = {
+    "reader_orca_default": pdf_orca_defaults.request,
     "reader_preferences": pdf_preferences.request,
     **pdf_rpc_library.ROUTES,
     **pdf_rpc_knowledge.ROUTES,

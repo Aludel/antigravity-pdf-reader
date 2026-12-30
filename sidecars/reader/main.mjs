@@ -20,6 +20,8 @@ import { createStoreWorkers } from './store-worker.mjs';
 import { READER_PROTOCOL, clip, localISO, readJson, safeUnlink, writeJsonAtomic } from './reader-runtime.mjs';
 import { DOC_ID_RE, createReaderPoll, publicDoc } from './reader-poll.mjs';
 import { createReaderState, decodePngDataUrl } from './reader-state.mjs';
+import { configuredOrca } from './orca-cli.mjs';
+import { createOrcaAsk } from './orca-ask.mjs';
 import { MAX_STORED_PNG_BYTES, PdfUploads, requestBodyLimit } from './transfers.mjs';
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -105,7 +107,7 @@ const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'menus.js', 'i18n.js', 'prefs.js', 'geometry.js', 'quotes.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
 const SERVER_FILES = [
   'main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs', 'store-worker.mjs',
-  'reader-runtime.mjs', 'reader-poll.mjs', 'reader-state.mjs',
+  'reader-runtime.mjs', 'reader-poll.mjs', 'reader-state.mjs', 'orca-cli.mjs', 'orca-ask.mjs',
 ];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
@@ -200,6 +202,7 @@ if (!IS_STANDALONE) {
 
 const stores = createStoreWorkers({ notesRoot: NOTES_ROOT, runDir: RUN_DIR });
 const { worker } = stores;
+const orca = IS_STANDALONE && configuredOrca();
 process.on('exit', stores.shutdown);
 
 const { poll, getDocCached, cacheDoc, forgetDoc } = createReaderPoll({
@@ -413,6 +416,7 @@ api('/api/health', () => ({
   pid: process.pid,
   gateway_protocol: READER_PROTOCOL,
   reader_chat: 1,
+  ...(orca && { reader_orca: 1, reader_orca_defaults: 1 }),
   version: APP_VERSION,
   channel: INSTALL_CHANNEL,
 }));
@@ -879,6 +883,12 @@ api('/api/tray/handoff', async (d) => {
 
 // Local answer return slot only. No question text, page data, or model traffic.
 api('/api/reader-chat', d => worker.call('reader_chat', d));
+if (orca) {
+  api('/api/reader-orca', createOrcaAsk(orca, async (doc, fp) => {
+    const result = await worker.call('get_doc', { doc, verify_fp: fp });
+    return result?.verified_pages;
+  }, { storeDefault: params => worker.call('reader_orca_default', params) }));
+}
 
 // AI is performed by the connected agent, not this gateway. The host name
 // below is a display hint only; it is not proof that a chat can receive a task.
@@ -1171,6 +1181,14 @@ function startStandaloneServer() {
         return;
       }
       if (req.method === 'POST') {
+        const orcaRequest = u.pathname === '/api/reader-orca';
+        if (orcaRequest) {
+          res.setHeader('Cache-Control', NO_CACHE['Cache-Control']);
+          if (origin !== `http://${host}` || req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+            res.writeHead(403).end();
+            return;
+          }
+        }
         const tok = req.headers['x-pdf-reader-token'];
         if (tok !== STANDALONE_TOKEN) {
           res.writeHead(403, { 'Content-Type': MIME['.json'] });
@@ -1183,7 +1201,7 @@ function startStandaloneServer() {
           res.end(JSON.stringify({ ok: false, error: 'Unknown API route' }));
           return;
         }
-        const limit = u.pathname === '/api/reader-chat' || u.pathname === '/api/knowledge/links' || u.pathname === '/api/knowledge/mastery'
+        const limit = orcaRequest || u.pathname === '/api/reader-chat' || u.pathname === '/api/knowledge/links' || u.pathname === '/api/knowledge/mastery'
           ? 32 * 1024 : Math.min(requestBodyLimit(u.pathname),
           u.pathname === '/api/ai/annotate' ? 17 * 1024 * 1024 : Infinity);
         const chunks = [];

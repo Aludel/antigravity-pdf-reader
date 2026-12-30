@@ -426,7 +426,7 @@ test('packaging, version sync, pyproject.toml modules, SKILL.md parity, server.j
   for (const mod of [
     'chatgpt_mcp', 'mcp_server', 'pdf_store', 'pdf_db', 'pdf_knowledge', 'pdf_project', 'pdf_layout',
     'pdf_export', 'pdf_appendix', 'pdf_index', 'pdf_graph', 'pdf_chat', 'pdf_ocr_mac',
-    'pdf_preferences', 'pdf_rpc_library', 'pdf_rpc_knowledge', 'pdf_rpc_tasks',
+    'pdf_preferences', 'pdf_orca_defaults', 'pdf_rpc_library', 'pdf_rpc_knowledge', 'pdf_rpc_tasks',
   ]) {
     assert.ok(pyproject.includes(`"${mod}"`), `pyproject.toml py-modules must include "${mod}"`);
   }
@@ -587,9 +587,13 @@ test('sidecar gateway serves all reader modules and exits on a store worker upda
     import { appendFileSync, readdirSync } from 'node:fs';
     export class SidecarApp {
       pages = new Map();
+      apis = new Map();
       page(path, handler) { this.pages.set(path, handler); }
-      api() {}
-      run() {
+      api(path, handler) { this.apis.set(path, handler); }
+      async run() {
+        const health = await this.apis.get('/api/health')({});
+        assert.ok(!health.reader_orca && !health.reader_orca_defaults);
+        assert.ok(!this.apis.has('/api/reader-orca'));
         for (const name of readdirSync('modules')) {
           const route = this.pages.get('/modules/' + name);
           assert.ok(route, 'Missing module route: ' + name);
@@ -608,6 +612,7 @@ test('sidecar gateway serves all reader modules and exits on a store worker upda
     cwd: tmp, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL',
     env: {
       ...process.env, PDF_READER_STANDALONE: '0',
+      PDF_READER_ORCA_BIN: process.execPath, PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_ORCA_ISOLATED_AGENTS: 'dsh',
       PDF_READER_NOTES_DIR: join(tmp, 'notes'), PDF_READER_RUN_DIR: join(tmp, 'run'),
     },
   });
@@ -659,9 +664,17 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
     rmSync(tmp, { recursive: true, force: true });
   });
 
+  const fixture = join(tmp, 'fixture.mjs');
+  const transcript = join(tmp, 'calls.jsonl');
+  const py = findPython('json');
+  writeFileSync(transcript, '');
+  writeFileSync(fixture, '#!/usr/bin/env node\n' + readFileSync(join(ROOT, 'tests/fixtures/reader-orca-cli.mjs'), 'utf8'),
+    { mode: 0o700 });
   child = spawn(process.execPath, [join(ROOT, 'sidecars', 'reader', 'main.mjs'), '--standalone'], {
     env: {
       ...process.env,
+      PDF_READER_ORCA_BIN: process.platform === 'win32' ? process.execPath : fixture,
+      PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_PYTHON: py, PDF_READER_ORCA_ISOLATED_AGENTS: 'dsh',
       PDF_READER_NOTES_DIR: join(tmp, 'notes'),
       PDF_READER_RUN_DIR: join(tmp, 'run'),
     },
@@ -721,6 +734,58 @@ test('standalone reader HTTP server blocks framing via response headers and Fetc
   const apiAuth = await httpRequest(port, '/api/health', { 'x-pdf-reader-token': tokenMatch[1], Origin: url }, {});
   assert.equal(apiAuth.status, 200);
   assertAntiFramingHeaders(apiAuth, 'POST /api/health auth');
+  assert.equal(JSON.parse(apiAuth.body).reader_orca, 1);
+  assert.equal(JSON.parse(apiAuth.body).reader_orca_defaults, 1);
+
+  const ask = '/api/reader-orca';
+  const headers = { Origin: url, 'x-pdf-reader-token': tokenMatch[1] };
+  for (const bad of [{ Origin: url }, { 'x-pdf-reader-token': tokenMatch[1] },
+    { ...headers, Origin: 'https://evil.example' }, { ...headers, 'content-type': 'text/plain' },
+    { ...headers, 'Sec-Fetch-Dest': 'iframe' }]) {
+    assert.equal((await httpRequest(port, ask, bad, {})).status, 403);
+  }
+  assert.equal((await httpRequest(port, ask, headers, { question: 'x'.repeat(32768) })).status, 413);
+  const invalid = await httpRequest(port, ask, headers, { op: 'agents', command: 'forbidden' });
+  assert.match(invalid.headers['cache-control'], /no-store/);
+  assert.deepEqual(JSON.parse(invalid.body), { ok: true, status: 'error', code: 'invalid' });
+  assert.equal((await httpRequest(port, '/api/reader_orca_default', headers, { op: 'get' })).status, 404);
+  await t.test('Orca default storage is private, authenticated and independent of model discovery',
+    { skip: !py || process.platform === 'win32' }, async () => {
+      const post = async data => {
+        const reply = await httpRequest(port, ask, headers, data);
+        assert.equal(reply.status, 200);
+        assert.match(reply.headers['cache-control'], /no-store/);
+        return JSON.parse(reply.body);
+      };
+      const empty = { ok: true, version: null, target: null };
+      assert.deepEqual(await post({ op: 'default_get' }), empty);
+      assert.equal(readFileSync(transcript, 'utf8'), '');
+      assert.deepEqual(await post({ op: 'models', agent: 'codex' }),
+        { ok: true, status: 'error', code: 'unsupported' });
+      assert.doesNotMatch(readFileSync(transcript, 'utf8'), /"command":"(?:models|launch|send)"/);
+      const { models, revision } = await post({ op: 'models', agent: 'dsh' });
+      const request = { op: 'default_set', version: null, agent: 'dsh', model: models[1].id, effort: 'off', revision };
+      const saved = await post(request);
+      assert.match(saved.version, /^[a-f0-9]{64}$/);
+      assert.deepEqual(saved.target, { agent: 'dsh', model: models[1].id, effort: 'off', agentName: 'DeepSeek Harness',
+        modelLabel: models[1].label, effortLabel: 'off', workspace: 'Test reader' });
+      assert.equal((await post(request)).code, 'conflict');
+      const calls = readFileSync(transcript, 'utf8');
+      assert.doesNotMatch(calls, /"command":"(?:launch|send|wait|read)"/);
+      assert.deepEqual(await post({ op: 'default_get' }), saved);
+      const health = await httpRequest(port, '/api/health', headers, {});
+      assert.ok(!health.body.includes(saved.version) && !health.body.includes('deepseek-account'));
+      const internal = { op: 'set', scope: 'a'.repeat(64), version: null, target: saved.target };
+      assert.equal((await post(internal)).code, 'invalid');
+      assert.deepEqual(JSON.parse((await httpRequest(port, '/api/preferences', headers, internal)).body),
+        { ok: true, preferences: {} });
+      const cleared = await post({ op: 'default_clear', version: saved.version });
+      assert.match(cleared.version, /^[a-f0-9]{64}$/);
+      assert.notEqual(cleared.version, saved.version);
+      assert.deepEqual(cleared, { ok: true, version: cleared.version, target: null });
+      assert.deepEqual(await post({ op: 'default_get' }), cleared);
+      assert.equal(readFileSync(transcript, 'utf8'), calls);
+    });
 
   const badOrigin = await httpRequest(port, '/api/health', { 'x-pdf-reader-token': tokenMatch[1], Origin: 'https://evil.example' }, {});
   assert.equal(badOrigin.status, 403);
@@ -777,6 +842,8 @@ doc.close()`,
         PDF_READER_RUN_DIR: runDir,
         PDF_READER_PYTHON: py,
         PDF_READER_HOST_AGENT: 'claude',
+        PDF_READER_ORCA_WORKTREE: tmp, PDF_READER_ORCA_BIN: process.execPath,
+        PDF_READER_ORCA_ISOLATED_AGENTS: undefined,
         PDF_READER_AI_PROVIDER: 'deepseek',
         OPENAI_API_KEY: 'test-only-openai',
         DEEPSEEK_API_KEY: 'test-only-deepseek',
@@ -820,6 +887,12 @@ doc.close()`,
     const tokenMatch = preloadRes.body.match(/'x-pdf-reader-token': '([a-f0-9]+)'/);
     assert.ok(tokenMatch, 'Expected x-pdf-reader-token in /preload.js');
     const headers = { 'x-pdf-reader-token': tokenMatch[1], Origin: url };
+
+    // A valid workspace and executable alone cannot enable the bridge.
+    const health = JSON.parse((await httpRequest(port, '/api/health', headers, {})).body);
+    assert.equal(health.reader_chat, 1);
+    assert.ok(!health.reader_orca && !health.reader_orca_defaults);
+    assert.equal((await httpRequest(port, '/api/reader-orca', headers, { op: 'agents' })).status, 404);
 
     // 4. Open PDF via HTTP -> triggers lazy pdf_store.py --stdio-worker
     const openRes = await httpRequest(port, '/api/open', headers, { path: pdfPath });
