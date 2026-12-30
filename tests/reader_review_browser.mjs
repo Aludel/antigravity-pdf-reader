@@ -55,6 +55,28 @@ try {
   await empty.locator('#btn-library').press('Space');
   assert.equal(await empty.locator('#btn-pick:focus').count(), 1);
   await empty.keyboard.press('Escape');
+
+  // A host may paint the reader via an inherited token on a transparent root.
+  for (const [surface, background, theme] of [
+    ['color(display-p3 .12 .14 .15)', 'transparent', 'dark'],
+    ['oklch(96% .01 80)', 'transparent', 'light'],
+    ['unsupported-color', 'transparent', 'light'],
+    ['unsupported-color', '#181818', 'dark'],
+    ['currentColor', '#181818', 'light'],
+    ['transparent', '#181818', 'dark'],
+    ['', '#fafafa', 'light'],
+  ]) {
+    const actual = await empty.evaluate(async ([surface, background]) => {
+      const root = document.documentElement;
+      root.style.color = '#fafafa';
+      root.style.backgroundColor = background;
+      root.style.setProperty('--host-surface', surface);
+      root.style.setProperty('--background', surface ? 'var(--host-surface)' : '');
+      await new Promise(requestAnimationFrame);
+      return root.dataset.theme;
+    }, [surface, background]);
+    assert.equal(actual, theme, `Host surface ${surface} over ${background}`);
+  }
   await empty.close();
 
   const mobile = await open({ viewport: { width: 390, height: 810 }, isMobile: true, hasTouch: true });
@@ -365,6 +387,33 @@ try {
   assert.ok(!await drawer.isVisible());
   await page.locator('#btn-page-note').press('Enter');
   await page.locator('#ns-textarea:focus').waitFor();
+
+  // When the stacked split stops fitting, keep the active editor reachable.
+  const resizePane = async (width, height) => {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const shell = page.locator('#viewer-shell');
+  await resizePane(410, 310);
+  assert.ok((await shell.boundingBox()).height < 220);
+  await launcher.click();
+  await question.fill('Short pane draft');
+  for (const [width, height, showNotes] of [
+    [395, 311, false], [600, 490, true], [540, 410, false], [600, 490, true],
+  ]) {
+    await resizePane(width, height);
+    assert.equal(await split.isVisible(), showNotes, `Notes at ${width}×${height}`);
+    assert.ok((await shell.boundingBox()).height >= 220);
+    assert.ok(await focused(question));
+    assert.equal(await question.inputValue(), 'Short pane draft');
+    await hit(question);
+  }
+  await editor.focus();
+  await resizePane(540, 410);
+  await hit(launcher);
+  assert.ok(await focused(editor));
+  assert.equal(await editor.inputValue(), 'Page draft');
+
   await page.setViewportSize({ width: 640, height: 660 });
   await separator.waitFor();
   await launcher.click();

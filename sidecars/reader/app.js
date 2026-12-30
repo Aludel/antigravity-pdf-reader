@@ -958,9 +958,12 @@ async function apiBytes(path, payload, options) {
 let lastBackground;
 function syncTheme() {
   const root = document.documentElement;
-  const background = getComputedStyle(root).backgroundColor;
-  if (background === lastBackground) return;
-  lastBackground = background;
+  const style = getComputedStyle(root);
+  const host = style.getPropertyValue('--background').trim();
+  const fallback = style.backgroundColor;
+  const key = [host, fallback, style.color, style.colorScheme].join('|');
+  if (key === lastBackground) return;
+  lastBackground = key;
   // Let the browser convert the host's CSS color (including P3 and OKLCH)
   // into a single sRGB pixel. Pen changes also mutate :root's inline style.
   const canvas = document.createElement('canvas');
@@ -968,11 +971,26 @@ function syncTheme() {
   try {
     const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!ctx) return;
-    ctx.fillStyle = background;
-    ctx.fillRect(0, 0, 1, 1);
-    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
-    root.dataset.theme = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45 * 255 ? 'dark' : 'light';
+    // A transparent host root can still provide a background token. Resolve
+    // it in the root's color context, including currentColor and light-dark().
+    const colors = [fallback];
+    if (host) {
+      canvas.hidden = true;
+      canvas.style.backgroundColor = 'var(--background)';
+      root.append(canvas);
+      colors.unshift(getComputedStyle(canvas).backgroundColor);
+    }
+    ctx.fillStyle = 'transparent'; // Canvas ignores unsupported assignments.
+    for (const color of colors) {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b, alpha] = ctx.getImageData(0, 0, 1, 1).data;
+      if (!alpha) continue;
+      root.dataset.theme = 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45 * 255 ? 'dark' : 'light';
+      break;
+    }
   } catch {} // Keep the preloaded theme when a host blocks pixel readback.
+  finally { canvas.remove(); }
 }
 syncTheme();
 new MutationObserver(syncTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
@@ -1383,9 +1401,10 @@ layoutResizeObserver.observe(viewerShell);
 // A docked panel can leave much less room than the window width suggests.
 // Use the existing collapse action so drafts, attached text and active turns
 // retain the same lifetime as when the reader collapses chat manually.
+const MIN_SPLIT_VIEWER_HEIGHT = 220;
 function crampedSidebar() {
   if (stage.classList.contains('notes-split-open') && stage.classList.contains('split-vertical')) {
-    return viewerShell.clientHeight < 220;
+    return viewerShell.clientHeight < MIN_SPLIT_VIEWER_HEIGHT;
   }
   return (drawerOpen() || stage.classList.contains('notes-split-open')) && viewerShell.clientWidth < 320;
 }
@@ -1393,15 +1412,23 @@ function crampedSidebar() {
 function syncSidebarChat() {
   const chat = $('reader-chat');
   const resume = stage.classList.contains('notes-yield');
+  const focus = document.activeElement;
+  const stacked = stage.classList.contains('split-vertical');
+  const keepChat = !chat.hidden && stage.classList.contains('notes-split-open')
+    && (resume || (stacked && chat.contains(focus)));
+  // Stacked notes take at least half the available height. Skip restoring
+  // them if even the largest possible split viewer would still be cramped.
+  if (resume && keepChat && stacked
+      && Math.ceil(viewerShell.clientHeight / 2) < MIN_SPLIT_VIEWER_HEIGHT) return;
   if (resume) stage.classList.remove('notes-yield');
   const tight = crampedSidebar();
-  if (resume && !chat.hidden && stage.classList.contains('notes-split-open') && tight) {
+  if (keepChat && tight) {
     stage.classList.add('notes-yield');
+    stage.classList.remove('tight-sidebar');
     return;
   }
   stage.classList.toggle('tight-sidebar', tight);
   if (!tight || chat.hidden) return;
-  const focus = document.activeElement;
   $('reader-chat-collapse').click();
   if (!chat.contains(focus)) focus?.focus({ preventScroll: true });
 }
