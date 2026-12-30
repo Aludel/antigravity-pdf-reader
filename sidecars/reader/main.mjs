@@ -16,21 +16,18 @@
  */
 
 import { knowledgeLinkRoutes } from './knowledge-link-routes.mjs';
-import { createStoreWorkers } from './store-worker.mjs';
-import { READER_PROTOCOL, clip, localISO, readJson, safeUnlink, writeJsonAtomic } from './reader-runtime.mjs';
-import { DOC_ID_RE, createReaderPoll, publicDoc } from './reader-poll.mjs';
-import { createReaderState, decodePngDataUrl } from './reader-state.mjs';
-import { MAX_STORED_PNG_BYTES, PdfUploads, requestBodyLimit } from './transfers.mjs';
-import { execFile } from 'node:child_process';
+import { StoreWorker } from './store-worker.mjs';
+import { MAX_PNG_BYTES, MAX_STORED_PNG_BYTES, PdfUploads, requestBodyLimit } from './transfers.mjs';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
+  closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync,
   realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { homedir } from 'node:os';
-import { basename, dirname, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +37,8 @@ const HOME = homedir();
 const NOTES_ROOT = process.env.PDF_READER_NOTES_DIR || join(HOME, 'Documents', 'PDF Notes');
 const DATA_DIR = join(NOTES_ROOT, '.pdfnotes');
 const CAPTURES_DIR = join(DATA_DIR, 'captures');
+// Shared with server/mcp_server.py and loader.js; not the release version.
+const READER_PROTOCOL = 4;
 const FORCE_STANDALONE = process.argv.includes('--standalone') || process.env.PDF_READER_STANDALONE === '1';
 // Only adopt the shared runtime directory when the spawning MCP launcher
 // has the same protocol. Old entry points use the private bootstrap path.
@@ -47,6 +46,9 @@ const compatibleRunDir = FORCE_STANDALONE && process.env.PDF_READER_GATEWAY_PROT
   ? process.env.PDF_READER_GATEWAY_RUN_DIR : '';
 const RUN_DIR = compatibleRunDir || process.env.PDF_READER_RUN_DIR
   || join(DATA_DIR, 'run');
+const STATE_FILE = join(RUN_DIR, `state-v${READER_PROTOCOL}.json`);
+const CONTEXT_CAPTURE_FILE = join(RUN_DIR, `context_capture-v${READER_PROTOCOL}.png`);
+
 const MAX_SINGLE_CAPTURE_BYTES = 12 * 1024 * 1024;
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
 const MAX_SINGLE_CAPTURE_URL_LENGTH = PNG_DATA_URL_PREFIX.length + 4 * Math.ceil(MAX_SINGLE_CAPTURE_BYTES / 3);
@@ -72,7 +74,9 @@ if (!FORCE_STANDALONE) {
 const IS_STANDALONE = !SidecarApp;
 // Do not send PDF-open or navigation commands to a still-running old reader.
 const STANDALONE_FILE = join(RUN_DIR, `standalone-v${READER_PROTOCOL}.json`);
-const readerMode = IS_STANDALONE ? 'standalone' : 'sidecar';
+const requestSuffix = `-${IS_STANDALONE ? 'standalone' : 'sidecar'}-v${READER_PROTOCOL}`;
+const OPEN_REQUEST_FILE = join(RUN_DIR, `open_request${requestSuffix}.json`);
+const NAV_REQUEST_FILE = join(RUN_DIR, `nav_request${requestSuffix}.json`);
 const STANDALONE_TOKEN = randomBytes(16).toString('hex');
 
 class LocalResponse {
@@ -103,14 +107,14 @@ const MIME = {
 const NO_CACHE = { 'Cache-Control': 'no-store, no-cache, must-revalidate' };
 const UI_FILES = ['index.html', 'loader.js', 'app.js', 'styles.css', 'knowledge.css'];
 const MODULE_FILES = ['bus.js', 'state.js', 'api.js', 'md-math.js', 'agent-beacon.js', 'tray.js', 'ai-annot.js', 'question-delivery.js', 'question.js', 'reader-chat.js', 'notes-split.js', 'page-groups.js', 'graph-ai.js', 'book-index.js', 'knowledge.js', 'knowledge-mastery.js', 'knowledge-links.js', 'knowledge-link-ai.js', 'pdf-export.js', 'main.js'];
-const SERVER_FILES = [
-  'main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs', 'store-worker.mjs',
-  'reader-runtime.mjs', 'reader-poll.mjs', 'reader-state.mjs',
-];
+const SERVER_FILES = ['main.mjs', 'transfers.mjs', 'knowledge-link-routes.mjs', 'store-worker.mjs'];
 const GATEWAY_OWNER_ID = `gw_${process.pid}_${randomBytes(4).toString('hex')}`;
 const revokingReaderViews = new Map();
 const READER_VIEW_RE = /^rv_[0-9a-f]{32}$/;
 const readerViewKey = (doc, fp, view) => JSON.stringify([doc, fp, view]);
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const DOC_ID_RE = /^[A-Za-z0-9_-]{4,64}$/;
+const CAPTURE_REL_RE = /^\.pdfnotes\/captures\/([a-z]{2,4}_[A-Za-z0-9_-]{4,80}\.png)$/;
 
 // Resolve the deepest existing parent, including symlinks, before creating a new
 // notes root. This mirrors pathlib.Path.resolve() in the MCP process.
@@ -164,8 +168,17 @@ function claimRuntimeScope() {
 claimRuntimeScope();
 
 // ---------------------------------------------------------------------------
-// File signatures for automatic reload
+// low-level fs & time helpers
 // ---------------------------------------------------------------------------
+
+const pad = (n) => String(n).padStart(2, '0');
+
+function localISO(d = new Date()) {
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? '+' : '-';
+  const abs = Math.abs(off);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+}
 
 function statSig(path) {
   try {
@@ -176,10 +189,56 @@ function statSig(path) {
   }
 }
 
+
+function readJson(path, fallback) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf-8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeBufferAtomic(path, buf) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+  writeFileSync(tmp, buf);
+  renameSync(tmp, path);
+}
+
+function writeJsonAtomic(path, obj) {
+  writeBufferAtomic(path, Buffer.from(`${JSON.stringify(obj, null, 2)}\n`, 'utf-8'));
+}
+
 function uiVersion() {
   const rootSigs = UI_FILES.map((f) => statSig(join(__dirname, f)));
   const modSigs = MODULE_FILES.map((f) => statSig(join(__dirname, 'modules', f)));
   return [...rootSigs, ...modSigs].join('_');
+}
+
+function clip(s, n) {
+  const t = String(s ?? '');
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+function decodePngDataUrl(raw, maxBytes = MAX_PNG_BYTES) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const b64 = s.replace(/^data:image\/png;base64,/i, '');
+  if (!b64) return null;
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.length < 24 || buf.length > maxBytes) {
+    throw new Error(maxBytes <= MAX_STORED_PNG_BYTES ? 'Capture image exceeds 12 MiB' : 'Invalid PNG capture size');
+  }
+  if (!buf.subarray(0, 8).equals(PNG_MAGIC)) {
+    throw new Error('Invalid PNG capture signature');
+  }
+  return buf;
+}
+
+function safeUnlink(path) {
+  try {
+    if (existsSync(path)) unlinkSync(path);
+  } catch {}
 }
 
 // In Antigravity sidecar mode (restart_policy "always"), exit on backend code update so host restarts it.
@@ -195,19 +254,105 @@ if (!IS_STANDALONE) {
 }
 
 // ---------------------------------------------------------------------------
-// Per-gateway storage, polling and reader state
+// Lazy persistent Python stdio worker (server/pdf_store.py --stdio-worker)
 // ---------------------------------------------------------------------------
 
-const stores = createStoreWorkers({ notesRoot: NOTES_ROOT, runDir: RUN_DIR });
-const { worker } = stores;
-process.on('exit', stores.shutdown);
+function locatePdfStore() {
+  const candidates = [
+    join(__dirname, '..', '..', 'server', 'pdf_store.py'), // repo / plugin layout
+    join(__dirname, '..', 'pdf_store.py'), // PyPI wheel layout
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error(`pdf_store.py not found (checked: ${candidates.join(', ')})`);
+}
 
-const { poll, getDocCached, cacheDoc, forgetDoc } = createReaderPoll({
-  runDir: RUN_DIR, mode: readerMode, worker, uiVersion,
+function locatePython() {
+  const envPy = String(process.env.PDF_READER_PYTHON || '').trim();
+  if (envPy) {
+    if (!envPy.includes('/') && !envPy.includes('\\')) return envPy;
+    if (existsSync(envPy)) return envPy;
+  }
+  const candidates = [
+    '/opt/miniconda3/bin/python3',
+    join(HOME, 'miniconda3', 'bin', 'python3'),
+    '/opt/homebrew/bin/python3',
+    '/usr/local/bin/python3',
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  return 'python3';
+}
+
+function startStore() {
+  const storeScript = locatePdfStore();
+  const pyBin = locatePython();
+  return spawn(pyBin, ['-u', storeScript, '--stdio-worker'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PDF_READER_NOTES_DIR: NOTES_ROOT,
+      PDF_READER_RUN_DIR: RUN_DIR,
+    },
+  });
+}
+
+const worker = new StoreWorker(startStore);
+let visionWorker = null;
+let visionBusy = false;
+let visionIdleTimer = null;
+let exportWorker = null;
+process.on('exit', () => {
+  clearTimeout(visionIdleTimer);
+  exportWorker?.shutdown();
+  visionWorker?.shutdown();
+  worker.shutdown();
 });
-const readerState = createReaderState({
-  runDir: RUN_DIR, capturesDir: CAPTURES_DIR, mode: readerMode, getDocCached,
-});
+
+// ---------------------------------------------------------------------------
+// doc cache & helper functions
+// ---------------------------------------------------------------------------
+
+const docCache = new Map();
+
+function cacheDoc(d) {
+  if (d && d.id) docCache.set(d.id, d);
+  return d || null;
+}
+
+function publicDoc(d) {
+  if (!d) return null;
+  return {
+    id: d.id,
+    fp: d.fp,
+    name: d.name,
+    title: d.title,
+    path: d.path,
+    pages: d.pages || 0,
+    last_page: d.last_page || 1,
+    ...(d.last_page_intent && { last_page_intent: d.last_page_intent }),
+    pdf_offset: Number(d.pdf_offset) || 0,
+    page_labels: d.page_labels || null,
+    opened_at: d.opened_at || '',
+    counts: d.counts || { highlights: 0, areas: 0, notes: 0, questions: 0 },
+    md_name: d.md_name || '',
+    missing: !d.path || !existsSync(d.path),
+  };
+}
+
+async function getDocCached(docId, { refresh = false } = {}) {
+  const id = String(docId || '').trim();
+  if (!id) return null;
+  if (!refresh && docCache.has(id)) return docCache.get(id);
+  const res = await worker.call('get_doc', { doc: id });
+  const doc = res?.doc || null;
+  if (doc) cacheDoc(doc);
+  else docCache.delete(id);
+  return doc;
+}
 
 async function requireDoc(docId) {
   const doc = await getDocCached(docId);
@@ -234,6 +379,93 @@ async function openPathDefault(targetPath, { reveal = false, app = '' } = {}) {
     return run('explorer.exe', args);
   }
   return run('xdg-open', [reveal ? dirname(targetPath) : targetPath]);
+}
+
+// Only open/navigation requests are cached. Polling still reads SQLite signatures.
+let openReqSig = '';
+let openReqCached = null;
+
+async function readOpenRequestFast() {
+  const sig = statSig(OPEN_REQUEST_FILE);
+  if (sig === openReqSig) return openReqCached;
+  openReqSig = sig;
+  if (sig === '0:0') {
+    openReqCached = null;
+    return null;
+  }
+  const raw = readJson(OPEN_REQUEST_FILE, null);
+  if (!raw || !raw.seq || !raw.doc_id) {
+    openReqCached = null;
+    return null;
+  }
+  const doc = await getDocCached(raw.doc_id, { refresh: true });
+  if (!doc) {
+    openReqCached = null;
+    return null;
+  }
+  openReqCached = {
+    seq: Number(raw.seq),
+    page: Number(raw.page) || 0,
+    doc: publicDoc(doc),
+  };
+  return openReqCached;
+}
+
+let navReqSig = '';
+let navReqCached = null;
+
+function readNavRequestFast() {
+  const sig = statSig(NAV_REQUEST_FILE);
+  if (sig === navReqSig) return navReqCached;
+  navReqSig = sig;
+  if (sig === '0:0') {
+    navReqCached = null;
+    return null;
+  }
+  const raw = readJson(NAV_REQUEST_FILE, null);
+  if (!raw || !raw.seq) {
+    navReqCached = null;
+    return null;
+  }
+  navReqCached = {
+    seq: Number(raw.seq),
+    doc_id: String(raw.doc_id || ''),
+    page: Number(raw.page) || 0,
+    quote: String(raw.quote || ''),
+    bbox: Array.isArray(raw.bbox) && raw.bbox.length === 4 ? raw.bbox.map(Number) : null,
+    spotlight: raw.spotlight !== false,
+    at: String(raw.at || ''),
+  };
+  return navReqCached;
+}
+
+let lastLibSig = '';
+
+function computeBookPage(pdfPage, pdfOffset, pageLabels = null) {
+  const p = parseInt(pdfPage, 10) || 0;
+  if (p <= 0) return '';
+  const off = parseInt(pdfOffset, 10) || 0;
+  const lbl = Array.isArray(pageLabels) && pageLabels[p - 1] ? String(pageLabels[p - 1]).trim() : '';
+  if (off !== 0) {
+    const bp = p - off;
+    if (bp > 0) return String(bp);
+    return lbl || `front-${p}`;
+  }
+  return lbl || String(p);
+}
+
+function resolveCapturePath(rel) {
+  const s = String(rel || '').trim();
+  if (!s) return null;
+  if (s === '__context__' || s === 'context_capture.png') {
+    return CONTEXT_CAPTURE_FILE;
+  }
+  const m = CAPTURE_REL_RE.exec(s);
+  if (!m) return null;
+  const abs = resolve(CAPTURES_DIR, m[1]);
+  const root = resolve(CAPTURES_DIR);
+  if (!abs.startsWith(`${root}${sep}`) && abs !== root) return null;
+  return abs;
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +638,7 @@ function updateCommandForChannel(channel) {
 
 api('/api/health', () => ({
   ok: true,
-  mode: readerMode,
+  mode: IS_STANDALONE ? 'standalone' : 'sidecar',
   pid: process.pid,
   gateway_protocol: READER_PROTOCOL,
   reader_chat: 1,
@@ -534,14 +766,228 @@ api('/api/pdf/range', async (d) => {
 });
 
 api('/api/capture', (d) => {
-  const abs = readerState.resolveCapturePath(d.image);
+  const abs = resolveCapturePath(d.image);
   if (!abs || !existsSync(abs)) return jsonError(404, 'Capture file not found');
   return new ResponseClass(readFileSync(abs), { contentType: MIME['.png'], headers: NO_CACHE });
 });
 
-api('/api/poll', poll);
-api('/api/annotation-mode', readerState.annotationMode);
-api('/api/state', readerState.save);
+api('/api/poll', async (d) => {
+  const docId = String(d.doc || '').trim();
+  const out = {
+    ok: true,
+    openRequest: await readOpenRequestFast(),
+    navRequest: readNavRequestFast(),
+    uiVersion: uiVersion(),
+  };
+
+  const hasDoc = DOC_ID_RE.test(docId);
+  const sigs = await worker.call('poll_sigs', { doc: hasDoc ? docId : '' });
+  const libSig = String(sigs?.libSig || '0:0');
+  if (libSig !== lastLibSig) {
+    lastLibSig = libSig;
+    docCache.clear();
+  }
+  if (hasDoc && d.libSig !== libSig) {
+    const freshDoc = await getDocCached(docId, { refresh: true }).catch(() => null);
+    if (freshDoc) {
+      out.doc = publicDoc(freshDoc);
+      out.libSig = libSig;
+    }
+  } else {
+    out.libSig = libSig;
+  }
+
+  if (hasDoc) {
+    const sig = String(sigs?.sig || '0:0');
+    out.markdown_revision = sigs.markdown_revision;
+    out.markdown_pending = sigs.markdown_pending;
+    out.sig = sig;
+    if (sig === '0:0') {
+      if (d.sig && d.sig !== '0:0') out.items = [];
+    } else if (d.sig !== sig) {
+      const res = await worker.call('load_items', { doc: docId });
+      out.items = res?.items || [];
+      out.sig = res.sig;
+      out.doc = res.doc;
+    }
+    // Only advertise a version for the active edition facing this browser.
+    // Contents are fetched separately through the same edition-bound tray API.
+    if (d.tray_fp && d.tray_fp === sigs?.trayFp) {
+      out.trayFp = sigs.trayFp;
+      out.traySig = sigs.traySig;
+    }
+    out.mdSig = String(sigs?.mdSig || '0:0');
+    out.draftSig = String(sigs?.draftSig || '0:0');
+    out.activeTasks = Array.isArray(sigs?.activeTasks) ? sigs.activeTasks : [];
+  }
+  return out;
+});
+
+// Only a confirmed toggle changes the browser grant. Ordinary state updates
+// may renew that grant, never re-enable it. Separate tabs share this gateway.
+const ANNOTATION_LEASE_MS = 30000;
+const newRevision = () => randomBytes(16).toString('hex');
+let stateWrites = Promise.resolve();
+api('/api/annotation-mode', d => {
+  const state = readJson(STATE_FILE, {}) || {};
+  if (typeof d.enabled === 'boolean') {
+    if (d.enabled && state.question_flows === 2) {
+      throw new Error('Live automatic annotation is retired. Ask from a selection in the reader.');
+    }
+    if (d.enabled && d.expected !== (state.annotation_mode || '')) {
+      throw new Error('Annotation mode changed. Review the setting again.');
+    }
+    Object.assign(state, {
+      annotation_mode: newRevision(), annotation_enabled: d.enabled,
+      annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0, annotation_sent: 0,
+    });
+    writeJsonAtomic(STATE_FILE, state);
+  }
+  return { ok: true, revision: state.annotation_mode || '',
+    enabled: state.question_flows !== 2 && state.annotation_enabled === true };
+});
+
+function annotationAnchor(state) {
+  const pin = state.active_context || state.selection || {};
+  return JSON.stringify([pin.kind, pin.doc_id, pin.page || state.page, pin.quote || pin.text, pin.bbox]);
+}
+
+api('/api/state', d => {
+  // Serialize requests across tabs. A toggle bypasses this queue for immediate revocation.
+  const update = stateWrites.then(() => writeReaderState(d));
+  stateWrites = update.catch(() => {});
+  return update;
+});
+
+async function writeReaderState(d) {
+  const doc = d.doc ? await getDocCached(d.doc) : null;
+  // Check the persisted grant *after* the asynchronous lookup, then write synchronously.
+  const prev = readJson(STATE_FILE, {}) || {};
+  const explicitQuestions = d.question_flows === 2 || prev.question_flows === 2;
+  const upgrading = explicitQuestions && prev.question_flows !== 2;
+  const now = Date.now();
+  const sent = Number.isSafeInteger(d.annotation_sent) ? Math.min(now, d.annotation_sent) : 0;
+  if (!upgrading) {
+    if ((d.annotation_mode !== undefined && d.annotation_mode !== (prev.annotation_mode || ''))
+        || (d.auto_annotate && (explicitQuestions || !prev.annotation_enabled || !prev.annotation_mode || !d.annotation_mode))) {
+      return { ok: true, revoked: true };
+    }
+    // Delivery order is not creation order. Do not restore an older chat or anchor.
+    if ((d.annotation_mode && sent < (prev.annotation_sent || 0))
+        || (d.renew_revision !== undefined && d.renew_revision !== prev.annotation_revision)) {
+      return { ok: true, superseded: true };
+    }
+  }
+  const pdfOffset = d.pdf_offset !== undefined
+    ? (parseInt(d.pdf_offset, 10) || 0)
+    : (Number(doc?.pdf_offset) || 0);
+  const page = parseInt(d.page, 10) || 0;
+  const bookPage = d.book_page !== undefined && d.book_page !== null && String(d.book_page).trim()
+    ? String(d.book_page).trim()
+    : computeBookPage(page, pdfOffset, doc?.page_labels);
+
+  const sel = d.selection && typeof d.selection === 'object' && String(d.selection.text || '').trim()
+    ? {
+      page: parseInt(d.selection.page, 10) || page,
+      book_page: String(d.selection.book_page || computeBookPage(d.selection.page || page, pdfOffset, doc?.page_labels)),
+      text: clip(d.selection.text, 4000),
+      at: String(d.selection.at || localISO()),
+    }
+    : null;
+
+  let activeContext = null;
+  if (d.active_context === null) {
+    safeUnlink(CONTEXT_CAPTURE_FILE);
+    activeContext = null;
+  } else if (d.active_context && typeof d.active_context === 'object') {
+    const ac = d.active_context;
+    const acPage = parseInt(ac.page, 10) || page;
+    const kind = ac.kind === 'area' ? 'area' : 'selection';
+    const bbox = Array.isArray(ac.bbox) && ac.bbox.length === 4
+      ? ac.bbox.map((v) => Math.round(Number(v) * 10000) / 10000)
+      : null;
+
+    let capturePath = '';
+    if (ac.image_data_url) {
+      const pngBuf = decodePngDataUrl(ac.image_data_url);
+      if (pngBuf) {
+        writeBufferAtomic(CONTEXT_CAPTURE_FILE, pngBuf);
+        capturePath = CONTEXT_CAPTURE_FILE;
+      }
+    } else if (ac.image) {
+      const resolved = resolveCapturePath(ac.image);
+      if (resolved && existsSync(resolved)) {
+        capturePath = resolved;
+        if (resolved !== CONTEXT_CAPTURE_FILE) safeUnlink(CONTEXT_CAPTURE_FILE);
+      }
+    } else if (kind === 'area' && existsSync(CONTEXT_CAPTURE_FILE)) {
+      capturePath = CONTEXT_CAPTURE_FILE;
+    } else {
+      safeUnlink(CONTEXT_CAPTURE_FILE);
+    }
+
+    activeContext = {
+      kind,
+      doc_id: String(ac.doc_id || doc?.id || ''),
+      page: acPage,
+      book_page: String(ac.book_page || computeBookPage(acPage, pdfOffset, doc?.page_labels)),
+      quote: clip(ac.quote || '', 4000),
+      ...(bbox ? { bbox } : {}),
+      ...(capturePath ? { capture_path: capturePath } : {}),
+      updated_at: String(ac.updated_at || localISO()),
+    };
+  } else if (d.active_context === undefined) {
+    if (prev.active_context && prev.doc_id && doc?.id && prev.doc_id === doc.id) {
+      activeContext = prev.active_context;
+    } else {
+      if (prev.active_context) safeUnlink(CONTEXT_CAPTURE_FILE);
+      activeContext = null;
+    }
+  }
+
+  const trayFp = doc?.fp || '';
+  const trayPrompt = !trayFp ? '' : d.tray_prompt !== undefined && d.tray_prompt_fp === trayFp
+    ? clip(String(d.tray_prompt || ''), 4000)
+    : (prev.doc_id === doc.id && prev.tray_prompt_fp === trayFp ? String(prev.tray_prompt || '') : '');
+
+  const state = {
+    updated_at: localISO(),
+    mode: IS_STANDALONE ? 'standalone' : 'sidecar',
+    conversation_id: String(d.cid || ''),
+    doc_id: doc?.id || '',
+    name: doc?.name || '',
+    path: doc?.path || '',
+    pages: doc?.pages || 0,
+    page,
+    book_page: bookPage,
+    pdf_offset: pdfOffset,
+    visible_pages: Array.isArray(d.visible) ? d.visible.map((n) => parseInt(n, 10)).filter((n) => n > 0).slice(0, 12) : [],
+    selection: sel,
+    active_context: activeContext,
+    annotation_mode: upgrading ? newRevision() : prev.annotation_mode || '',
+    annotation_enabled: !explicitQuestions && prev.annotation_enabled === true,
+    annotation_sent: explicitQuestions ? 0 : Math.max(prev.annotation_sent || 0, sent),
+    annotation_fp: '', annotation_session: '', annotation_revision: '', annotation_until: 0,
+    tray_prompt: trayPrompt,
+    tray_prompt_fp: trayFp,
+    // Legacy heartbeats cannot re-enable an old grant or reveal tray drafts.
+    question_flows: explicitQuestions ? 2 : 1,
+  };
+  // A queued renewal never extends consent beyond 30 seconds from its creation.
+  if (!explicitQuestions && d.auto_annotate === true && doc?.fp && doc.fp === d.annotation_fp
+      && sent + ANNOTATION_LEASE_MS > now && (IS_STANDALONE || state.conversation_id)) {
+    const sameSession = prev.annotation_until > now && prev.doc_id === doc.id
+      && prev.annotation_fp === doc.fp && prev.conversation_id === state.conversation_id;
+    state.annotation_fp = doc.fp;
+    state.annotation_until = sent + ANNOTATION_LEASE_MS;
+    state.annotation_session = (sameSession && prev.annotation_session) || newRevision();
+    state.annotation_revision = (sameSession && annotationAnchor(prev) === annotationAnchor(state)
+      && prev.annotation_revision) || newRevision();
+  }
+  writeJsonAtomic(STATE_FILE, state);
+  return { ok: true, active_context: activeContext, annotation_session: state.annotation_session,
+    annotation_revision: state.annotation_revision, annotation_until: state.annotation_until };
+}
 
 // --- Python storage worker RPC endpoints ---
 
@@ -637,7 +1083,25 @@ api('/api/doc/meta', async (d) => {
 api('/api/book-index', async (d) => {
   const doc = await requireDoc(d.doc);
   if (d.op !== 'ocr') return worker.call('book_index', { ...d, doc: doc.id }, 60000);
-  return stores.runVision({ ...d, doc: doc.id });
+  // Keep Vision OCR strictly serial off the main storage worker, reusing one warm worker
+  // across consecutive page OCR calls and releasing it after 30s idle.
+  if (visionBusy) throw new Error('Local OCR is busy. Retry when it finishes.');
+  visionBusy = true;
+  clearTimeout(visionIdleTimer);
+  visionIdleTimer = null;
+  if (!visionWorker) visionWorker = new StoreWorker(startStore);
+  try {
+    return await visionWorker.call('book_index', { ...d, doc: doc.id }, null);
+  } finally {
+    visionBusy = false;
+    visionIdleTimer = setTimeout(() => {
+      if (!visionBusy && visionWorker) {
+        visionWorker.shutdown();
+        visionWorker = null;
+      }
+    }, 30000);
+    visionIdleTimer.unref?.();
+  }
 });
 
 knowledgeLinkRoutes({ api, worker, requireDoc });
@@ -673,7 +1137,7 @@ api('/api/doc/native-annots', async (d) => {
 api('/api/forget', async (d) => {
   const docId = String(d.doc || '');
   const res = await worker.call('forget_doc', { doc: docId });
-  forgetDoc(docId);
+  docCache.delete(docId);
   return { ok: Boolean(res?.ok) };
 });
 
@@ -725,10 +1189,19 @@ api('/api/export', async (d) => {
   const openMode = d.open || (format === 'annotated_pdf' ? 'finder' : 'none');
 
   if (format === 'annotated_pdf') {
-    const res = await stores.exportPdf({
-      doc: doc.id, fp: d.fp, options: d.options,
-      ...(d.output_path ? { output_path: String(d.output_path) } : {}),
-    });
+    if (exportWorker) throw new Error('Another PDF export is running.');
+    // A stalled save must never block the storage queue or a subsequent export.
+    const isolated = exportWorker = new StoreWorker(startStore);
+    let res;
+    try {
+      res = await isolated.call('export_annotated_pdf', {
+        doc: doc.id, fp: d.fp, options: d.options, deadline_ms: Date.now() + 90000,
+        ...(d.output_path ? { output_path: String(d.output_path) } : {}),
+      }, 90000);
+    } finally {
+      isolated.shutdown();
+      exportWorker = null;
+    }
     const outPath = String(res?.path || '');
     if (!outPath) return { ok: false, error: 'Failed to export annotated PDF' };
     if (openMode === 'finder') await openPathDefault(outPath, { reveal: true });
@@ -796,11 +1269,13 @@ api('/api/tray/list', async (d) => {
     doc: doc.id, fp,
     selected_only: Boolean(d.selected_only),
   });
+  const st = readJson(STATE_FILE, {}) || {};
+  const trayPrompt = st.doc_id === doc.id && st.tray_prompt_fp === fp ? String(st.tray_prompt || '') : '';
   return {
     ok: true,
     items: Array.isArray(res?.items) ? res.items : [],
     sig: String(res?.sig || '0:0'),
-    tray_prompt: readerState.trayPrompt(doc.id, fp),
+    tray_prompt: trayPrompt,
   };
 });
 
@@ -948,7 +1423,17 @@ api('/api/ai/annotate', async (d) => {
     }
     selectionFields = { single_selection: selection };
   }
-  const annotationBinding = d.auto_annotate ? readerState.annotationBinding(doc, d) : undefined;
+  let annotationBinding;
+  if (d.auto_annotate) {
+    const state = readJson(STATE_FILE, {}) || {};
+    if (state.question_flows === 2 || state.doc_id !== doc.id || state.annotation_fp !== doc.fp
+        || !state.annotation_session || state.annotation_session !== d.annotation_session
+        || state.conversation_id !== d.cid || !(state.annotation_until > Date.now())) {
+      throw new Error('Automatic annotation context changed. Confirm the selection again.');
+    }
+    // A frozen tray is independent of later page/selection changes in this same session.
+    annotationBinding = { session: state.annotation_session, conversation: state.conversation_id };
+  }
   const res = await worker.call('ai_task_create', {
     doc: doc.id, fp: d.fp || '',
     execution_mode: 'mcp',

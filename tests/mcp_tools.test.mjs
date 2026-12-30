@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -27,8 +27,6 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { MAX_PNG_BYTES, PdfUploads, requestBodyLimit } from '../sidecars/reader/transfers.mjs';
 import { StoreWorker } from '../sidecars/reader/store-worker.mjs';
-import { createReaderPoll } from '../sidecars/reader/reader-poll.mjs';
-import { createReaderState } from '../sidecars/reader/reader-state.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, '..');
@@ -227,167 +225,6 @@ test('StoreWorker matches out-of-order replies and never replays a timed-out wri
   assert.equal(launches, 1);
 });
 
-function readerFixture(t) {
-  const runDir = mkdtempSync(join(tmpdir(), 'reader-commands-'));
-  t.after(() => rmSync(runDir, { recursive: true, force: true }));
-  const send = (seq, doc_id, kind = 'open', mode = 'sidecar') => {
-    const path = join(runDir, `${kind}_request-${mode}-v4.json`);
-    writeFileSync(path + '.next', JSON.stringify({ seq, doc_id, page: 2 }));
-    // Distinct commands can have the same size and timestamps on disk.
-    utimesSync(path + '.next', 1700000000, 1700000000);
-    renameSync(path + '.next', path);
-  };
-  return { runDir, mode: 'sidecar', uiVersion: () => 'fixture', send };
-}
-
-test('reader poll never restores an older book when its lookup resolves last', async t => {
-  const fixture = readerFixture(t);
-  let release;
-  const slow = new Promise(resolve => { release = resolve; });
-  const worker = { async call(method, { doc }) {
-    if (method === 'poll_sigs') return { libSig: 'db:1' };
-    if (doc === 'bookA') await slow;
-    return { doc: { id: doc } };
-  } };
-  const { poll } = createReaderPoll({ ...fixture, worker });
-  fixture.send(1, 'bookA');
-  const old = poll({});
-  fixture.send(2, 'bookB');
-  fixture.send(3, 'bookC', 'open', 'standalone');
-  fixture.send(4, 'bookB', 'nav');
-  const latest = await poll({});
-  assert.equal(latest.openRequest.doc.id, 'bookB');
-  assert.equal(latest.navRequest.doc_id, 'bookB');
-  release();
-  assert.equal((await old).openRequest, null);
-  assert.deepEqual((await poll({})).openRequest, latest.openRequest);
-});
-
-test('reader poll retries an unchanged command after failure and shares the in-flight result', async t => {
-  const fixture = readerFixture(t);
-  let release, attempts = 0;
-  const ready = new Promise(resolve => { release = resolve; });
-  const worker = { async call(method, { doc }) {
-    if (method === 'poll_sigs') return {};
-    if (++attempts === 1) throw new Error('temporary failure');
-    if (attempts === 2) return { doc: null };
-    await ready;
-    return { doc: { id: doc } };
-  } };
-  const { poll } = createReaderPoll({ ...fixture, worker });
-  fixture.send(1, 'book');
-  await assert.rejects(poll({}), /temporary failure/);
-  assert.equal((await poll({})).openRequest, null);
-  const first = poll({});
-  const second = poll({});
-  release();
-  for (const result of await Promise.all([first, second])) {
-    assert.equal(result.openRequest.doc.id, 'book');
-    assert.equal(result.openRequest.seq, 1);
-  }
-  assert.equal(attempts, 3);
-});
-
-test('reader poll drops a superseded command while waiting for library signatures', async t => {
-  const fixture = readerFixture(t);
-  let entered, release;
-  const started = new Promise(resolve => { entered = resolve; });
-  const ready = new Promise(resolve => { release = resolve; });
-  const worker = { async call(method, { doc }) {
-    if (method === 'get_doc') return { doc: { id: doc } };
-    if (doc === 'bookA') { entered(); await ready; }
-    return { libSig: 'db:1' };
-  } };
-  const { poll } = createReaderPoll({ ...fixture, worker });
-  fixture.send(1, 'bookA');
-  fixture.send(2, 'bookA', 'nav');
-  const old = poll({ doc: 'bookA', libSig: 'db:1' });
-  await started;
-  fixture.send(3, 'bookB');
-  fixture.send(4, 'bookB', 'nav');
-  assert.equal((await poll({})).openRequest.doc.id, 'bookB');
-  release();
-  const late = await old;
-  assert.equal(late.openRequest, null);
-  assert.equal(late.navRequest, null);
-});
-
-for (const change of ['replace', 'clear', 'clear nav only']) {
-  test(`reader poll rechecks commands without another tab (${change})`, async t => {
-    const fixture = readerFixture(t);
-    let entered, release;
-    const started = new Promise(resolve => { entered = resolve; });
-    const ready = new Promise(resolve => { release = resolve; });
-    const worker = { async call(method, { doc }) {
-      if (method === 'get_doc') return { doc: { id: doc } };
-      assert.equal(method, 'poll_sigs');
-      entered();
-      await ready;
-      return { libSig: 'db:1' };
-    } };
-    const { poll } = createReaderPoll({ ...fixture, worker });
-    fixture.send(1, 'bookA');
-    fixture.send(2, 'bookA', 'nav');
-    const pending = poll({});
-    await started;
-    if (change === 'replace') {
-      fixture.send(3, 'bookB');
-      fixture.send(4, 'bookB', 'nav');
-    } else {
-      if (change === 'clear') rmSync(join(fixture.runDir, 'open_request-sidecar-v4.json'));
-      rmSync(join(fixture.runDir, 'nav_request-sidecar-v4.json'));
-    }
-    release();
-    const late = await pending;
-    const next = await poll({});
-    assert.equal(late.navRequest, null);
-    if (change === 'clear nav only') assert.equal(late.openRequest.doc.id, 'bookA');
-    else assert.equal(late.openRequest, null);
-    if (change === 'replace') {
-      assert.equal(next.openRequest.doc.id, 'bookB');
-      assert.equal(next.navRequest.doc_id, 'bookB');
-    } else {
-      assert.equal(next.navRequest, null);
-      assert.deepEqual(next.openRequest, late.openRequest);
-    }
-  });
-}
-
-test('reader state honors revocation during lookup and keeps the queue usable after an invalid capture', async t => {
-  const { runDir, mode } = readerFixture(t);
-  let release, entered;
-  const started = new Promise(resolve => { entered = resolve; });
-  const ready = new Promise(resolve => { release = resolve; });
-  const doc = { id: 'book', fp: 'edition', page_labels: ['i', 'ii'], pdf_offset: 2 };
-  const state = createReaderState({ runDir, mode, capturesDir: join(runDir, 'captures'),
-    getDocCached: () => { entered(); return ready; } });
-  const grant = state.annotationMode({ enabled: true, expected: '' });
-  const stale = state.save({ doc: doc.id, cid: 'chat', auto_annotate: true, annotation_mode: grant.revision,
-    annotation_fp: doc.fp, annotation_sent: Date.now() });
-  await started;
-  state.annotationMode({ enabled: false });
-  release(doc);
-  assert.equal((await stale).revoked, true);
-  const failed = state.save({ doc: doc.id, active_context: { image_data_url: Buffer.alloc(32).toString('base64') } });
-  const saved = state.save({ doc: doc.id, page: 3, question_flows: 2, selection: { page: 2, text: '第二页' },
-    tray_prompt: '草稿', tray_prompt_fp: doc.fp, active_context: { kind: 'area', image_data_url: TINY_PNG_B64 } });
-  await assert.rejects(failed, /Invalid PNG capture signature/);
-  await saved;
-  const current = JSON.parse(readFileSync(join(runDir, 'state-v4.json'), 'utf8'));
-  assert.equal(current.mode, 'sidecar');
-  assert.equal(current.book_page, '1');
-  assert.equal(current.selection.book_page, 'ii');
-  assert.equal(current.annotation_until, 0);
-  assert.equal(current.question_flows, 2);
-  assert.equal(state.trayPrompt(doc.id, doc.fp), '草稿');
-  assert.equal(state.trayPrompt(doc.id, 'other'), '');
-  assert.equal(readFileSync(join(runDir, 'context_capture-v4.png')).toString('base64'), TINY_PNG_B64);
-  const heartbeat = await state.save({ doc: doc.id, page: 4 });
-  assert.deepEqual(heartbeat.active_context, current.active_context);
-  await state.save({ doc: doc.id, page: 4, active_context: null });
-  assert.equal(existsSync(join(runDir, 'context_capture-v4.png')), false);
-});
-
 test('manifest.json and server/mcp_server.py declare all 19 tools with 4 boolean hints', () => {
   const manifest = JSON.parse(readFileSync(join(ROOT, 'manifest.json'), 'utf-8'));
   const manifestToolNames = manifest.tools.map((t) => t.name);
@@ -563,57 +400,6 @@ test('package.json declares a valid DeepSeek Harness plugin bundle', () => {
     assert.ok(locale.meta?.title && locale.meta?.description, `missing meta in locale/${lang}.json`);
     assert.ok(existsSync(join(ROOT, locale.meta.detail)), `missing detail doc: ${locale.meta.detail}`);
   }
-});
-
-test('sidecar gateway serves all reader modules and exits on a store worker update', (t) => {
-  const reader = join(ROOT, 'sidecars', 'reader');
-  const tmp = mkdtempSync(join(tmpdir(), 'pdf-reader-sidecar-'));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  assert.equal(JSON.parse(readFileSync(join(reader, 'sidecar.json'), 'utf8')).restart_policy, 'always');
-  for (const name of readdirSync(reader)) {
-    if (name.endsWith('.mjs')) copyFileSync(join(reader, name), join(tmp, name));
-  }
-  // Give each public route a distinct tiny payload. No UI bundle or vendor assets needed.
-  mkdirSync(join(tmp, 'modules'));
-  for (const name of readdirSync(join(reader, 'modules'))) {
-    if (name.endsWith('.js')) writeFileSync(join(tmp, 'modules', name), name);
-  }
-
-  const sdk = join(tmp, 'node_modules', 'sidecar_sdk');
-  mkdirSync(sdk, { recursive: true });
-  writeFileSync(join(sdk, 'package.json'), JSON.stringify({ main: 'index.mjs' }));
-  writeFileSync(join(sdk, 'index.mjs'), `
-    import assert from 'node:assert/strict';
-    import { appendFileSync, readdirSync } from 'node:fs';
-    export class SidecarApp {
-      pages = new Map();
-      page(path, handler) { this.pages.set(path, handler); }
-      api() {}
-      run() {
-        for (const name of readdirSync('modules')) {
-          const route = this.pages.get('/modules/' + name);
-          assert.ok(route, 'Missing module route: ' + name);
-          const response = route();
-          assert.equal(response.status, 200, name);
-          assert.equal(response.body.toString(), name);
-        }
-        appendFileSync('store-worker.mjs', '// fixture update');
-        console.log('sidecar updated worker');
-        // Keep the simulated host alive while the unref'ed restart timer runs.
-        setTimeout(() => { throw new Error('Sidecar did not exit after worker update'); }, 5000);
-      }
-    }
-  `);
-  const result = spawnSync(process.execPath, ['main.mjs'], {
-    cwd: tmp, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL',
-    env: {
-      ...process.env, PDF_READER_STANDALONE: '0',
-      PDF_READER_NOTES_DIR: join(tmp, 'notes'), PDF_READER_RUN_DIR: join(tmp, 'run'),
-    },
-  });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
-  assert.ok(result.stdout.includes('sidecar updated worker'), result.stdout);
 });
 
 test('standalone reader HTTP server starts on 127.0.0.1 and passes --self-test', () => {

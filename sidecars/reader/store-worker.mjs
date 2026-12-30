@@ -1,110 +1,9 @@
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { clip } from './reader-runtime.mjs';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-function locatePdfStore() {
-  const candidates = [
-    join(__dirname, '..', '..', 'server', 'pdf_store.py'), // repo / plugin layout
-    join(__dirname, '..', 'pdf_store.py'), // PyPI wheel layout
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  throw new Error(`pdf_store.py not found (checked: ${candidates.join(', ')})`);
+// One lazy JSON Lines connection. The gateway supplies the child launcher,
+// including its interpreter, storage locations and runtime scope.
+function clipLog(text, limit) {
+  return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
 
-function locatePython() {
-  const envPy = String(process.env.PDF_READER_PYTHON || '').trim();
-  if (envPy) {
-    if (!envPy.includes('/') && !envPy.includes('\\')) return envPy;
-    if (existsSync(envPy)) return envPy;
-  }
-  const candidates = [
-    '/opt/miniconda3/bin/python3',
-    join(homedir(), 'miniconda3', 'bin', 'python3'),
-    '/opt/homebrew/bin/python3',
-    '/usr/local/bin/python3',
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
-  return 'python3';
-}
-
-function startStore(notesRoot, runDir) {
-  const storeScript = locatePdfStore();
-  const pyBin = locatePython();
-  return spawn(pyBin, ['-u', storeScript, '--stdio-worker'], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      PYTHONUTF8: '1',
-      PDF_READER_NOTES_DIR: notesRoot,
-      PDF_READER_RUN_DIR: runDir,
-    },
-  });
-}
-
-// Each gateway owns its worker processes. Slow saves and serial Vision calls
-// must not queue behind, or stall, interactive storage operations.
-export function createStoreWorkers({ notesRoot, runDir }) {
-  const start = () => startStore(notesRoot, runDir);
-  const worker = new StoreWorker(start);
-  let visionWorker = null;
-  let visionBusy = false;
-  let visionIdleTimer = null;
-  let exportWorker = null;
-
-  async function runVision(params) {
-    // Keep Vision OCR strictly serial off the main storage worker, reusing one warm worker
-    // across consecutive page OCR calls and releasing it after 30s idle.
-    if (visionBusy) throw new Error('Local OCR is busy. Retry when it finishes.');
-    visionBusy = true;
-    clearTimeout(visionIdleTimer);
-    visionIdleTimer = null;
-    if (!visionWorker) visionWorker = new StoreWorker(start);
-    try {
-      return await visionWorker.call('book_index', params, null);
-    } finally {
-      visionBusy = false;
-      visionIdleTimer = setTimeout(() => {
-        if (!visionBusy && visionWorker) {
-          visionWorker.shutdown();
-          visionWorker = null;
-        }
-      }, 30000);
-      visionIdleTimer.unref?.();
-    }
-  }
-
-  async function exportPdf(params) {
-    if (exportWorker) throw new Error('Another PDF export is running.');
-    // A stalled save must never block the storage queue or a subsequent export.
-    const isolated = exportWorker = new StoreWorker(start);
-    try {
-      return await isolated.call('export_annotated_pdf', { ...params, deadline_ms: Date.now() + 90000 }, 90000);
-    } finally {
-      isolated.shutdown();
-      exportWorker = null;
-    }
-  }
-
-  function shutdown() {
-    clearTimeout(visionIdleTimer);
-    exportWorker?.shutdown();
-    visionWorker?.shutdown();
-    worker.shutdown();
-  }
-
-  return { worker, runVision, exportPdf, shutdown };
-}
-
-// One lazy JSON Lines connection, restarted only for a subsequent call.
 export class StoreWorker {
   constructor(start) {
     this.start = start;
@@ -134,7 +33,7 @@ export class StoreWorker {
         try {
           msg = JSON.parse(line);
         } catch {
-          console.error('[pdf-reader][py-store] non-JSON stdout:', clip(line, 300));
+          console.error('[pdf-reader][py-store] non-JSON stdout:', clipLog(line, 300));
           continue;
         }
         const entry = this.pending.get(msg?.id);
@@ -149,7 +48,7 @@ export class StoreWorker {
     child.stderr.setEncoding('utf-8');
     child.stderr.on('data', (chunk) => {
       const text = String(chunk || '').trim();
-      if (text) console.error('[pdf-reader][py-store]', clip(text, 800));
+      if (text) console.error('[pdf-reader][py-store]', clipLog(text, 800));
     });
 
     const onDown = (reason) => {
