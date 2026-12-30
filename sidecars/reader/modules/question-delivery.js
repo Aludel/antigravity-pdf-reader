@@ -36,6 +36,14 @@ export function catalogText(value) {
   return publicText(value) && !/^orca\s| --/i.test(value);
 }
 
+// A legacy label may contain a brand name or a spaced dash. This permits
+// replacing or clearing the record only. IDs and visible names stay strict.
+export function validStoredLabel(value) {
+  if (catalogText(value)) return true;
+  return publicText(value) && !/[\\/;|&$`<>]|\s--(?:\S|$)|\s-[^\s-]/.test(value)
+    && !/^orca\s+(?:agent|bot|worktree|repo|terminal|orchestration|skills|status|open|help|version)\b/i.test(value);
+}
+
 export function displayName(value, fallback, id) {
   return value !== id && catalogText(value) && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ._+:,()·#–—-]*$/u.test(value)
       && !/^[a-f0-9-]{32,}$/i.test(value) ? value : fallback;

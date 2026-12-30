@@ -116,11 +116,15 @@ test('a valid but unreadable old default keeps only its version for replacement 
   for (const labels of [
     { modelLabel: 'Flash [Preview]' }, { modelLabel: target.model },
     { agentName: 'Agent [Preview]' }, { effortLabel: 'High [Beta]' },
+    ...['agentName', 'modelLabel', 'effortLabel'].flatMap(key => [
+      { [key]: 'Orca Mini' }, { [key]: 'Flash -- Preview' },
+    ]),
   ]) {
     const old = { ...savedDefault, target: { ...target, ...labels } };
     for (const replacement of [null, { ...target, revision: 'directory' }]) {
       const calls = [];
       const store = createDefaultStore(async body => {
+        assert.ok(!['agentName', 'modelLabel', 'effortLabel'].some(key => Object.hasOwn(body, key)));
         calls.push([body.op, body.version]);
         if (body.op === 'default_get') return old;
         return { ok: true, version: 'b'.repeat(64), target: body.op === 'default_clear' ? null : target };
@@ -341,6 +345,12 @@ test('a malformed saved record cannot arm a target and a no-effort default stays
     { ...savedDefault, target: { ...noEffort, modelLabel: 'orca agent launch --model secret' } },
     { ...savedDefault, target: { ...noEffort, effortLabel: 'High' } },
     { ...savedDefault, target: { ...noEffort, modelLabel: null } },
+    { ...savedDefault, target: { ...noEffort, model: 'Orca Mini' } },
+    { ...savedDefault, target: { ...savedDefault.target, effort: 'Flash -- Preview' } },
+    ...['agentName', 'modelLabel', 'effortLabel'].flatMap(key =>
+      ['orca agent launch', 'Flash --model example', 'Orca Mini /path', 'Flash -- Preview\u202e'].map(value => ({
+        ...savedDefault, target: { ...savedDefault.target, [key]: value },
+      }))),
     { ...savedDefault, target: { ...noEffort, modelLabel: 'Flash\u202e [Preview]' } },
     { ...savedDefault, target: { ...noEffort, modelLabel: 'Flash [Preview]', extra: true } },
   ]) {
@@ -402,6 +412,7 @@ test('model choices show a readable source even when the catalog has no distinct
     { id: '["origin","variant"]', label: '["origin","variant"]' },
     { id: 'opaque-string-3', label: 'orca agent launch --model sample' },
     { id: 'opaque-string-4', label: '01010101-1234-1234-1234-123456789001' },
+    { id: 'opaque-string-5', label: 'Orca Mini' }, { id: 'opaque-string-6', label: 'Flash -- Preview' },
   ];
   const rows = modelOptions(models);
   assert.deepEqual(rows.map(row => row.id), models.map(row => row.id));
@@ -412,6 +423,7 @@ test('model choices show a readable source even when the catalog has no distinct
   assert.notEqual(rows[4].label, rows[5].label);
   for (const row of rows) {
     assert.doesNotMatch(row.label, /\[|\]|"|opaque-string|deepseek-official|deepseek-account|orca agent|01010101/);
+    assert.doesNotMatch(row.label, /Orca Mini|Flash -- Preview/);
   }
 });
 

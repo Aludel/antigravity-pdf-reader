@@ -3,7 +3,8 @@
 import { emit, on } from './bus.js';
 import { tr } from './state.js';
 import {
-  catalogText, currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca, validWorkspaceName,
+  catalogText, currentChat, describeTarget, discoveryNotice, displayName, modelOptions, requestOrca,
+  validStoredLabel, validWorkspaceName,
 } from './question-delivery.js';
 
 const hasStoredDefault = record => Boolean(record?.target || record?.needsChange);
@@ -30,9 +31,10 @@ function decodeRecord(data) {
   if (version === null || !target) return null;
   const { agent, agentName, model, modelLabel, effort, effortLabel, workspace } = target;
   // Match the seven public fields. A corrupt record cannot authorize even a clear.
-  if (Object.keys(target).length !== 7 || ![agent, agentName, model, modelLabel].every(catalogText)
+  if (Object.keys(target).length !== 7 || ![agent, model].every(catalogText)
       || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(agent) || !validWorkspaceName(workspace)
-      || (effort === null ? effortLabel !== null : ![effort, effortLabel].every(catalogText))) return null;
+      || ![agentName, modelLabel].every(validStoredLabel)
+      || (effort === null ? effortLabel !== null : !catalogText(effort) || !validStoredLabel(effortLabel))) return null;
   // Keep only the version for replacing or clearing an old, unreadable default.
   if (defaultWarning(target)) return { version, target: null, needsChange: true };
   const [row] = modelOptions([{ id: model, label: modelLabel }]);
