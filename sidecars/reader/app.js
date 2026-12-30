@@ -17,6 +17,7 @@ import { COLORS, createReaderPreferences } from './modules/prefs.js';
 import { clamp, mergeRects, quarterTurnRect, selectionRect, unionRects } from './modules/geometry.js';
 import { cleanQuote, matchQuote } from './modules/quotes.js';
 import { createReaderMenus } from './modules/menus.js';
+import { currentChat } from './modules/question-delivery.js';
 
 const { pdfjsLib, pdfjsViewer } = globalThis;
 
@@ -3185,6 +3186,24 @@ function closeFloating() {
 }
 
 const readerSettings = $('reader-settings');
+let aiSettings, settingsVisit = 0;
+
+async function openAISettings() {
+  const visit = ++settingsVisit;
+  $('settings-ai-group').hidden = $('settings-ai-jump').hidden = true;
+  $('settings-intro').textContent = T().settingsLabels['settings-intro'];
+  if (!window.__pdfReaderLoadDefaults || currentChat()) return;
+  try {
+    const module = await window.__pdfReaderLoadDefaults();
+    if (visit !== settingsVisit || !readerSettings.open || currentChat()) return;
+    aiSettings ??= module.createDefaultSettings(readerSettings);
+    aiSettings.open();
+  } catch {
+    if (visit === settingsVisit && readerSettings.open) {
+      $('settings-intro').textContent = S.lang === 'zh' ? '模型设置加载失败，请重新打开设置。' : 'Could not load model settings. Reopen settings to retry.';
+    }
+  }
+}
 
 function syncReaderSettings() {
   $('settings-lang').value = S.lang;
@@ -3214,12 +3233,13 @@ $('btn-settings').addEventListener('click', () => {
   $('btn-settings').focus({ preventScroll: true });
   readerSettings.showModal();
   $('settings-title').focus({ preventScroll: true });
+  void openAISettings();
 });
 
 readerSettings.querySelector('form').addEventListener('submit', async event => {
   event.preventDefault();
   const done = $('settings-done');
-  if (done.disabled) return;
+  if (done.disabled || aiSettings?.blockDone()) return;
   done.disabled = true;
   readerSettings.querySelector('.reader-settings-content').inert = true;
   try {
@@ -3232,6 +3252,9 @@ readerSettings.querySelector('form').addEventListener('submit', async event => {
 });
 
 readerSettings.addEventListener('close', () => {
+  if (readerSettings.open) return;
+  ++settingsVisit;
+  aiSettings?.close();
   // Native focus restoration is synchronous, but this event arrives later.
   const active = document.activeElement;
   if (active && active !== document.body && !readerSettings.contains(active)) return;
@@ -4714,6 +4737,7 @@ async function boot() {
       const p = div.getBoundingClientRect();
       const display = rects.map(displayedRect);
       return {
+        pageLeft: p.left, pageRight: p.right,
         left: p.left + p.width * Math.min(...display.map(r => r[0])),
         top: p.top + p.height * Math.min(...display.map(r => r[1])),
         right: p.left + p.width * Math.max(...display.map(r => r[0] + r[2])),

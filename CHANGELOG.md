@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Review, translate, explain or summarize a selection or a page from the in-page composer. An opt-in standalone Orca connection lets readers choose a local workspace’s Agent, model and supported effort. Each question starts a dedicated chat. Host and clipboard handoffs remain available.
+- Save a default Agent, model and effort for the current notes library and Orca workspace, or switch temporarily in the pane. A change in another window cannot redirect an existing question.
 - Restore each Agent’s own waiting animation. Collapse the pane to show a transparent icon over the page. Reduced motion keeps the icon still.
 - Refine the reader toolbar, notes drawer and split view across screen sizes. Improve keyboard focus, page names and saving reading position when a tab goes into the background.
 

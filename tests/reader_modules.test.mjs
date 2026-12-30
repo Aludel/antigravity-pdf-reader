@@ -9,7 +9,8 @@ import { createReaderPreferences } from '../sidecars/reader/modules/prefs.js';
 import {
   agentOptions, createQuotedDraft, editQuote, effortName, message, modelOptions, quoteReply, runTurn, sameTarget, withoutQuote,
 } from '../sidecars/reader/modules/reader-orca.js';
-import { formatPageSpan, quickActions, replyScrollDelta } from '../sidecars/reader/modules/reader-chat.js';
+import { defaultAction, formatPageSpan, quickActions, replyScrollDelta } from '../sidecars/reader/modules/reader-chat.js';
+import { createDefaultSettings, createDefaultStore, store as defaultStore } from '../sidecars/reader/modules/reader-defaults.js';
 import { setLang } from '../sidecars/reader/modules/state.js';
 
 const issued = { ok: true, ticket: 'ab'.repeat(16) };
@@ -81,6 +82,198 @@ test('a changed draft, cancelled view or stale destination prevents commit', asy
     assert.deepEqual(calls, stage === 'issue' ? ['issue'] : ['issue', 'prepare']);
     assert.equal(result.answer, undefined);
     if (reason !== 'cancelled') assert.equal(result.code, reason);
+  }
+});
+
+test('a default pins the displayed tuple and saved version without a live catalog revision', async () => {
+  const { revision, ...fields } = localTurn().target;
+  const target = { ...fields, defaultVersion: 'b'.repeat(64) };
+  const calls = [];
+  const result = await runTurn(localTurn({ target }), async body => {
+    calls.push(body);
+    if (body.op === 'issue') return issued;
+    return { status: 'error', code: 'stale' };
+  }, tick);
+  assert.deepEqual(calls.shift(), { ...localTurn().slot, op: 'issue' });
+  assert.deepEqual(calls, [{ ...localTurn().slot, op: 'prepare', ticket: issued.ticket, agent: target.agent, model: target.model,
+    effort: target.effort, defaultVersion: target.defaultVersion }]);
+  assert.equal(result.code, 'stale');
+  const mixed = await runTurn(localTurn({ target: { ...target, revision } }), () => assert.fail('mixed credentials'), tick);
+  assert.equal(mixed.code, 'invalid');
+  assert.equal(sameTarget(target, { ...target, defaultVersion: 'a'.repeat(64) }), false);
+});
+
+const emptyDefault = { ok: true, version: null, target: null };
+const savedDefault = {
+  ok: true, version: 'a'.repeat(64),
+  target: { agent: 'dsh', agentName: 'DeepSeek Harness', workspace: 'Sample library',
+    model: '["deepseek-account","flash"]', modelLabel: 'Flash (DeepSeek Account)', effort: 'high', effortLabel: 'High' },
+};
+
+test('setting and clearing a default use only the reviewed tuple and the version shown in settings', async t => {
+  t.after(() => setLang('en'));
+  const calls = [];
+  const cleared = { ...emptyDefault, version: 'b'.repeat(64) };
+  const replies = [emptyDefault, savedDefault, cleared, cleared, { ...savedDefault, version: 'c'.repeat(64) }];
+  const store = createDefaultStore(async body => {
+    calls.push(body);
+    return replies.shift();
+  });
+  const first = await store.read();
+  const choice = { ...savedDefault.target, revision: 'live-only', question: 'Must not leave the editor' };
+  const { version, target } = await store.change(first.version, choice);
+  assert.equal(target.defaultVersion, savedDefault.version);
+  assert.equal(target.revision, undefined);
+  assert.equal(target.model, choice.model);
+  assert.equal(target.workspace, choice.workspace);
+  setLang('zh');
+  assert.equal(target.label, 'DeepSeek Harness · Account · Flash · 高');
+  setLang('en');
+  assert.equal(target.label, 'DeepSeek Harness · Account · Flash · High');
+  assert.equal((await store.change(first.version, null)).code, 'conflict');
+  assert.equal((await store.change(version, target)).code, 'invalid');
+  assert.equal((await store.change(version, null)).target, null);
+  assert.equal(store.record.version, cleared.version);
+  assert.equal((await store.change(cleared.version, null)).code, 'invalid');
+  assert.equal((await store.change(first.version, choice)).code, 'conflict');
+  assert.equal((await store.change(version, choice)).code, 'conflict');
+  assert.deepEqual(await store.read(), { version: cleared.version, target: null });
+  assert.equal((await store.change(cleared.version, choice)).target.model, choice.model);
+  const set = { op: 'default_set', agent: 'dsh', model: choice.model, effort: 'high', revision: 'live-only' };
+  assert.deepEqual(calls, [
+    { op: 'default_get' },
+    { ...set, version: null },
+    { op: 'default_clear', version },
+    { op: 'default_get' },
+    { ...set, version: cleared.version },
+  ]);
+});
+
+test('a clear without a fresh version requires a reload before another write', async () => {
+  for (const reply of [emptyDefault, { ...emptyDefault, version: savedDefault.version }]) {
+    const store = createDefaultStore(async ({ op }) => op === 'default_get' ? savedDefault : reply);
+    const { version } = await store.read();
+    assert.equal((await store.change(version, null)).code, 'unconfirmed');
+    assert.equal(store.record, undefined);
+    assert.equal((await store.change(version, null)).code, 'conflict');
+  }
+});
+
+test('a delayed read cannot replace a newer save and a double click never writes twice', async () => {
+  const old = pending(), saving = pending();
+  let reads = 0, writes = 0;
+  const store = createDefaultStore(body => {
+    if (body.op === 'default_get') return ++reads === 1 ? emptyDefault : old.promise;
+    writes++;
+    return saving.promise;
+  });
+  await store.read();
+  const late = store.read();
+  const choice = { ...savedDefault.target, revision: 'fresh' };
+  const updated = store.change(null, choice);
+  assert.equal((await store.change(null, choice)).code, 'busy');
+  saving.resolve(savedDefault);
+  await updated;
+  old.resolve(emptyDefault);
+  assert.equal(await late, null);
+  assert.equal(store.record.version, savedDefault.version);
+  assert.equal(writes, 1);
+});
+
+test('an open settings view can reload when another reader action supersedes its read', async t => {
+  const previous = { window: globalThis.window, document: globalThis.document };
+  const controls = new Map();
+  const control = id => {
+    if (!controls.has(id)) controls.set(id, Object.assign(new EventTarget(), { setAttribute() {} }));
+    return controls.get(id);
+  };
+  const late = pending(), calls = [];
+  globalThis.document = { getElementById: control };
+  globalThis.window = {
+    __PDF_READER_STANDALONE__: true, __pdfReaderLoadDefaults() {},
+    async fetch(path, init) {
+      calls.push(JSON.parse(init.body));
+      return calls.length === 1 ? late.promise : Response.json(emptyDefault);
+    },
+  };
+  window.top = window;
+  const dialog = Object.assign(new EventTarget(), { open: true });
+  t.after(() => {
+    dialog.open = false;
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  const settings = createDefaultSettings(dialog);
+  settings.open();
+  const edit = control('settings-ai-edit');
+  assert.ok(edit.disabled);
+  await defaultStore.read();
+  late.resolve(Response.json(savedDefault));
+  await tick();
+  assert.equal(edit.disabled, false);
+  assert.match(edit.textContent, /reload/i);
+  assert.equal(defaultStore.record.version, null);
+  assert.equal(control('settings-ai-clear').hidden, true, 'never offer to clear the stale result');
+  assert.equal(calls.length, 2, 'do not retry automatically');
+  await edit.onclick();
+  assert.equal(control('settings-ai-value').textContent, 'Not set');
+  assert.equal(control('settings-ai-status').textContent, '');
+  assert.deepEqual(calls, Array(3).fill({ op: 'default_get' }));
+  settings.close();
+});
+
+test('a conflicting or lost save requires a fresh read and is never retried', async () => {
+  for (const code of ['conflict', 'storage', 'unconfirmed']) {
+    const calls = [];
+    const store = createDefaultStore(async body => {
+      calls.push(body.op);
+      if (body.op === 'default_get') return savedDefault;
+      if (code === 'unconfirmed') throw new Error('lost receipt');
+      return { ok: true, status: 'error', code };
+    });
+    const { version } = await store.read();
+    assert.equal((await store.change(version, null)).code, code);
+    assert.equal(store.record, undefined);
+    assert.equal((await store.change(version, null)).code, 'conflict');
+    assert.deepEqual(calls, ['default_get', 'default_clear']);
+  }
+});
+
+test('a malformed saved record cannot arm a target and a no-effort default stays unambiguous', async () => {
+  const noEffort = { ...savedDefault.target, effort: null, effortLabel: null };
+  for (const broken of [
+    { ...savedDefault, version: 'stale' },
+    { ...emptyDefault, version: 'stale' },
+    { ...savedDefault, version: null },
+    { ...savedDefault, target: undefined },
+    { ...savedDefault, target: { ...noEffort, workspace: '/private/path' } },
+    { ...savedDefault, target: { ...noEffort, agentName: 'Agent /private/path' } },
+    { ...savedDefault, target: { ...noEffort, modelLabel: 'C:/private/name' } },
+    { ...savedDefault, target: { ...noEffort, modelLabel: 'orca agent launch --model secret' } },
+    { ...savedDefault, target: { ...noEffort, effortLabel: 'High' } },
+  ]) {
+    const store = createDefaultStore(async () => broken);
+    assert.equal((await store.read()).code, 'storage');
+    assert.equal(store.record, undefined);
+  }
+  const store = createDefaultStore(async () => ({ ...savedDefault, target: noEffort }));
+  const { target } = await store.read();
+  assert.equal(target.effort, null);
+  assert.equal(target.label, 'DeepSeek Harness · Account · Flash');
+});
+
+test('only an idle, unselected view follows a default change without user action', () => {
+  const next = { ...savedDefault.target, defaultVersion: savedDefault.version };
+  const old = { ...next, defaultVersion: 'b'.repeat(64) };
+  for (const occupied of [true, false]) {
+    assert.equal(defaultAction(null, next, occupied), 'keep');
+    assert.equal(defaultAction(localTurn().target, next, occupied), 'keep');
+    assert.equal(defaultAction(next, { ...next }, occupied), 'keep');
+    assert.equal(defaultAction(old, next, occupied), occupied ? 'stale' : 'apply');
+    assert.equal(defaultAction(old, undefined, occupied), occupied ? 'stale' : 'apply');
+    assert.equal(defaultAction(undefined, next, occupied), occupied ? 'keep' : 'apply');
   }
 });
 

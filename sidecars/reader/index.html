@@ -177,8 +177,48 @@
             </div>
           </div>
         </fieldset>
+        <fieldset id="settings-ai-group" class="reader-settings-group" hidden>
+          <legend id="settings-ai-title"></legend>
+          <div class="reader-settings-card">
+            <div id="settings-ai-summary">
+              <div class="settings-ai-row">
+                <div>
+                  <strong id="settings-ai-value"></strong>
+                  <p id="settings-ai-detail"></p>
+                </div>
+                <div class="settings-ai-actions">
+                  <button id="settings-ai-edit" type="button" aria-controls="settings-ai-editor" aria-expanded="false"
+                          aria-describedby="settings-ai-scope settings-ai-discovery"></button>
+                  <button id="settings-ai-clear" type="button" hidden></button>
+                </div>
+              </div>
+              <p id="settings-ai-discovery"></p>
+            </div>
+            <p id="settings-ai-scope"></p>
+            <div id="settings-ai-editor" role="group" aria-labelledby="settings-ai-title" tabindex="-1" hidden>
+              <div id="settings-ai-fields" hidden>
+                <div class="settings-ai-row">
+                  <strong id="settings-ai-workspace"></strong>
+                  <button id="settings-ai-refresh" type="button"></button>
+                </div>
+                <label><span id="settings-ai-agent-label"></span><select id="settings-ai-agent"></select></label>
+                <label hidden><span id="settings-ai-model-label"></span><select id="settings-ai-model"></select></label>
+                <label hidden><span id="settings-ai-effort-label"></span><select id="settings-ai-effort"></select></label>
+                <p id="settings-ai-catalog-status" role="status"></p>
+                <p id="settings-ai-risk"></p>
+              </div>
+              <div class="settings-ai-actions">
+                <button id="settings-ai-cancel" type="button"></button>
+                <button id="settings-ai-save" type="button" class="primary-btn small" disabled
+                        aria-describedby="settings-ai-workspace settings-ai-scope settings-ai-risk"></button>
+              </div>
+            </div>
+            <p id="settings-ai-status" role="status"></p>
+          </div>
+        </fieldset>
       </div>
       <form method="dialog" class="reader-settings-footer">
+        <button id="settings-ai-jump" type="button" aria-controls="settings-ai-group" hidden></button>
         <button id="settings-done" type="submit" class="primary-btn small" value="done">Done</button>
       </form>
     </dialog>
@@ -254,6 +294,7 @@
                 <button type="button" id="reader-chat-orca" aria-expanded="false" aria-controls="reader-chat-catalog"></button>
                 <button type="button" id="reader-chat-copy"></button>
               </div>
+              <button id="reader-chat-restore-default" type="button" hidden></button>
               <p id="reader-chat-discovery"></p>
               <div id="reader-chat-catalog" hidden>
                 <div class="chat-workspace">

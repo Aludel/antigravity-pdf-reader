@@ -1,4 +1,79 @@
 /* Keep the reviewed conversation and transport together across async requests. */
+import { apiPost } from './api.js';
+import { tr } from './state.js';
+
+export async function requestOrca(body) {
+  let timer;
+  try {
+    const data = await Promise.race([
+      apiPost('/api/reader-orca', body),
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timeout')), 16000); }),
+    ]);
+    if (data?.ok !== true) throw new Error('Invalid gateway response');
+    return data;
+  } finally { clearTimeout(timer); }
+}
+
+export function discoveryNotice() {
+  return tr('Finding models may open a temporary session. Availability depends on sign-in.',
+    '查找模型可能开启临时会话，实际可用性取决于登录。');
+}
+
+// The displayed label may describe a model on several accounts. Extract a
+// human-readable channel for the picker only. Never rebuild the request ID.
+export function displayName(value, fallback) {
+  return typeof value === 'string' && value && /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} ./_+:,()·#–—-]*$/u.test(value)
+      && !/^orca\s| --|^[a-f0-9-]{32,}$|[\s:(]\/\S/i.test(value) ? value : fallback;
+}
+
+function channelFor(id) {
+  if (!id.startsWith('[')) return '';
+  try {
+    const pair = JSON.parse(id);
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(part => typeof part === 'string')) return '';
+    if (pair[0] === 'deepseek-official' || pair[0] === 'api') return 'API';
+    if (pair[0] === 'deepseek-account' || pair[0] === 'account') return 'Account';
+    return displayName(pair[0].replace(/[-_]+/g, ' '), '');
+  } catch { return ''; }
+}
+
+export function modelOptions(models) {
+  const counts = new Map();
+  return models.map((model, index) => {
+    const source = channelFor(model.id);
+    const fallback = tr('Model ', '模型 ') + (index + 1);
+    let name = displayName(model.label, fallback);
+    if (source === 'API' || source === 'Account') {
+      name = name.replace(/\s*\((?:DeepSeek )?(?:API|Account)\)$/i, '') || fallback;
+    }
+    const key = JSON.stringify([source, name]);
+    const n = (counts.get(key) || 0) + 1;
+    counts.set(key, n);
+    if (n > 1) name += ' · ' + n;
+    return { ...model, source, name, label: source ? source + ' · ' + name : name };
+  });
+}
+
+export function effortName(level) {
+  if (!level) return '';
+  const known = { off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高' };
+  const label = displayName(level.label, displayName(level.value, tr('Effort', '档位')));
+  return Object.hasOwn(known, level.value) ? tr(label, known[level.value]) : label;
+}
+
+export function sameTarget(a, b) {
+  return a === b || Boolean(a && b &&
+    ['agent', 'model', 'effort', 'revision', 'defaultVersion', 'workspace'].every(key => a[key] === b[key]));
+}
+
+export function describeTarget(fields, row, level) {
+  return {
+    ...fields, model: row.id, modelName: row.name, source: row.source, effort: level?.value ?? null,
+    get levelName() { return effortName(level); },
+    get label() { return [fields.agentName, row.label, this.levelName].filter(Boolean).join(' · '); },
+  };
+}
+
 export function currentChat() {
   const sidecar = window.sidecar;
   const agent = sidecar?.agent;

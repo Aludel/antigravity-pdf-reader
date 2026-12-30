@@ -292,7 +292,7 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 .reader-settings p { margin: 5px 0 0; color: var(--ag-fg-muted); font-size: 12px; line-height: 1.45; }
 .reader-settings-content { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 18px; }
 .reader-settings-group { min-width: 0; margin: 0 0 12px; padding: 0; border: 0; }
-.reader-settings-group:last-child { margin-bottom: 0; }
+.reader-settings-group:last-child, .reader-settings-group:has(+ [hidden]) { margin-bottom: 0; }
 .reader-settings-group legend { margin-bottom: 3px; padding: 0; font-size: 12px; font-weight: 650; color: var(--ag-fg-muted); }
 .reader-settings-card { background: var(--ag-muted); border-radius: 10px; padding: 2px 12px; }
 .reader-settings-choice, .reader-settings-card > label { border-bottom: 1px solid var(--ag-border); }
@@ -357,6 +357,79 @@ body.night-pages .pr-hl { mix-blend-mode: screen; opacity: 0.55; }
 }
 .reader-settings-footer { display: flex; justify-content: flex-end; padding: 10px 18px 12px; border-top: 1px solid var(--ag-border); }
 .reader-settings-footer button { min-height: 32px; }
+#settings-ai-group { overflow-wrap: anywhere; }
+#settings-ai-group .reader-settings-card { padding-block: 10px; }
+#settings-ai-group p:empty { display: none; }
+#settings-ai-group :is(p, strong) { min-width: 0; }
+.settings-ai-row, .settings-ai-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px 10px;
+  flex-wrap: wrap;
+}
+.settings-ai-row { justify-content: space-between; }
+#settings-ai-summary .settings-ai-row > div:first-child { min-width: 0; flex: 1 1 185px; }
+#settings-ai-group button:not(.primary-btn), #settings-ai-jump {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ag-accent);
+  background: transparent;
+  border: none;
+  padding: 4px 7px;
+  min-height: 32px;
+  border-radius: 7px;
+}
+#settings-ai-group #settings-ai-edit { background: var(--ag-card); }
+#settings-ai-group #settings-ai-clear { color: var(--ag-fg-2); }
+#settings-ai-group button:enabled:hover, #settings-ai-jump:hover { text-decoration: underline; }
+#settings-ai-group button:disabled { opacity: .5; cursor: default; }
+#settings-ai-group :is(button, select):focus-visible { outline: 2px solid var(--ag-accent); outline-offset: 1px; }
+#settings-ai-editor { margin-top: 6px; scroll-margin-block: 8px; }
+#settings-ai-editor label {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ag-fg-2);
+}
+#settings-ai-editor select {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--ag-card-border);
+  padding-inline: 6px;
+  background: var(--ag-card);
+  color: var(--ag-fg);
+  font: 13px var(--ag-font);
+}
+#settings-ai-workspace { flex: 1; font-size: 12px; }
+#settings-ai-editor .settings-ai-actions { margin-top: 10px; justify-content: flex-end; }
+#settings-ai-editor #settings-ai-save { min-height: 34px; }
+#settings-ai-group #settings-ai-status { color: var(--ag-fg-2); }
+#settings-ai-jump { margin-inline-end: auto; }
+@media (min-height: 760px) and (min-width: 481px) {
+  #settings-ai-jump { display: none; }
+}
+@media (max-height: 440px) {
+  /* Keep the save result beside the model controls on a short screen. */
+  #settings-ai-group .reader-settings-card:has(#settings-ai-editor[hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #settings-ai-summary { display: contents; }
+  #settings-ai-status { grid-row: 2; }
+}
+@media (max-width: 420px) {
+  #settings-ai-editor label { grid-template-columns: minmax(0, 1fr); }
+  #settings-ai-summary .settings-ai-actions { width: 100%; justify-content: space-between; }
+}
+@media (pointer: coarse), (max-width: 420px) {
+  #settings-ai-group :is(button:not(.primary-btn), select), #settings-ai-editor #settings-ai-save,
+  #settings-ai-jump { min-height: 44px; }
+}
 @media (pointer: coarse) {
   .reader-settings-row { min-height: 44px; }
   .reader-settings-footer button { min-height: 40px; }
@@ -2727,6 +2800,7 @@ body.ns-resizing .split-resizer::before {
 }
 #reader-chat-model-details { flex: none; max-width: 64%; white-space: pre; }
 #reader-chat-destination { display: block; margin-inline-start: 5px; }
+#reader-chat-destination.chat-default-scope { white-space: normal; overflow-wrap: anywhere; line-height: 1.35; }
 #reader-chat-send, #reader-chat-stop {
   display: inline-flex;
   align-items: center;
@@ -2791,6 +2865,14 @@ body.ns-resizing .split-resizer::before {
 }
 #reader-chat .chat-routes { margin-bottom: 4px; padding: 3px; border-radius: 11px; background: var(--ag-muted); }
 #reader-chat .chat-routes button { flex: auto; font-weight: 600; }
+#reader-chat .chat-picker-body #reader-chat-restore-default {
+  display: block;
+  width: 100%;
+  text-align: start;
+  color: var(--ag-accent);
+  padding-block: 7px;
+  overflow-wrap: anywhere;
+}
 #reader-chat .chat-routes #reader-chat-orca {
   background: var(--ag-card);
   color: var(--ag-accent);
@@ -2897,12 +2979,22 @@ body.night-pages #reader-chat-open .reader-chat-light:is([data-agent="openai"], 
   color: #f4f7f6;
   --chat-glyph-edge: #19191c;
 }
+/* The reserved strip below the viewer follows the interface, even with night pages. */
+.stage.tight-sidebar #reader-chat-open .reader-chat-light:is([data-agent="openai"], [data-agent="generic"]) {
+  color: var(--ag-fg);
+  --chat-glyph-edge: var(--reading-bg);
+}
 #reader-chat-open .ab-svg-openai {
   stroke: var(--chat-glyph-edge);
   stroke-linejoin: round;
   paint-order: stroke fill;
 }
 #reader-chat-open .ab-ellipsis { text-shadow: 0 0 1px var(--chat-glyph-edge); }
+.stage.tight-sidebar #reader-chat-open .ab-ellipsis {
+  text-shadow: none;
+  -webkit-text-stroke: 1px var(--chat-glyph-edge);
+  paint-order: stroke fill;
+}
 
 /* The source tint is in memory; it is never saved as an annotation. */
 ::highlight(reader-chat-source) {
