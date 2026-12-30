@@ -12,11 +12,23 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 MARKER = "PDF Reader release smoke fixture"
-ASSETS = (
-    "index.html", "main.mjs", "store-worker.mjs", "modules/main.js", "modules/knowledge.js",
+REQUIRED_ASSETS = {
+    "index.html", "main.mjs", "store-worker.mjs", "reader-runtime.mjs", "reader-poll.mjs", "reader-state.mjs",
+    "modules/main.js", "modules/knowledge.js",
     "vendor/pdfjs/build/pdf.worker.min.mjs", "vendor/katex/katex.min.js",
     "vendor/katex/fonts/KaTeX_Main-Regular.woff2",
-)
+}
+
+
+def check_assets(assets):
+    # Discover new entries and modules from the checkout, even if omitted from the bundle.
+    reader = Path(__file__).resolve().parents[1] / "sidecars" / "reader"
+    expected = REQUIRED_ASSETS.copy()
+    for pattern in ("*.mjs", "*.js", "*.html", "*.css", "modules/*.js"):
+        expected.update(path.relative_to(reader).as_posix() for path in reader.glob(pattern))
+    for asset in sorted(expected):
+        if not assets.joinpath(asset).is_file():
+            raise ValueError(f"Missing bundled reader asset: {asset}")
 
 
 def target(kind, version, bundle):
@@ -62,9 +74,7 @@ def main():
     reference = json.loads(args.reference_manifest.read_text(encoding="utf-8"))
     expected_tools = {tool["name"] for tool in reference["tools"]}
     command, argv, host, assets = target(args.kind, args.version, args.bundle)
-    for asset in ASSETS:
-        if not assets.joinpath(asset).is_file():
-            raise ValueError(f"Missing bundled reader asset: {asset}")
+    check_assets(assets)
     with TemporaryDirectory(prefix="pdf-release-") as temp:
         root = Path(temp)
         pdf = root / "fixture.pdf"
