@@ -95,7 +95,19 @@ for index, path in enumerate(sys.argv[1:]):
 
   const cases = {
     async library() {
-      const page = await open(alpha);
+      // Let boot finish, but keep the post-open snapshot from before Beta was registered.
+      let opening;
+      const page = await open(alpha, { prepare: async p => {
+        let reads = 0;
+        opening = await holdResponse(p, '/api/library', () => ++reads === 2);
+      } });
+      const finishOpen = await opening.wait();
+      async function deliver(finish) {
+        const response = page.waitForResponse('**/api/library');
+        await finish();
+        await (await response).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
       const trigger = page.locator('#btn-library');
       const menu = page.locator('#library-menu');
       const book = title => menu.getByRole('menuitem').filter({ has: page.getByText(title, { exact: true }) });
@@ -114,6 +126,8 @@ for index, path in enumerate(sys.argv[1:]):
       await book('Beta').waitFor();
       assert.equal(await menu.locator('button:focus .mi-title').innerText(), selected);
       await refresh.unroute();
+      await deliver(finishOpen);
+      await opening.unroute();
       await page.keyboard.press('Escape');
 
       // Dismissing the popup must invalidate a pending refresh, even if
@@ -122,12 +136,10 @@ for index, path in enumerate(sys.argv[1:]):
       await trigger.press('Space');
       const finish = await late.wait();
       assert.ok(await menu.isVisible(), 'Show recent books while the library request is pending');
+      assert.equal(await book('Beta').count(), 1, 'A late post-open response must not roll back the cached menu');
       await page.keyboard.press('Escape');
       await page.locator('#btn-more').press('Enter');
-      const response = page.waitForResponse('**/api/library');
-      await finish();
-      await (await response).finished();
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await deliver(finish);
       assert.equal(await menu.isVisible(), false);
       assert.equal(await page.locator('#more-menu button:focus').count(), 1);
       await page.close();

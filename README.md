@@ -163,7 +163,7 @@ bash bin/install.sh --target deepseek-harness
 | 1-Step Area Marquee / Crop | `A` or hold `Option`/`Alt` + drag (exit via `Esc`, `⌘E`, or top-bar pill) |
 | Ask about selection or crop | Select text or crop an area → **Ask & annotate** or **＋ Add to chat** |
 | Split Notes & Page Note | `N` (or click **Notes** in the top bar / **＋ Page Note** in the `☰` drawer) |
-| Switch tabs without turning the page | With a drawer tab focused, use `←` / `→` to switch between **Contents** and **Notes**. In the notes editor, move between the page and book tabs with the same keys, then press `Enter` or `Space` to switch. |
+| Switch tabs without turning the page | With a drawer tab focused, use `←` / `→` to switch between **Contents** and **Notes**. In split notes, focus the page tab or **Book Notes**. Use `←` / `→` to move focus, then press `Enter` or `Space` to switch. |
 | Resize side-by-side notes | Focus the divider. Use `←` / `→` to adjust the width, or `Home` to restore the default. |
 | Knowledge Map | `K` (`Esc` cancels active interaction or closes when idle) |
 | Undo / Redo annotations | `⌘Z` / `⌘⇧Z` |

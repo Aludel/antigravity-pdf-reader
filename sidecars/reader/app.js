@@ -2148,9 +2148,15 @@ function pickAndOpen() {
   return requestDocument(async () => (await api('/api/pick')).doc);
 }
 
+let libraryRequest = 0;
+let appliedLibraryRequest = 0;
+
 async function loadLibrary(current) {
+  const request = ++libraryRequest;
   const r = await api('/api/library');
-  if (current && !current()) return;
+  // A dismissed or failed menu refresh must not supersede a valid boot or document load.
+  if (request < appliedLibraryRequest || (current && !current())) return;
+  appliedLibraryRequest = request;
   S.library = r.docs || [];
   S.typora = Boolean(r.typora);
   if (r.version) S.version = String(r.version).replace(/^v/i, '');
