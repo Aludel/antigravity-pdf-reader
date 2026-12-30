@@ -39,7 +39,7 @@ In-page chat, annotations and tray questions use the receiving Agent conversatio
 - **Chat where you read**: Select a passage and choose **Chat here** to open a compact pane beside it. Collapse it while reading and reopen it for replies. Your host’s native chat and model controls remain available.
 - **Explicit, Auditable Context Sharing**: Selecting text or collecting crops in the tray stays strictly local until you confirm sending. Nothing is silently streamed to a model, and your original PDF file is never modified.
 - **Built for Long-Form Technical & Academic Study**: Dual-column reordering, header/footer denoising, printed book page offsets, offline KaTeX math rendering, local macOS Vision OCR, per-book knowledge maps, and persistent book project workspaces turn reading into durable knowledge.
-- **Local-First & Zero npm Dependencies**: Runs on built-in Node.js APIs plus a single Python standard-library + PyMuPDF storage kernel (`server/pdf_store.py`).
+- **Local-First & Zero npm Dependencies**: The reader uses built-in Node.js APIs. Its Python worker shares the MCP server’s local storage layer and uses PyMuPDF for PDF operations.
 - **Agent annotations**: Save an answer as a reader annotation anchored to the selected text or crop. Export a separate annotated copy to share it; the original PDF stays unchanged.
 ---
 
@@ -206,14 +206,16 @@ The knowledge-map interface loads on first use, not on PDF open. Turn off **Know
 plugin.json / manifest.json / package.json   Host manifests (Antigravity, Claude Desktop .mcpb, dsh)
 bin/mcp-launcher.mjs & bin/install.sh        Cross-platform Python/uv auto-discovery launcher & unified installer
 server/mcp_server.py & chatgpt_mcp.py        19-tool FastMCP server & ChatGPT private connector (3 tools + optional reply)
-server/pdf_store.py & pdf_db.py              Pure-stdlib storage kernel, SQLite store, Markdown merge & stdio RPC
+server/pdf_store.py & pdf_db.py              Storage, SQLite transactions, Markdown merge and stdio entry point
+server/pdf_rpc_*.py & pdf_preferences.py     Reader requests by domain and versioned library preferences
 server/pdf_layout.py & pdf_ocr_mac.py        Dual-column reorder, BM25 search, native annotations & macOS Vision OCR
 server/pdf_export.py & pdf_appendix.py       Single-file annotated PDF copy, printable summary & knowledge cards
 server/pdf_index.py, pdf_graph.py,           Resumable indexing, staged AI graph proposals, knowledge cards,
   pdf_knowledge.py & pdf_mastery.py          mastery evaluation & per-book AI link suggestions
 server/pdf_project.py                        Per-book project workspace (`AGENTS.md`, `STATUS.md`, memory files)
-sidecars/reader/                             pdf.js viewer, thin Node gateway (`main.mjs`), offline KaTeX,
-                                             modular UI (`modules/`), and dedicated `knowledge.css`
+sidecars/reader/main.mjs                     Node gateway, routes and embedded or standalone asset delivery
+  store-worker.mjs & reader-*.mjs            Python workers, reader state, host commands and runtime files
+  app.js, loader.js & modules/               PDF.js viewer, offline KaTeX, menus, settings and annotations
 skills/ & .agents/skills/ & rules/AGENTS.md  Synced cross-host skills (`pdf-reader`, `pdf-init`) & safety rules
 ```
 

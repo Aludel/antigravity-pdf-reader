@@ -39,7 +39,7 @@
 - **边读边问**：选中文字后点「就地对话」，在原文旁的小窗里接着问；也可以点右下角「对话」从空白问题开始。宿主原有的对话框和模型切换功能照常可用。
 - **边界清晰的本地优先设计**：选文、框选截图和托盘收集在确认发送前完全留在本地，不会静默上传；所有高亮、批注和导图均存入本地笔记库，源 PDF 文件保持原样。
 - **面向长文与专业书籍的精读闭环**：双栏论文重排与页眉页脚去噪、印刷书页偏移映射、离线 KaTeX 数学公式渲染、macOS 原生 Vision 本地 OCR、按书隔离的知识导图与单书项目工作区，让阅读直接沉淀为可复用的知识。
-- **轻量易部署**：Node.js 端零第三方依赖（无需 `npm install`），Python 端由单一标准库 + PyMuPDF 存储内核统一驱动。
+- **轻量易部署**：阅读器使用 Node.js 内置 API，无需 `npm install`。Python 工作进程与 MCP 服务共用本地存储层，通过 PyMuPDF 处理 PDF。
 - **提问并批注**：选中文字或框选图片后，Agent 的回答会作为阅读器批注保存在选区旁。源 PDF 不变；需要分享时，可另行导出带批注的 PDF 副本。
 ---
 
@@ -206,14 +206,16 @@ bash bin/install.sh --target deepseek-harness
 plugin.json / manifest.json / package.json   多宿主清单（Antigravity、Claude Desktop .mcpb、dsh）
 bin/mcp-launcher.mjs & bin/install.sh        跨平台 Python/uv 自动探测启动器与统一安装脚本
 server/mcp_server.py & chatgpt_mcp.py        通用 FastMCP 服务端（19 项）与 ChatGPT 私有连接器（默认 3 项，可选页内回传）
-server/pdf_store.py & pdf_db.py              纯标准库单一存储内核、SQLite 数据库、Markdown 合并与 stdio RPC
+server/pdf_store.py & pdf_db.py              本地存储、SQLite 事务、Markdown 合并与 stdio 入口
+server/pdf_rpc_*.py & pdf_preferences.py     按业务拆分的阅读器请求处理、带版本的笔记库偏好设置
 server/pdf_layout.py & pdf_ocr_mac.py        双栏重排、BM25 检索、原生批注读取与 macOS Vision 本地 OCR
 server/pdf_export.py & pdf_appendix.py       单文件带批注 PDF 副本、可打印汇总附录与知识卡片排版
 server/pdf_index.py, pdf_graph.py,           可续做索引、AI 建图暂存、知识卡片、掌握度自测与连线推荐
   pdf_knowledge.py & pdf_mastery.py
 server/pdf_project.py                        单书项目工作区（AGENTS.md、STATUS.md 与跨会话记忆）
-sidecars/reader/                             pdf.js 画布、轻量 Node 网关（main.mjs）、离线 KaTeX、
-                                             模块化前端（modules/）与独立样式表 knowledge.css
+sidecars/reader/main.mjs                     Node 网关、路由、嵌入与独立模式资源加载
+  store-worker.mjs & reader-*.mjs            Python 工作进程、阅读状态、宿主指令与运行时文件
+  app.js, loader.js & modules/               PDF.js 阅读界面、离线 KaTeX、菜单、偏好与批注
 skills/ & .agents/skills/ & rules/AGENTS.md  同步的跨宿主技能（pdf-reader、pdf-init）与安全规则
 ```
 
